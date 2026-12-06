@@ -15,6 +15,8 @@ Semuanya berjalan di **Cloudflare paket gratis**: Workers (backend + tampilan), 
   alasan sinyal, berita dan sentimen per saham, riwayat sinyal, watchlist, dan backtest 60 hari.
 - **Headadmin**: aktivasi user, pemberian dan pencabutan lisensi (paket, durasi, pembayaran), pengaturan paket dan fitur
   per paket, daftar saham yang dipantau, tombol ambil data manual, akurasi sinyal live, dan log aktivitas.
+- **Proyeksi 1 · 2 · 5 jam**: arah, peluang naik, perkiraan harga tengah, rentang 68% & 90%, dikalibrasi dan diuji pada data 60 hari tiap saham (dihitung di browser).
+- **Konteks pasar & isu makro**: IHSG, S&P 500, USD/IDR, VIX, berita ekonomi dalam negeri & global ikut masuk skor.
 - **Mode per jam**: di halaman saham, harga terbaru dan sinyal dari bar 5 menit diperbarui otomatis tiap 1 menit selama halaman dibuka.
 - **Headadmin hanya satu**: dikunci di aplikasi dan di database (unique index).
 - **Lisensi**: setiap fitur (`signals_idx`, `signals_global`, `news`, `watchlist`, `backtest`) hanya terbuka jika

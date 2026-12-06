@@ -4,8 +4,11 @@
 // belum diperbarui lebih dulu).
 
 import type { Bar } from './analysis/indicators.ts';
-import { analyze, Market, MARKET_UTC_OFFSET } from './analysis/signal.ts';
-import { fetchNews } from './data/news.ts';
+import { analyze, MARKET_UTC_OFFSET } from './analysis/signal.ts';
+import type { Market } from './analysis/signal.ts';
+import { contextScore } from './analysis/context.ts';
+import type { MarketContext } from './analysis/context.ts';
+import { fetchMacroNews, fetchNews } from './data/news.ts';
 import { fetchChart } from './data/yahoo.ts';
 import { Env, nowSec } from './lib/http.ts';
 
@@ -89,13 +92,102 @@ function resolveOutcomes(history: { id: number; generated_at: number; action: st
   return updates;
 }
 
-export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'market'>) {
+// ---------- Konteks pasar ----------
+const CONTEXT_EVERY_MIN = 10;
+const MACRO_NEWS_EVERY_MIN = 60;
+
+async function getStored(env: Env, key: string): Promise<{ data: any; updated_at: number } | null> {
+  const r = await env.DB.prepare('SELECT data, updated_at FROM market_context WHERE key = ?').bind(key).first<{ data: string; updated_at: number }>();
+  return r ? { data: JSON.parse(r.data), updated_at: r.updated_at } : null;
+}
+async function putStored(env: Env, key: string, data: unknown) {
+  await env.DB.prepare('INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES (?, ?, ?)').bind(key, JSON.stringify(data), nowSec()).run();
+}
+
+const pct = (a: number, b: number) => (b ? ((a - b) / b) * 100 : 0);
+
+/** Perbarui IHSG, S&P 500, USD/IDR, VIX dan berita makro bila sudah lama. Mengembalikan jumlah fetch. */
+export async function updateContext(env: Env, force = false): Promise<number> {
+  let fetches = 0;
+  const prev = await getStored(env, 'markets');
+  if (force || !prev || nowSec() - prev.updated_at > CONTEXT_EVERY_MIN * 60) {
+    const [ihsg, spx, idr, vix] = await Promise.allSettled([
+      fetchChart('^JKSE', '5m', '1d'),
+      fetchChart('^GSPC', '1d', '5d'),
+      fetchChart('IDR=X', '1d', '5d'),
+      fetchChart('^VIX', '1d', '5d'),
+    ]);
+    fetches += 4;
+    const out: any = { ...(prev?.data ?? {}) };
+    if (ihsg.status === 'fulfilled' && ihsg.value.bars.length) {
+      const b = ihsg.value.bars;
+      const last = b[b.length - 1].close;
+      const prevClose = ihsg.value.previousClose ?? b[0].open;
+      out.ihsg = { price: last, changePct: pct(last, prevClose), intradayTrendPct: pct(last, b[Math.max(0, b.length - 13)].close) };
+    }
+    const dayChange = (q: PromiseSettledResult<any>) => {
+      if (q.status !== 'fulfilled' || q.value.bars.length < 2) return null;
+      const b = q.value.bars;
+      return { price: b[b.length - 1].close, pct: pct(b[b.length - 1].close, b[b.length - 2].close) };
+    };
+    const sp = dayChange(spx);
+    if (sp) out.spx = { price: sp.price, lastDayPct: sp.pct };
+    const id = dayChange(idr);
+    if (id) out.usdidr = { price: id.price, changePct: id.pct };
+    const vx = dayChange(vix);
+    if (vx) out.vix = { price: vx.price };
+    await putStored(env, 'markets', out);
+  }
+  const news = await getStored(env, 'macro_news_at');
+  if (force || !news || nowSec() - news.updated_at > MACRO_NEWS_EVERY_MIN * 60) {
+    for (const key of ['MACRO_ID', 'MACRO_GLOBAL'] as const) {
+      try {
+        const items = await fetchMacroNews(key);
+        fetches++;
+        if (items.length)
+          await env.DB.batch(
+            items.map((n) =>
+              env.DB.prepare('INSERT OR IGNORE INTO news_items (symbol, title, url, source, published_at, sentiment) VALUES (?,?,?,?,?,?)')
+                .bind(key, n.title, n.url, n.source, n.publishedAt, n.sentiment),
+            ),
+          );
+      } catch (e) {
+        console.log(String(e));
+      }
+    }
+    await putStored(env, 'macro_news_at', {});
+  }
+  return fetches;
+}
+
+export async function getContext(env: Env): Promise<MarketContext | null> {
+  const m = await getStored(env, 'markets');
+  const sent = await env.DB.prepare(
+    "SELECT symbol, AVG(sentiment) AS s FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL') AND published_at > ? GROUP BY symbol",
+  )
+    .bind(nowSec() - 36 * 3600)
+    .all<{ symbol: string; s: number }>();
+  const get = (k: string) => sent.results.find((r) => r.symbol === k)?.s ?? 0;
+  if (!m) return null;
+  return {
+    updatedAt: m.updated_at,
+    ihsg: m.data.ihsg ?? null,
+    spx: m.data.spx ?? null,
+    usdidr: m.data.usdidr ?? null,
+    vix: m.data.vix ?? null,
+    macroId: Math.round(get('MACRO_ID') * 100) / 100,
+    macroGlobal: Math.round(get('MACRO_GLOBAL') * 100) / 100,
+  };
+}
+
+export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'market'>, ctx?: MarketContext | null) {
+  const context = ctx === undefined ? await getContext(env) : ctx;
   const [intraday, daily, sent] = await Promise.all([
     loadBars(env, s.symbol, '15m', 400),
     loadBars(env, s.symbol, '1d', 300),
     newsSentiment(env, s.symbol),
   ]);
-  const sig = analyze(intraday, daily, s.market, sent);
+  const sig = analyze(intraday, daily, s.market, sent, undefined, contextScore(s.market, context));
   if (!sig) return null;
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
@@ -140,6 +232,12 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
      WHERE active = 1 ORDER BY COALESCE(last_intraday_at, '1970-01-01') ASC`,
   ).all<SymbolRow>();
   const batch = Number(env.BATCH_SIZE ?? 6);
+  try {
+    report.fetches += await updateContext(env, force);
+  } catch (e) {
+    report.errors.push('konteks: ' + String(e));
+  }
+  const ctx = await getContext(env);
 
   let cost = 0;
   for (const s of rows.results) {
@@ -188,7 +286,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
         sets.push("last_news_at = datetime('now')");
       }
       if (sets.length) await env.DB.prepare(`UPDATE symbols SET ${sets.join(', ')} WHERE symbol = ?`).bind(s.symbol).run();
-      await analyzeSymbol(env, s);
+      await analyzeSymbol(env, s, ctx);
       report.processed.push(s.symbol);
     } catch (e) {
       report.errors.push(`${s.symbol}: ${String(e)}`);

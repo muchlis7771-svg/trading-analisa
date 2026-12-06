@@ -3,6 +3,11 @@ main = "src/index.ts"
 compatibility_date = "2026-11-01"
 rules = [{ type = "Text", globs = ["**/*.sql"], fallthrough = true }]
 
+[build]
+# Membundel analisa untuk browser (backtest & proyeksi) sebelum deploy.
+command = "npm run build:client"
+watch_dir = "src"
+
 [assets]
 directory = "./public"
 binding = "ASSETS"

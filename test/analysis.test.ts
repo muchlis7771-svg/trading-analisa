@@ -129,3 +129,15 @@ test('parse RSS Bing: URL asli & sumber', () => {
   assert.equal(n.source, 'Katadata');
   assert.ok(n.sentiment > 0);
 });
+
+test('proyeksi 1-2-5 jam: rentang berurutan dan horizon lengkap', async () => {
+  const { project } = await import('../src/analysis/projection.ts');
+  const daily = makeBars(120, 1000, 0.001, 86400, 7);
+  const intra = makeBars(900, daily[daily.length - 1].close, 0.0001, 300, 21);
+  intra.forEach((b) => (b.ts += 200 * 86400));
+  const p = project(intra, daily, 'IDX', 0, { score: 3, reasons: ['uji'] })!;
+  assert.deepEqual(p.horizons.map((h) => h.hours), [1, 2, 5]);
+  for (const h of p.horizons) assert.ok(h.low90 <= h.low68 && h.low68 <= h.medianPrice && h.medianPrice <= h.high68 && h.high68 <= h.high90);
+  assert.ok(p.horizons[2].high68 - p.horizons[2].low68 >= p.horizons[0].high68 - p.horizons[0].low68);
+  assert.ok(p.reasons.includes('uji'));
+});

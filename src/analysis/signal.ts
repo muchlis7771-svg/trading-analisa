@@ -174,7 +174,12 @@ const r2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null
  * Evaluasi sinyal di bar ke-i.
  * @param newsSentiment rata-rata sentimen berita terbaru (-1..1), 0 jika tidak ada
  */
-export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Profile = PROFILES.day): Signal | null {
+export interface ExtraScore {
+  score: number;
+  reasons: string[];
+}
+
+export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Profile = PROFILES.day, extra?: ExtraScore): Signal | null {
   const price = s.closes[i];
   const a = s.atr14[i];
   if (!ok(price) || !ok(a) || !ok(s.ema21[i]) || !ok(s.macdHist[i - 1])) return null;
@@ -331,6 +336,12 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
     reasons.push(`Sentimen berita ${ns > 0.15 ? 'positif' : ns < -0.15 ? 'negatif' : 'netral'} (${ns.toFixed(2)})`);
   }
 
+  // 14. Konteks pasar & isu makro (IHSG, S&P 500, rupiah, berita global/dalam negeri)
+  if (extra && extra.score) {
+    score += extra.score;
+  }
+  if (extra) reasons.push(...extra.reasons);
+
   score = Math.max(-100, Math.min(100, Math.round(score)));
   let action: Action = score >= profile.threshold ? 'BUY' : score <= -profile.threshold ? 'SELL' : 'HOLD';
   const abs = Math.abs(score);
@@ -391,10 +402,17 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   };
 }
 
-export function analyze(intraday: Bar[], daily: Bar[], market: Market, newsSentiment = 0, profile: Profile = PROFILES.day): Signal | null {
+export function analyze(
+  intraday: Bar[],
+  daily: Bar[],
+  market: Market,
+  newsSentiment = 0,
+  profile: Profile = PROFILES.day,
+  extra?: ExtraScore,
+): Signal | null {
   if (intraday.length < 30) return null;
   const s = buildSeries(intraday, daily, market);
-  return evaluateAt(s, intraday.length - 1, newsSentiment, profile);
+  return evaluateAt(s, intraday.length - 1, newsSentiment, profile, extra);
 }
 
 // ===================== Backtest =====================

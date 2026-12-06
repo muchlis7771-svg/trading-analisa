@@ -77,3 +77,15 @@ export async function fetchNews(symbol: string, name: string, market: 'IDX' | 'U
   }
   throw new Error(`Gagal ambil berita ${symbol}: ${errors.join(', ')}`);
 }
+
+/** Berita makro: dalam negeri (IHSG, BI, rupiah) dan global (Wall Street, The Fed). */
+export const MACRO_QUERIES: Record<'MACRO_ID' | 'MACRO_GLOBAL', string> = {
+  MACRO_ID: 'https://www.bing.com/news/search?q=' + encodeURIComponent('IHSG OR "Bank Indonesia" OR rupiah ekonomi') + '&format=rss&setlang=id',
+  MACRO_GLOBAL: 'https://www.bing.com/news/search?q=' + encodeURIComponent('"Wall Street" OR "Federal Reserve" OR "global markets" stocks') + '&format=rss&setlang=en',
+};
+
+export async function fetchMacroNews(key: 'MACRO_ID' | 'MACRO_GLOBAL'): Promise<NewsItem[]> {
+  const res = await fetch(MACRO_QUERIES[key], { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; trading-analisa/0.1)' } });
+  if (!res.ok) throw new Error(`Gagal ambil berita makro ${key}: HTTP ${res.status}`);
+  return parseRss(await res.text(), 20).filter((n) => Date.now() / 1000 - n.publishedAt < 3 * 86400);
+}

@@ -1,7 +1,9 @@
-import { analyze, backtest, Market, PROFILES } from './analysis/signal.ts';
+import { analyze, PROFILES } from './analysis/signal.ts';
+import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached } from './data/yahoo.ts';
-import { analyzeSymbol, loadBars, newsSentiment, runIngest } from './ingest.ts';
+import { analyzeSymbol, getContext, loadBars, newsSentiment, runIngest } from './ingest.ts';
+import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
 
@@ -99,23 +101,41 @@ route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
   return json({ ...s, signal: sig, intraday, daily, news: news ? news.results : null, history: history.results });
 });
 
-route('GET', '/api/stock/:symbol/backtest', async (req, env, ctx, p) => {
+// Data mentah untuk backtest & proyeksi. Perhitungannya dijalankan di browser pengguna
+// (public/analysis.js) karena Worker gratis dibatasi CPU 10 ms per request.
+route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   requireFeature(ctx, featureForMarket(s.market));
-  requireFeature(ctx, 'backtest');
-  const profile = new URL(req.url).searchParams.get('mode') === 'hour' ? PROFILES.hour : PROFILES.day;
-  // Ambil langsung 60 hari data intraday dari sumber (DB mungkin baru berisi sedikit).
-  const [intra, daily] = await Promise.all([fetchChartCached(s.symbol, profile.interval, '60d', 600), loadBars(env, s.symbol, '1d', 400)]);
-  const result = backtest(intra.bars, daily, s.market, profile);
-  return json({ symbol: s.symbol, mode: profile.id, bars: intra.bars.length, from: intra.bars[0]?.ts ?? null, ...result });
+  const interval = new URL(req.url).searchParams.get('interval') === '15m' ? '15m' : '5m';
+  const [q, daily, sent, context] = await Promise.all([
+    fetchChartCached(s.symbol, interval, '60d', 600),
+    loadBars(env, s.symbol, '1d', 300),
+    newsSentiment(env, s.symbol),
+    getContext(env),
+  ]);
+  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra: contextScore(s.market, context) });
+});
+
+route('GET', '/api/context', async (_req, env, ctx) => {
+  requireAuth(ctx);
+  const [context, news] = await Promise.all([
+    getContext(env),
+    env.DB.prepare("SELECT symbol, title, url, source, published_at, sentiment FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL') ORDER BY published_at DESC LIMIT 30").all(),
+  ]);
+  return json({ context, news: news.results });
 });
 
 // Mode per jam: harga terbaru + sinyal dari bar 5 menit, diambil saat diminta (maks. 1x/menit per saham).
 route('GET', '/api/stock/:symbol/live', async (_req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   requireFeature(ctx, featureForMarket(s.market));
-  const [q, daily, sent] = await Promise.all([fetchChartCached(s.symbol, '5m', '5d'), loadBars(env, s.symbol, '1d', 260), newsSentiment(env, s.symbol)]);
-  const signal = analyze(q.bars, daily, s.market, sent, PROFILES.hour);
+  const [q, daily, sent, context] = await Promise.all([
+    fetchChartCached(s.symbol, '5m', '5d'),
+    loadBars(env, s.symbol, '1d', 260),
+    newsSentiment(env, s.symbol),
+    getContext(env),
+  ]);
+  const signal = analyze(q.bars, daily, s.market, sent, PROFILES.hour, contextScore(s.market, context));
   const last = q.bars[q.bars.length - 1];
   return json({
     symbol: s.symbol,
@@ -124,6 +144,7 @@ route('GET', '/api/stock/:symbol/live', async (_req, env, ctx, p) => {
     priceTime: q.regularMarketTime ?? last?.ts ?? null,
     fetchedAt: Math.floor(Date.now() / 1000),
     signal,
+    context,
     bars: q.bars.slice(-120),
   });
 });

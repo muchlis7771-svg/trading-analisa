@@ -4,12 +4,14 @@
 import m0001 from '../migrations/0001_init.sql';
 import m0002 from '../migrations/0002_single_headadmin.sql';
 import m0003 from '../migrations/0003_history_details.sql';
+import m0004 from '../migrations/0004_market_context.sql';
 import type { Env } from './lib/http.ts';
 
 const MIGRATIONS: [string, string][] = [
   ['0001_init.sql', m0001],
   ['0002_single_headadmin.sql', m0002],
   ['0003_history_details.sql', m0003],
+  ['0004_market_context.sql', m0004],
 ];
 
 let ready: Promise<void> | null = null;

@@ -5,14 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "npm run build:client && wrangler deploy",
     "db:init:local": "wrangler d1 migrations apply trading --local",
     "db:init:remote": "wrangler d1 migrations apply trading --remote",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/*.test.ts"
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "build:client": "esbuild src/client/analysis.ts --bundle --format=iife --global-name=JT --minify --target=es2020 --outfile=public/analysis.js"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261201.1",
+    "esbuild": "^0.28.2",
     "typescript": "^5.6.0",
     "wrangler": "^4.0.0"
   }

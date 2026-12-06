@@ -12,6 +12,7 @@ export interface Quote {
   currency: string;
   regularMarketPrice: number | null;
   regularMarketTime: number | null;
+  previousClose: number | null;
 }
 
 export async function fetchChart(symbol: string, interval: '1m' | '5m' | '15m' | '1d', range: string): Promise<Quote> {
@@ -44,6 +45,7 @@ export async function fetchChart(symbol: string, interval: '1m' | '5m' | '15m' |
       currency: r.meta?.currency ?? '',
       regularMarketPrice: r.meta?.regularMarketPrice ?? null,
       regularMarketTime: r.meta?.regularMarketTime ?? null,
+      previousClose: r.meta?.chartPreviousClose ?? r.meta?.previousClose ?? null,
     };
   }
   throw new Error(`Gagal ambil ${symbol} ${interval}: ${lastErr}`);

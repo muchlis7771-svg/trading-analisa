@@ -149,13 +149,14 @@ async function viewDashboard() {
     <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${m === 'IDX' ? '🇮🇩 Saham Indonesia' : '🇺🇸 Saham AS'}</button>`).join('')}</div>
     <div id="sig"><p class="muted">Memuat sinyal…</p></div>`;
   $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), viewDashboard())));
-  const d = await api('/signals?market=' + currentMarket);
+  const [d, cx] = await Promise.all([api('/signals?market=' + currentMarket), api('/context').catch(() => null)]);
   const acc = d.accuracy
     ? `Akurasi sinyal yang sudah selesai: <b>${d.accuracy.winRate}%</b> kena target (${d.accuracy.wins} dari ${d.accuracy.closed}).`
     : 'Akurasi sinyal akan tampil setelah ada sinyal yang selesai (kena target atau stop).';
   const counts = { BUY: 0, SELL: 0, HOLD: 0 };
   d.items.forEach((r) => r.action && counts[r.action]++);
   document.getElementById('sig').innerHTML = `
+    ${contextStrip(cx)}
     <div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">Beli</span><b class="up">${counts.BUY}</b></div>
       <div class="stat"><span class="muted small">Jual / hindari</span><b class="down">${counts.SELL}</b></div>
@@ -178,6 +179,34 @@ async function viewDashboard() {
         })
         .join('')}</tbody></table></div></div>`;
   document.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+  if (cx && cx.news && cx.news.length) {
+    const box = document.createElement('div');
+    box.className = 'grid g2';
+    const col = (key, title) => {
+      const items = cx.news.filter((n) => n.symbol === key).slice(0, 8);
+      return `<div class="card news"><h2>${title}</h2>${
+        items.length
+          ? `<ul>${items.map((n) => `<li><a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a><div class="meta">${esc(n.source)} · ${timeStr(n.published_at)} · sentimen <span class="${n.sentiment > 0 ? 'up' : n.sentiment < 0 ? 'down' : ''}">${fmt(n.sentiment)}</span></div></li>`).join('')}</ul>`
+          : '<p class="muted">Belum ada.</p>'
+      }</div>`;
+    };
+    box.innerHTML = col('MACRO_ID', '🇮🇩 Isu ekonomi dalam negeri') + col('MACRO_GLOBAL', '🌍 Isu global');
+    document.getElementById('sig').appendChild(box);
+  }
+}
+
+function contextStrip(cx) {
+  const c = cx && cx.context;
+  if (!c) return '';
+  const chg = (v) => (v === null || v === undefined ? '' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v > 0 ? '+' : ''}${fmt(v)}%</span>`);
+  const item = (label, val, ch) => `<span class="pill">${label}: <b>${fmt(val)}</b> ${chg(ch)}</span>`;
+  return `<div class="card" style="padding:10px 12px"><div class="pill-row">
+    ${c.ihsg ? item('IHSG', c.ihsg.price, c.ihsg.changePct) : ''}
+    ${c.spx ? item('S&P 500', c.spx.price, c.spx.lastDayPct) : ''}
+    ${c.usdidr ? item('USD/IDR', c.usdidr.price, c.usdidr.changePct) : ''}
+    ${c.vix ? item('VIX', c.vix.price) : ''}
+    <span class="pill">Sentimen makro ID: ${fmt(c.macroId)}</span><span class="pill">Global: ${fmt(c.macroGlobal)}</span>
+  </div><p class="muted small" style="margin:6px 0 0">Konteks pasar ini ikut dihitung dalam skor setiap saham. Update ${timeStr(c.updatedAt)}.</p></div>`;
 }
 
 function flowClass(f) {
@@ -251,6 +280,7 @@ async function viewStock(symbol) {
       </div>
     </div>
     <div class="card" id="live"><h2>⚡ Mode per jam (hampir live)</h2><p class="muted">Memuat harga terbaru…</p></div>
+    <div class="card" id="proj"><h2>🔮 Proyeksi 1 · 2 · 5 jam</h2><p class="muted">Menghitung dari data 60 hari…</p></div>
     ${s && s.details ? detailPanels(s.details) : ''}
     <div class="grid g2">
       <div class="card news"><h2>Berita &amp; isu terbaru</h2>${
@@ -294,6 +324,7 @@ async function viewStock(symbol) {
       w.textContent = w.textContent.startsWith('★') ? '☆ Tambah ke watchlist' : '★ Di watchlist';
     };
   startLive(d);
+  startProjection(d);
   ['bt', 'bth'].forEach((id) => {
   const bt = document.getElementById(id);
   if (bt)
@@ -302,7 +333,9 @@ async function viewStock(symbol) {
       bt.disabled = true;
       bt.textContent = 'Menghitung…';
       try {
-        const r = await api('/stock/' + encodeURIComponent(d.symbol) + '/backtest?mode=' + bt.dataset.mode);
+        const hour = bt.dataset.mode === 'hour';
+        const raw = await getBars(d.symbol, hour ? '5m' : '15m');
+        const r = { mode: bt.dataset.mode, bars: raw.bars.length, ...JT.backtest(raw.bars, raw.daily, raw.market, hour ? JT.PROFILES.hour : JT.PROFILES.day) };
         document.getElementById('btres').innerHTML = `
           <div class="grid g4"><div class="stat"><span class="muted small">Transaksi</span><b>${r.trades}</b></div>
           <div class="stat"><span class="muted small">Win rate</span><b class="${r.winRate >= 50 ? 'up' : 'down'}">${fmt(r.winRate)}%</b></div>
@@ -376,6 +409,52 @@ function detailPanels(dt) {
       <p class="small muted" style="margin-bottom:0">Harian (hari bursa terakhir yang selesai):</p>${list(p.daily)}
       <p class="small muted" style="margin-bottom:0">Intraday (bar 15 menit terakhir):</p>${list(p.intraday)}</div>
   </div>`;
+}
+
+const barsCache = {};
+async function getBars(symbol, interval) {
+  const k = symbol + interval;
+  const c = barsCache[k];
+  if (c && Date.now() - c.at < 5 * 60000) return c.data;
+  const data = await api('/stock/' + encodeURIComponent(symbol) + '/bars?interval=' + interval);
+  barsCache[k] = { at: Date.now(), data };
+  return data;
+}
+
+let projTimer = null;
+function startProjection(d) {
+  clearInterval(projTimer);
+  const run = async () => {
+    const el = document.getElementById('proj');
+    if (!el || !location.hash.startsWith('#/stock/')) return clearInterval(projTimer);
+    try {
+      const raw = await getBars(d.symbol, '5m');
+      const p = JT.project(raw.bars, raw.daily, raw.market, raw.newsSentiment, raw.extra);
+      if (!p) {
+        el.innerHTML = '<h2>🔮 Proyeksi 1 · 2 · 5 jam</h2><p class="muted">Data 5 menit belum cukup.</p>';
+        return;
+      }
+      const dirCls = (x) => (x === 'naik' ? 'up' : x === 'turun' ? 'down' : 'muted');
+      el.innerHTML = `<h2>🔮 Proyeksi 1 · 2 · 5 jam</h2>
+        <p class="small muted" style="margin-top:0">Harga acuan ${fmt(p.price)} · kondisi analisa saat ini: <b>${esc(p.bucket)}</b> (skor ${p.score}) · volatilitas ${fmt(p.sigmaPerBarPct)}% per 5 menit</p>
+        <div class="table-wrap"><table><thead><tr><th>Horizon</th><th>Arah</th><th>Peluang naik</th><th>Perkiraan tengah</th><th>Rentang 68%</th><th>Rentang 90%</th></tr></thead><tbody>${p.horizons
+          .map(
+            (h) => `<tr><td><b>${h.hours} jam</b></td><td class="${dirCls(h.direction)}"><b>${h.direction.toUpperCase()}</b></td>
+            <td>${h.probUp === null ? '–' : h.probUp + '%'}</td><td>${fmt(h.medianPrice)}</td>
+            <td>${fmt(h.low68)} – ${fmt(h.high68)}</td><td class="muted">${fmt(h.low90)} – ${fmt(h.high90)}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>
+        <p class="small"><b>Seberapa bisa dipercaya?</b> Diuji pada data 60 hari saham ini: rentang 68% memuat harga sebenarnya
+        ${p.horizons.map((h) => `${h.hours} jam: ${h.bandHitRate68 ?? '–'}%`).join(', ')}; tebakan arah benar
+        ${p.horizons.map((h) => `${h.hours} jam: ${h.directionHitRate ?? '–'}%`).join(', ')}.
+        ${p.horizons.some((h) => h.directionHitRate !== null && h.directionHitRate < 52) ? '<b class="down">Tebakan arah saham ini tidak lebih baik dari lempar koin. Jangan dijadikan dasar utama.</b>' : ''}</p>
+        <p class="muted small">"Peluang naik" dihitung dari kejadian nyata di 60 hari terakhir saat kondisi analisa sama dengan sekarang (${p.horizons[0].samples} kejadian). ${esc(p.note)}</p>`;
+    } catch (e) {
+      el.innerHTML = `<h2>🔮 Proyeksi</h2><p class="muted">Gagal menghitung: ${esc(e.message)}</p>`;
+    }
+  };
+  run();
+  projTimer = setInterval(run, 5 * 60000);
 }
 
 function outcomeLabel(o) {
