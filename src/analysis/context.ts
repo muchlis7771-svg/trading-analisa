@@ -21,8 +21,8 @@ export function contextScore(market: Market, c: MarketContext | null): ExtraScor
   };
   if (market === 'IDX') {
     if (c.ihsg) {
-      if (c.ihsg.changePct > 0.5) add(5, `IHSG menguat ${f(c.ihsg.changePct)} hari ini`);
-      else if (c.ihsg.changePct < -0.5) add(-5, `IHSG melemah ${f(c.ihsg.changePct)} hari ini`);
+      if (c.ihsg.changePct > 0.5) add(5, `IHSG menguat ${f(c.ihsg.changePct)} di sesi terakhir`);
+      else if (c.ihsg.changePct < -0.5) add(-5, `IHSG melemah ${f(c.ihsg.changePct)} di sesi terakhir`);
       if (c.ihsg.intradayTrendPct > 0.3) add(3, 'IHSG bergerak naik 1 jam terakhir');
       else if (c.ihsg.intradayTrendPct < -0.3) add(-3, 'IHSG bergerak turun 1 jam terakhir');
     }

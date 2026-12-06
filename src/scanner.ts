@@ -6,6 +6,7 @@ import type { Market } from './analysis/signal.ts';
 import { fetchSpark } from './data/yahoo.ts';
 import type { SparkSeries } from './data/yahoo.ts';
 import type { Env } from './lib/http.ts';
+import { dateLabel, exchangeLocal, marketStatus } from './analysis/calendar.ts';
 
 export const UNIVERSE: Record<Market, string[]> = {
   IDX: [
@@ -38,7 +39,14 @@ export interface ScanItem {
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
-export function scoreSeries(sp: SparkSeries, extra: { foreignPct5: number | null; signal: { action: string; score: number } | null }) {
+/** @param isToday false bila data dari sesi sebelumnya (bursa libur / belum buka) — kata "hari ini" diganti. */
+export function scoreSeries(
+  sp: SparkSeries,
+  extra: { foreignPct5: number | null; signal: { action: string; score: number } | null },
+  isToday = true,
+) {
+  const day = isToday ? 'hari ini' : 'pada sesi terakhir';
+  const last30 = isToday ? '30 menit terakhir' : '30 menit terakhir sesi';
   const c = sp.close;
   if (c.length < 8) return null;
   const price = c[c.length - 1];
@@ -58,12 +66,12 @@ export function scoreSeries(sp: SparkSeries, extra: { foreignPct5: number | null
   let score = 0;
   const z = clamp(mom30 / move1h, -2, 2);
   score += z;
-  if (Math.abs(mom30) >= move1h * 0.5) reasons.push(`${mom30 > 0 ? 'Naik' : 'Turun'} ${round(Math.abs(mom30))}% dalam 30 menit terakhir`);
+  if (Math.abs(mom30) >= move1h * 0.5) reasons.push(`${mom30 > 0 ? 'Naik' : 'Turun'} ${round(Math.abs(mom30))}% dalam ${last30}`);
   score += clamp(changePct / (move1h * 3), -1, 1);
-  if (Math.abs(changePct) >= 1) reasons.push(`${changePct > 0 ? 'Menguat' : 'Melemah'} ${round(Math.abs(changePct))}% hari ini`);
+  if (Math.abs(changePct) >= 1) reasons.push(`${changePct > 0 ? 'Menguat' : 'Melemah'} ${round(Math.abs(changePct))}% ${day}`);
   score += (rangePos - 0.5) * 1.2;
-  if (rangePos >= 0.9 && changePct > 0) reasons.push('Di dekat harga tertinggi hari ini (berpotensi breakout)');
-  if (rangePos <= 0.1 && changePct < 0) reasons.push('Di dekat harga terendah hari ini (berpotensi breakdown)');
+  if (rangePos >= 0.9 && changePct > 0) reasons.push(`${isToday ? 'Di' : 'Ditutup'} dekat harga tertinggi ${day} (berpotensi breakout)`);
+  if (rangePos <= 0.1 && changePct < 0) reasons.push(`${isToday ? 'Di' : 'Ditutup'} dekat harga terendah ${day} (berpotensi breakdown)`);
   if (extra.foreignPct5 !== null) {
     score += clamp(extra.foreignPct5 / 10, -1, 1) * 0.6;
     if (Math.abs(extra.foreignPct5) >= 3) reasons.push(`Asing net ${extra.foreignPct5 > 0 ? 'beli' : 'jual'} 5 hari (${round(extra.foreignPct5, 1)}% volume)`);
@@ -128,11 +136,15 @@ export async function runScanner(env: Env, market: Market) {
     }
   }
 
+  const status = marketStatus(market);
+  const lastTs = Math.max(0, ...series.map((x) => x.ts[x.ts.length - 1] ?? 0));
+  const sessionDate = lastTs ? exchangeLocal(market, lastTs).ymd : status.lastSession;
+  const isToday = sessionDate === status.today;
   const items: ScanItem[] = [];
   for (const sp of series) {
     const t = trackedMap.get(sp.symbol);
     const sig = t && t.action ? { action: t.action, score: t.score ?? 0 } : null;
-    const r = scoreSeries(sp, { foreignPct5: foreign.get(sp.symbol) ?? null, signal: sig });
+    const r = scoreSeries(sp, { foreignPct5: foreign.get(sp.symbol) ?? null, signal: sig }, isToday);
     if (!r) continue;
     items.push({ symbol: sp.symbol, name: t?.name ?? null, tracked: !!t, foreignPct5: foreign.get(sp.symbol) ?? null, signal: sig, ...r });
   }
@@ -145,6 +157,7 @@ export async function runScanner(env: Env, market: Market) {
     universe: universe.length,
     failedChunks: failed,
     generatedAt: Math.floor(Date.now() / 1000),
+    session: { date: sessionDate, label: dateLabel(sessionDate), isToday, phase: status.phase, next: dateLabel(status.nextSession), nextOpenTs: status.nextOpenTs },
     up,
     down,
     volatile,

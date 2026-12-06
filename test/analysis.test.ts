@@ -196,3 +196,25 @@ test('projectNextDay & intradayProfile menghasilkan angka yang konsisten', () =>
   assert.ok(prof.buckets.length >= 4);
   assert.equal(prof.usualLow!.label, '09:00–09:30');
 });
+
+import { dateLabel, isTradingDay, marketStatus, nextTradingDay } from '../src/analysis/calendar.ts';
+test('kalender bursa: akhir pekan & libur resmi', () => {
+  // Minggu 6 Des 2026 20:48 WITA (12:48 UTC)
+  const st = marketStatus('IDX', Date.UTC(2026, 11, 6, 12, 48) / 1000);
+  assert.equal(st.open, false);
+  assert.equal(st.phase, 'akhir pekan');
+  assert.equal(st.lastSession, '2026-12-04');
+  assert.equal(st.nextSession, '2026-12-07');
+  assert.equal(dateLabel(st.lastSession), 'Jumat, 4 Des 2026');
+  assert.equal(isTradingDay('IDX', '2026-12-25'), false);
+  assert.equal(nextTradingDay('IDX', '2026-12-23'), '2026-12-28');
+  assert.equal(nextTradingDay('IDX', '2026-12-30'), '2027-01-04');
+  // Senin 7 Des 2026 10:00 WIB -> buka
+  assert.equal(marketStatus('IDX', Date.UTC(2026, 11, 7, 3, 0) / 1000).phase, 'buka');
+  // Jumat 11:45 WIB -> istirahat (Jumat istirahat 11:30-14:00)
+  assert.equal(marketStatus('IDX', Date.UTC(2026, 11, 11, 4, 45) / 1000).phase, 'istirahat');
+  // AS: Kamis Thanksgiving 26 Nov 2026 libur
+  assert.equal(marketStatus('US', Date.UTC(2026, 10, 26, 16, 0) / 1000).phase, 'libur bursa');
+  // AS saat musim panas: 9:45 EDT = 13:45 UTC -> buka
+  assert.equal(marketStatus('US', Date.UTC(2026, 6, 7, 13, 45) / 1000).phase, 'buka');
+});

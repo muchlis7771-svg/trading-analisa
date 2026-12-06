@@ -4,7 +4,8 @@
 // belum diperbarui lebih dulu).
 
 import type { Bar } from './analysis/indicators.ts';
-import { analyze, MARKET_UTC_OFFSET } from './analysis/signal.ts';
+import { analyze } from './analysis/signal.ts';
+import { marketStatus } from './analysis/calendar.ts';
 import type { Market } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import type { MarketContext } from './analysis/context.ts';
@@ -29,16 +30,12 @@ const FETCH_BUDGET = 40;
 const NEWS_EVERY_MIN = 60;
 const DAILY_EVERY_HOURS = 12;
 
-/** Apakah bursa sedang buka (dengan kelonggaran 30 menit setelah tutup). */
+/** Apakah bursa sedang buka (memperhitungkan akhir pekan & hari libur bursa; kelonggaran 30 menit setelah tutup). */
 export function marketOpen(market: Market, d = new Date()): boolean {
-  const off = MARKET_UTC_OFFSET[market];
-  const local = new Date(d.getTime() + off * 3600_000);
-  const dow = local.getUTCDay();
-  if (dow === 0 || dow === 6) return false;
-  const m = local.getUTCHours() * 60 + local.getUTCMinutes();
-  if (market === 'IDX') return m >= 9 * 60 && m <= 16 * 60 + 45; // 09:00-16:15 WIB + 30 mnt
-  // US: 09:30-16:00 ET. Offset tetap -5 (EST); saat musim panas (EDT) jendela digeser 1 jam lebih awal.
-  return m >= 8 * 60 + 30 && m <= 16 * 60 + 30;
+  const ts = Math.floor(d.getTime() / 1000);
+  const st = marketStatus(market, ts);
+  if (st.open) return true;
+  return st.phase === 'sudah tutup' && marketStatus(market, ts - 30 * 60).open;
 }
 
 const ageMin = (iso: string | null) => (iso ? (Date.now() - Date.parse(iso + 'Z')) / 60000 : Infinity);

@@ -239,10 +239,10 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   if (ok(vw)) {
     if (price > vw) {
       score += 10;
-      reasons.push('Harga di atas VWAP hari ini');
+      reasons.push('Harga di atas VWAP sesi berjalan');
     } else {
       score -= 10;
-      reasons.push('Harga di bawah VWAP hari ini');
+      reasons.push('Harga di bawah VWAP sesi berjalan');
     }
   }
 

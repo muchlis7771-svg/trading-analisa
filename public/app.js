@@ -10,6 +10,32 @@ const pct = (a, b) => (a && b ? ((a - b) / b) * 100 : null);
 
 let me = null;
 
+// ===== Kalender bursa & jam perangkat =====
+// Semua jam ditampilkan dalam zona waktu HP/komputer pengguna (WIB/WITA/WIT otomatis).
+const devTime = (ts, withDay) =>
+  new Date(ts * 1000).toLocaleString('id-ID', { ...(withDay ? { weekday: 'long', day: 'numeric', month: 'short' } : {}), hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+const deviceNow = () => devTime(Math.floor(Date.now() / 1000), true);
+const PHASE_TEXT = { 'akhir pekan': 'libur akhir pekan', 'libur bursa': 'libur bursa (hari libur resmi)', 'sebelum buka': 'belum buka', 'sudah tutup': 'sudah tutup hari ini', istirahat: 'istirahat siang', buka: 'buka' };
+function mStatus(market) {
+  return JT.marketStatus(market);
+}
+/** Label kolom perubahan harga: "Hari ini" hanya bila sesi hari ini sudah berjalan. */
+function dayCol(market) {
+  const st = mStatus(market);
+  if (st.lastSession === st.today) return 'Hari ini';
+  return 'Sesi ' + JT.dateLabel(st.lastSession).replace(/ \d{4}$/, '');
+}
+function marketBanner(market) {
+  const st = mStatus(market);
+  const name = market === 'IDX' ? 'Bursa Efek Indonesia' : 'Bursa AS';
+  const now = `<span class="muted">Jam HP Anda: ${esc(deviceNow())}</span>`;
+  const outdated = st.today > JT.CALENDAR_UNTIL ? '<br><b>Kalender libur bursa perlu diperbarui</b> (data libur hanya sampai ' + JT.CALENDAR_UNTIL + ').' : '';
+  if (st.open)
+    return `<p class="small">🟢 <b>${name} ${PHASE_TEXT[st.phase]}</b> · sesi ${esc(JT.dateLabel(st.today))} · ${now}${outdated}</p>`;
+  return `<p class="warn small">🔴 <b>${name} ${PHASE_TEXT[st.phase]}</b> (${esc(JT.dateLabel(st.today))}). Angka di halaman ini dari <b>sesi terakhir: ${esc(JT.dateLabel(st.lastSession))}</b>, bukan pergerakan hari ini.
+    Sesi berikutnya: <b>${esc(JT.dateLabel(st.nextSession))}</b>, buka ${esc(devTime(st.nextOpenTs))}.<br>${now}${outdated}</p>`;
+}
+
 function toast(msg, err = false) {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -131,7 +157,7 @@ async function viewLanding() {
       el.innerHTML = '<p class="muted">Belum ada saham dengan sinyal beli saat ini.</p>';
       return;
     }
-    el.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>Hari ini</th><th>Skor</th><th>Aliran dana</th><th>Rencana</th></tr></thead><tbody>${d.items
+    el.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>${dayCol('IDX')}</th><th>Skor</th><th>Aliran dana</th><th>Rencana</th></tr></thead><tbody>${d.items
       .map((r) => {
         const ch = pct(r.price, r.prev_close);
         return `<tr><td><b>${esc(r.symbol.replace('.JK', ''))}</b> <span class="muted small">${r.market}</span><div class="muted small">${esc(r.name)}</div></td>
@@ -140,7 +166,7 @@ async function viewLanding() {
           <td><a href="#/register" class="small">🔒 Lihat entry & target</a></td></tr>`;
       })
       .join('')}</tbody></table></div>
-      ${!d.marketOpen.IDX ? '<p class="small muted">Bursa IDX sedang tutup; data dari sesi terakhir.</p>' : ''}`;
+      ${marketBanner('IDX')}`;
   } catch (e) {
     document.getElementById('top').innerHTML = `<p class="muted">${esc(e.message)}</p>`;
   }
@@ -195,7 +221,7 @@ async function viewDashboard() {
   const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US'].filter(Boolean);
   if (!markets.length) return viewNoLicense();
   if (!markets.includes(currentMarket)) currentMarket = markets[0];
-  $app.innerHTML = `<h1>Sinyal hari ini</h1>
+  $app.innerHTML = `<h1>Sinyal terbaru</h1>
     <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${m === 'IDX' ? '🇮🇩 Saham Indonesia' : '🇺🇸 Saham AS'}</button>`).join('')}</div>
     <div id="sig"><p class="muted">Memuat sinyal…</p></div>`;
   $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), viewDashboard())));
@@ -213,10 +239,10 @@ async function viewDashboard() {
       <div class="stat"><span class="muted small">Tunggu</span><b>${counts.HOLD}</b></div>
       <div class="stat"><span class="muted small">Saham dipantau</span><b>${d.items.length}</b></div>
     </div>
-    ${d.marketOpen ? '' : `<p class="warn small">Bursa ${d.market} sedang tutup. Sinyal di bawah dari sesi terakhir dan perlu dicek ulang saat bursa buka.</p>`}
+    ${marketBanner(d.market)}
     <div class="card"><p class="muted small" style="margin-top:0">${acc} Data harga tertunda ±10–15 menit.</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>Saham</th><th>Harga</th><th>Hari ini</th><th>Sinyal</th><th>Skor</th><th>Aliran dana</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
+      <thead><tr><th>Saham</th><th>Harga</th><th>${dayCol(d.market)}</th><th>Sinyal</th><th>Skor</th><th>Aliran dana</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
       <tbody>${d.items
         .map((r) => {
           const ch = pct(r.price, r.prev_close);
@@ -296,9 +322,10 @@ async function viewStock(symbol) {
   const rr = s && s.entry && s.target && s.stop_loss ? Math.abs(s.target - s.entry) / Math.abs(s.entry - s.stop_loss) : null;
   $app.innerHTML = `
     <p><a href="#/">← Dashboard</a></p>
+    ${marketBanner(d.market)}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <div><h1 style="margin-bottom:0">${esc(d.symbol.replace('.JK', ''))} <span class="muted" style="font-size:15px">${esc(d.name)} · ${d.market}</span></h1>
-      <div style="font-size:22px">${fmt(last && last.close)} <span class="${ch > 0 ? 'up' : 'down'}" style="font-size:15px">${ch === null ? '' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</span></div></div>
+      <div style="font-size:22px">${fmt(last && last.close)} <span class="${ch > 0 ? 'up' : 'down'}" style="font-size:15px">${ch === null ? '' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</span> <span class="muted small">${esc(dayCol(d.market).toLowerCase())}</span></div></div>
       ${has('watchlist') ? `<button class="ghost" id="watch">${inWatch ? '★ Di watchlist' : '☆ Tambah ke watchlist'}</button>` : ''}
     </div>
     <div class="grid g2" style="margin-top:12px">
@@ -321,7 +348,7 @@ async function viewStock(symbol) {
               : '<p class="muted">Belum ada setup yang cukup kuat. Sebaiknya tunggu.</p>'
           }
           ${s.action === 'SELL' && d.market === 'IDX' ? '<p class="warn">Untuk IDX, sinyal ini berarti jual jika Anda memegang saham ini, atau hindari beli. Short selling tidak tersedia untuk investor ritel.</p>' : ''}
-          ${!d.marketOpen ? '<p class="warn small">Bursa sedang tutup: sinyal ini dari sesi terakhir. Cek ulang saat bursa buka sebelum order.</p>' : ''}
+          ${!d.marketOpen ? `<p class="warn small">Bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}: sinyal ini dari sesi ${esc(JT.dateLabel(mStatus(d.market).lastSession))}. Cek ulang saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))} sebelum order.</p>` : ''}
           ${agreementBox(s.details)}
           <h2 style="margin-top:14px">Faktor analisa</h2><p class="muted small" style="margin:0">✅ mendukung sinyal · ⚠️ bertentangan · ℹ️ info</p><ul class="reasons">${s.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
           <div class="pill-row" style="margin-top:10px">${Object.entries(s.indicators)
@@ -335,7 +362,7 @@ async function viewStock(symbol) {
     <div class="card" id="live"><h2>⚡ Mode per jam (hampir live)</h2><p class="muted">Memuat harga terbaru…</p></div>
     <div class="card" id="proj"><h2>🔮 Prediksi detail: untung vs rugi per jam</h2><p class="muted">Menghitung dari data 60 hari…</p></div>
     <div class="grid g2">
-      <div class="card" id="nextday"><h2>📅 Perkiraan besok</h2><p class="muted">Menghitung dari riwayat harian…</p></div>
+      <div class="card" id="nextday"><h2>📅 Perkiraan sesi berikutnya</h2><p class="muted">Menghitung dari riwayat harian…</p></div>
       <div class="card" id="hours"><h2>🕐 Jam cenderung naik / turun</h2><p class="muted">Menghitung…</p></div>
     </div>
     ${d.market === 'IDX' ? '<div class="card" id="foreign"></div>' : ''}
@@ -422,9 +449,10 @@ async function viewScanner() {
     <div class="tabs">${has('signals_idx') ? `<button data-m="IDX" class="${scanMarket === 'IDX' ? '' : 'ghost'}">IDX</button>` : ''}${has('signals_global') ? `<button data-m="US" class="${scanMarket === 'US' ? '' : 'ghost'}">AS</button>` : ''}</div>
     <div id="scan"><p class="muted">Memindai…</p></div>`;
   $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { scanMarket = b.dataset.m; viewScanner(); }));
+  let colDay = 'Hari ini', col30 = '30 mnt';
   const table = (rows, kind) =>
     rows.length
-      ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>Hari ini</th><th>30 mnt</th><th>Gerak wajar 1 jam</th><th>Alasan</th></tr></thead><tbody>${rows
+      ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>${colDay}</th><th>${col30}</th><th>Gerak wajar 1 jam</th><th>Alasan</th></tr></thead><tbody>${rows
           .map(
             (r) => `<tr><td><b>${r.tracked ? `<a href="#/stock/${encodeURIComponent(r.symbol)}">${esc(r.symbol.replace('.JK', ''))}</a>` : esc(r.symbol.replace('.JK', ''))}</b>${r.name ? `<div class="small muted">${esc(r.name)}</div>` : ''}</td>
             <td>${fmt(r.price)}</td><td class="${r.changePct > 0 ? 'up' : r.changePct < 0 ? 'down' : ''}">${sgn(r.changePct)}</td><td class="${r.mom30 > 0 ? 'up' : r.mom30 < 0 ? 'down' : ''}">${sgn(r.mom30)}</td>
@@ -442,10 +470,14 @@ async function viewScanner() {
     if (!el || location.hash !== '#/scanner') return clearInterval(scanTimer);
     try {
       const r = await api('/scanner?market=' + scanMarket);
-      el.innerHTML = `<p class="small muted">Memindai ${r.scanned} saham · ${timeStr(r.generatedAt)} · diperbarui otomatis tiap 1 menit${r.marketOpen ? '' : ' · <b>bursa tutup</b>: ini pergerakan sesi terakhir'}. Harga gratis tertunda ±10–15 menit.</p>
+      const ses = r.session || { isToday: true };
+      colDay = ses.isToday ? 'Hari ini' : 'Sesi ' + ses.label.replace(/ \d{4}$/, '');
+      col30 = ses.isToday ? '30 mnt terakhir' : '30 mnt akhir sesi';
+      el.innerHTML = `${marketBanner(scanMarket)}<p class="small muted">Memindai ${r.scanned} saham · dihitung ${esc(devTime(r.generatedAt))} · diperbarui otomatis tiap 1 menit. Harga gratis tertunda ±10–15 menit.</p>
+        ${ses.isToday ? '' : `<p class="small"><b>Ini hasil pindaian sesi ${esc(ses.label)}.</b> Daftar "berpotensi naik/turun" adalah kandidat untuk dipantau saat bursa buka ${esc(ses.next)}, bukan pergerakan hari ini.</p>`}
         <div class="grid g2">
-          <div class="card"><h2 class="up">🚀 Berpotensi naik tinggi</h2>${table(r.up, 'up')}</div>
-          <div class="card"><h2 class="down">📉 Berpotensi turun tinggi</h2>${table(r.down, 'down')}</div>
+          <div class="card"><h2 class="up">🚀 Berpotensi naik tinggi${ses.isToday ? '' : ' (sesi berikutnya)'}</h2>${table(r.up, 'up')}</div>
+          <div class="card"><h2 class="down">📉 Berpotensi turun tinggi${ses.isToday ? '' : ' (sesi berikutnya)'}</h2>${table(r.down, 'down')}</div>
         </div>
         ${r.foreignTop ? `<div class="grid g2"><div class="card"><h2>🌏 Asing paling banyak beli (${esc(r.foreignTop.date)})</h2>${ft(r.foreignTop.buy, true)}</div><div class="card"><h2>🌏 Asing paling banyak jual (${esc(r.foreignTop.date)})</h2>${ft(r.foreignTop.sell, false)}</div></div>` : scanMarket === 'IDX' ? '<p class="muted small">Daftar beli/jual asing belum tersedia: situs BEI menolak pengambilan data otomatis dari server JTRADING.</p>' : ''}
         <div class="card"><h2>🎢 Paling liar (gerak terbesar)</h2><p class="small muted">Saham dengan perkiraan gerak 1 jam paling lebar: peluang untung besar, risiko rugi juga besar.</p>${table(r.volatile, 'vol')}</div>
@@ -543,27 +575,20 @@ async function getBars(symbol, interval) {
 let projTimer = null;
 const sgn = (v) => (v > 0 ? '+' : '') + fmt(v) + '%';
 
-// Jam bursa: IDX Senin–Kamis 09:00–12:00 & 13:30–16:00, Jumat 09:00–11:30 & 14:00–16:00 (WIB); AS 09:30–16:00 waktu New York.
-function inSession(market, dow, m) {
-  if (dow === 0 || dow === 6) return false;
-  if (market === 'US') return m >= 570 && m < 960;
-  if (dow === 5) return (m >= 540 && m < 690) || (m >= 840 && m < 960);
-  return (m >= 540 && m < 720) || (m >= 810 && m < 960);
-}
-/** Waktu bursa setelah `hours` jam perdagangan dari sekarang (melewati istirahat & malam). */
+/** Waktu (jam HP pengguna) setelah `hours` jam perdagangan dari sekarang: melewati istirahat, malam, akhir pekan & libur bursa. */
 function clockAfter(market, hours) {
-  const off = JT.exchangeOffset(market, Math.floor(Date.now() / 1000));
-  let t = new Date(Date.now() + off * 3600000);
-  t.setUTCSeconds(0, 0);
-  const today = t.getUTCDate();
+  let ts = Math.floor(Date.now() / 60000) * 60;
   let left = Math.round(hours * 60);
-  for (let guard = 0; guard < 60 * 24 * 5 && left > 0; guard++) {
-    t = new Date(t.getTime() + 60000);
-    if (inSession(market, t.getUTCDay(), t.getUTCHours() * 60 + t.getUTCMinutes())) left--;
+  const inSes = (t) => {
+    const l = JT.exchangeLocal(market, t);
+    return JT.isTradingDay(market, l.ymd) && JT.sessions(market, l.dow).some(([a, b]) => l.min >= a && l.min < b);
+  };
+  for (let guard = 0; guard < 60 * 24 * 12 && left > 0; guard++) {
+    if (inSes(ts)) left--;
+    ts += 60;
   }
-  const hm = String(t.getUTCHours()).padStart(2, '0') + ':' + String(t.getUTCMinutes()).padStart(2, '0');
-  const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-  return (t.getUTCDate() === today ? '' : days[t.getUTCDay()] + ' ') + hm + (market === 'IDX' ? ' WIB' : ' NY');
+  const sameDay = new Date(ts * 1000).toDateString() === new Date().toDateString();
+  return devTime(ts, !sameDay);
 }
 
 function startProjection(d) {
@@ -587,8 +612,8 @@ function startProjection(d) {
         const pc = (v) => sgn(((v - p.price) / p.price) * 100);
         const hl = (h) => (h < 1 ? h * 60 + ' menit' : h + ' jam');
         el.innerHTML = `<h2>🔮 Prediksi detail: untung vs rugi per jam</h2>
-        <p class="small muted" style="margin-top:0">Harga acuan ${fmt(p.price)} · kondisi analisa: <b>${esc(p.bucket)}</b> (skor ${p.score}) · volatilitas ${fmt(p.sigmaPerBarPct)}% per 5 menit${d.marketOpen ? '' : ' · <b>bursa tutup</b>, jam dihitung dari pembukaan berikutnya'}</p>
-        <div class="table-wrap"><table><thead><tr><th>Dalam</th><th>Sekitar pukul</th><th>Arah</th><th>Peluang naik</th><th>Skenario untung</th><th>Perkiraan tengah</th><th>Skenario rugi</th></tr></thead><tbody>${p.horizons
+        <p class="small muted" style="margin-top:0">Harga acuan ${fmt(p.price)} · kondisi analisa: <b>${esc(p.bucket)}</b> (skor ${p.score}) · volatilitas ${fmt(p.sigmaPerBarPct)}% per 5 menit${d.marketOpen ? '' : ` · <b>bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}</b>: hitungan jam dimulai saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))}`}</p>
+        <div class="table-wrap"><table><thead><tr><th>Dalam (jam bursa)</th><th>Sekitar (jam HP Anda)</th><th>Arah</th><th>Peluang naik</th><th>Skenario untung</th><th>Perkiraan tengah</th><th>Skenario rugi</th></tr></thead><tbody>${p.horizons
           .map(
             (h) => `<tr><td><b>${hl(h.hours)}</b></td><td>${clockAfter(d.market, h.hours)}</td><td class="${dirCls(h.direction)}"><b>${h.direction.toUpperCase()}</b></td>
             <td>${h.probUp === null ? '–' : h.probUp + '%'}</td>
@@ -637,23 +662,27 @@ function renderNextDay(raw, d) {
   const el = document.getElementById('nextday');
   if (!el) return;
   const f = JT.projectNextDay(raw.daily, d.market);
-  if (!f) return (el.innerHTML = '<h2>📅 Perkiraan besok</h2><p class="muted">Riwayat harian belum cukup (butuh ±1 tahun).</p>');
+  if (!f) return (el.innerHTML = '<h2>📅 Perkiraan sesi berikutnya</h2><p class="muted">Riwayat harian belum cukup (butuh ±1 tahun).</p>');
   const pc = (v) => sgn(((v - f.price) / f.price) * 100);
   const t = f.test;
+  const st = mStatus(d.market);
+  const lastDay = JT.exchangeLocal(d.market, raw.daily[raw.daily.length - 1].ts).ymd;
+  const target = JT.nextTradingDay(d.market, lastDay);
+  const partial = st.open && lastDay === st.today;
   const weak = t.hitRate === null || t.hitRate < t.baseUpRate + 3 || t.hitRate < 53;
-  el.innerHTML = `<h2>📅 Perkiraan sesi bursa berikutnya</h2>
-    <p class="small muted" style="margin-top:0">Dari penutupan ${fmt(f.price)} · kondisi harian: <b>${esc(f.state)}</b> (skor ${f.score})</p>
+  el.innerHTML = `<h2>📅 Perkiraan ${esc(JT.dateLabel(target))}</h2>
+    <p class="small muted" style="margin-top:0">${partial ? `Dari harga sementara hari ini ${fmt(f.price)} (bursa masih buka; angka final setelah penutupan)` : `Dari penutupan ${esc(JT.dateLabel(lastDay))}: ${fmt(f.price)}`} · kondisi harian: <b>${esc(f.state)}</b> (skor ${f.score})</p>
     <div class="grid g4">
       <div class="stat"><span class="muted small">Peluang ditutup naik</span><b class="${f.probUp >= 55 ? 'up' : f.probUp <= 45 ? 'down' : ''}">${f.probUp ?? '–'}%</b></div>
       <div class="stat"><span class="muted small">Penutupan (68%)</span><b>${fmt(f.low68)} – ${fmt(f.high68)}</b></div>
-      <div class="stat"><span class="muted small">Tertinggi besok (biasanya)</span><b class="up">${fmt(f.expHigh)}</b><span class="small up">${pc(f.expHigh)} · hari bagus ${fmt(f.expHighStrong)}</span></div>
-      <div class="stat"><span class="muted small">Terendah besok (biasanya)</span><b class="down">${fmt(f.expLow)}</b><span class="small down">${pc(f.expLow)} · hari buruk ${fmt(f.expLowWeak)}</span></div>
+      <div class="stat"><span class="muted small">Tertinggi (biasanya)</span><b class="up">${fmt(f.expHigh)}</b><span class="small up">${pc(f.expHigh)} · hari bagus ${fmt(f.expHighStrong)}</span></div>
+      <div class="stat"><span class="muted small">Terendah (biasanya)</span><b class="down">${fmt(f.expLow)}</b><span class="small down">${pc(f.expLow)} · hari buruk ${fmt(f.expLowWeak)}</span></div>
     </div>
     <p class="small"><b>Skenario untung:</b> beli dekat ${fmt(f.expLow)}, jual dekat ${fmt(f.expHigh)}. <b>Skenario rugi:</b> jika turun di bawah ${fmt(f.expLowWeak)}, keluar (stop-loss). Pembukaan biasanya ${sgn(f.gapPct)} dari penutupan.</p>
     <ul class="reasons small">${f.factors.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
     ${d.foreign && d.foreign.factors.length ? `<p class="small">Data asing terbaru (${esc(d.foreign.latestDate)}): ${d.foreign.factors.map((x) => esc(x.text)).join('; ')}. <span class="muted">Belum ikut dihitung dalam peluang di atas karena riwayatnya baru ±25 hari.</span></p>` : ''}
     <p class="small"><b>Uji jujur</b> pada 30% data terakhir (tidak dipakai untuk kalibrasi): tebakan arah benar <b>${t.hitRate ?? '–'}%</b> dari ${t.n} tebakan, padahal hari naik saja ${t.baseUpRate}%. Rentang 68% memuat harga penutupan ${t.bandHit68 ?? '–'}%.
-    ${weak ? '<b class="down">Arah besok untuk saham ini praktis tidak bisa ditebak. Yang lebih berguna adalah kisaran tertinggi/terendah untuk memasang antrian beli, target dan stop-loss.</b>' : ''}</p>`;
+    ${weak ? '<b class="down">Arah sesi berikutnya untuk saham ini praktis tidak bisa ditebak. Yang lebih berguna adalah kisaran tertinggi/terendah untuk memasang antrian beli, target dan stop-loss.</b>' : ''}</p>`;
 }
 
 function renderForeign(d) {

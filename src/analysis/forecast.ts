@@ -9,6 +9,7 @@ import { ema, rsi } from './indicators.ts';
 import { cmf } from './flow.ts';
 import { roundPrice } from './signal.ts';
 import type { Market } from './signal.ts';
+import { exchangeOffset } from './calendar.ts';
 
 // ---------- util ----------
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -18,24 +19,7 @@ const q = (a: number[], p: number) => {
   return s[Math.min(s.length - 1, Math.max(0, Math.floor(p * s.length)))];
 };
 
-const usOffsetCache = new Map<number, number>();
-/** Selisih jam waktu bursa terhadap UTC (IDX tetap +7, AS mengikuti musim panas/dingin New York). */
-export function exchangeOffset(market: Market, ts: number): number {
-  if (market === 'IDX') return 7;
-  const day = Math.floor(ts / 86400);
-  const hit = usOffsetCache.get(day);
-  if (hit !== undefined) return hit;
-  let off = -5;
-  try {
-    const part = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'shortOffset' })
-      .formatToParts(new Date(ts * 1000))
-      .find((p) => p.type === 'timeZoneName')?.value;
-    const m = part?.match(/GMT([+-]\d+)/);
-    if (m) off = Number(m[1]);
-  } catch { /* pakai -5 */ }
-  usOffsetCache.set(day, off);
-  return off;
-}
+export { exchangeOffset };
 
 // ---------- 1. Pola jam perdagangan ----------
 export interface HourBucket {
