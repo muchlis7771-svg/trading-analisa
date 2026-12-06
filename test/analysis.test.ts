@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ema, rsi, sma } from '../src/analysis/indicators.ts';
+import type { Bar } from '../src/analysis/indicators.ts';
+import { analyze, backtest, idxTick, roundPrice } from '../src/analysis/signal.ts';
+import { sentimentScore } from '../src/analysis/sentiment.ts';
+import { parseRss } from '../src/data/news.ts';
+
+function makeBars(n: number, start: number, drift: number, stepSec = 900, seed = 1): Bar[] {
+  let x = seed;
+  const rnd = () => ((x = (x * 16807) % 2147483647) / 2147483647) - 0.5;
+  const bars: Bar[] = [];
+  let p = start;
+  // mulai Senin 2026-11-02 02:00 UTC (09:00 WIB)
+  let ts = Date.UTC(2026, 10, 2, 2, 0) / 1000;
+  for (let i = 0; i < n; i++) {
+    const o = p;
+    p = Math.max(1, p * (1 + drift + rnd() * 0.004));
+    bars.push({ ts, open: o, high: Math.max(o, p) * 1.001, low: Math.min(o, p) * 0.999, close: p, volume: 1000 + Math.abs(rnd()) * 500 });
+    ts += stepSec;
+  }
+  return bars;
+}
+
+test('sma/ema dasar', () => {
+  assert.deepEqual(sma([1, 2, 3, 4], 2).slice(1), [1.5, 2.5, 3.5]);
+  const e = ema([1, 2, 3, 4, 5], 3);
+  assert.equal(e[2], 2);
+  assert.ok(Math.abs(e[4] - 4) < 1e-9);
+});
+
+test('rsi naik terus = 100, turun terus = 0', () => {
+  const up = Array.from({ length: 30 }, (_, i) => i + 1);
+  assert.equal(rsi(up)[29], 100);
+  const down = up.slice().reverse();
+  assert.equal(rsi(down)[29], 0);
+});
+
+test('fraksi harga BEI', () => {
+  assert.equal(idxTick(150), 1);
+  assert.equal(idxTick(450), 2);
+  assert.equal(idxTick(1500), 5);
+  assert.equal(idxTick(4000), 10);
+  assert.equal(idxTick(9000), 25);
+  assert.equal(roundPrice(9013, 'IDX', 'down'), 9000);
+  assert.equal(roundPrice(1501, 'IDX', 'up'), 1505);
+});
+
+test('tren naik kuat menghasilkan BUY dengan rencana valid', () => {
+  const daily = makeBars(120, 1000, 0.004, 86400, 7);
+  const intra = makeBars(200, daily[daily.length - 1].close, 0.0015, 900, 3);
+  intra.forEach((b) => (b.ts += 200 * 86400));
+  const s = analyze(intra, daily, 'IDX', 0.5)!;
+  assert.equal(s.action, 'BUY');
+  assert.ok(s.stopLoss! < s.entry! && s.entry! < s.target!);
+  assert.equal(s.entry! % idxTick(s.entry!), 0);
+});
+
+test('tren turun kuat menghasilkan SELL', () => {
+  const daily = makeBars(120, 5000, -0.002, 86400, 11);
+  const intra = makeBars(200, daily[daily.length - 1].close, -0.0006, 900, 5);
+  intra.forEach((b) => (b.ts += 200 * 86400));
+  const s = analyze(intra, daily, 'US', -0.5)!;
+  assert.equal(s.action, 'SELL');
+  assert.ok(s.target! < s.entry! && s.entry! < s.stopLoss!);
+});
+
+test('backtest berjalan dan konsisten', () => {
+  const daily = makeBars(200, 1000, 0.001, 86400, 9);
+  const intra = makeBars(1200, 1000, 0.0002, 900, 13);
+  intra.forEach((b) => (b.ts += 210 * 86400));
+  const r = backtest(intra, daily, 'IDX');
+  assert.equal(r.wins + r.losses, r.trades);
+  assert.ok(r.winRate >= 0 && r.winRate <= 100);
+});
+
+test('sentimen kata kunci', () => {
+  assert.ok(sentimentScore('Laba BBCA naik, saham menguat') > 0);
+  assert.ok(sentimentScore('Saham GOTO anjlok setelah rugi membengkak') < 0);
+  assert.equal(sentimentScore('Rapat umum pemegang saham digelar'), 0);
+});
+
+test('parse RSS Google News', () => {
+  const xml = `<rss><channel><item><title><![CDATA[BBCA cetak laba rekor &amp; dividen]]></title><link>https://x.test/a</link><pubDate>Fri, 04 Dec 2026 03:00:00 GMT</pubDate><source url="https://k.test">Kontan</source></item></channel></rss>`;
+  const [n] = parseRss(xml);
+  assert.equal(n.title, 'BBCA cetak laba rekor & dividen');
+  assert.equal(n.source, 'Kontan');
+  assert.ok(n.sentiment > 0);
+});

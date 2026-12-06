@@ -1,0 +1,48 @@
+:root {
+  --bg: #0f1419; --panel: #171e26; --panel2: #1e2731; --line: #2a3542; --text: #e6edf3; --muted: #8b98a5;
+  --buy: #22c55e; --sell: #ef4444; --hold: #eab308; --accent: #3b82f6;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+.topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 16px; background: rgba(15,20,25,.95); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.brand { font-weight: 700; color: var(--text); font-size: 18px; } .brand span { color: var(--accent); }
+nav { display: flex; gap: 6px; flex-wrap: wrap; }
+nav a, nav button { padding: 6px 10px; border-radius: 8px; color: var(--muted); background: none; border: 0; font: inherit; cursor: pointer; }
+nav a.active, nav a:hover, nav button:hover { background: var(--panel2); color: var(--text); }
+main { max-width: 1200px; margin: 0 auto; padding: 16px; min-height: 70vh; }
+h1 { font-size: 22px; margin: 4px 0 12px; } h2 { font-size: 17px; margin: 0 0 10px; }
+.muted { color: var(--muted); } .center { text-align: center; } .small { font-size: 13px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+.grid { display: grid; gap: 16px; } .g2 { grid-template-columns: 2fr 1fr; } .g3 { grid-template-columns: repeat(3, 1fr); } .g4 { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 860px) { .g2, .g3 { grid-template-columns: 1fr; } .g4 { grid-template-columns: repeat(2, 1fr); } }
+.stat { background: var(--panel2); border-radius: 10px; padding: 12px; } .stat b { display: block; font-size: 20px; }
+.tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+.tabs button { flex: 0 0 auto; }
+button, .btn { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+button.ghost { background: var(--panel2); color: var(--text); } button.danger { background: var(--sell); }
+button:disabled { opacity: .5; cursor: default; }
+input, select { width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 13px; }
+form .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; } form .row > * { flex: 1 1 140px; }
+.auth { max-width: 380px; margin: 40px auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 9px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 13px; }
+tr.click { cursor: pointer; } tr.click:hover { background: var(--panel2); }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+.BUY { background: rgba(34,197,94,.15); color: var(--buy); } .SELL { background: rgba(239,68,68,.15); color: var(--sell); }
+.HOLD { background: rgba(234,179,8,.15); color: var(--hold); }
+.up { color: var(--buy); } .down { color: var(--sell); }
+.plan { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.plan div { background: var(--panel2); border-radius: 10px; padding: 10px; } .plan b { display: block; font-size: 18px; }
+ul.reasons { margin: 8px 0 0; padding-left: 18px; } ul.reasons li { margin: 3px 0; }
+#chart { width: 100%; height: 380px; } @media (max-width: 600px) { #chart { height: 280px; } }
+.news a { color: var(--text); } .news li { margin: 8px 0; } .news .meta { color: var(--muted); font-size: 12px; }
+.warn { background: rgba(234,179,8,.1); border: 1px solid rgba(234,179,8,.4); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.disclaimer { max-width: 1200px; margin: 0 auto; padding: 16px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line);
+  padding: 10px 16px; border-radius: 10px; z-index: 50; max-width: 90vw; } .toast.err { border-color: var(--sell); } .hidden { display: none; }
+.pill-row { display: flex; gap: 6px; flex-wrap: wrap; } .pill { background: var(--panel2); border-radius: 999px; padding: 3px 10px; font-size: 12px; }

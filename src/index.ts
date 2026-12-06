@@ -1,0 +1,300 @@
+import { backtest, Market } from './analysis/signal.ts';
+import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
+import { fetchChart } from './data/yahoo.ts';
+import { analyzeSymbol, loadBars, runIngest } from './ingest.ts';
+import { audit, body, Env, HttpError, json } from './lib/http.ts';
+
+type Handler = (req: Request, env: Env, ctx: AuthContext | null, params: Record<string, string>, ec: ExecutionContext) => Promise<Response>;
+const routes: { method: string; pattern: RegExp; keys: string[]; handler: Handler }[] = [];
+
+function route(method: string, path: string, handler: Handler) {
+  const keys: string[] = [];
+  const pattern = new RegExp('^' + path.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
+  routes.push({ method, pattern, keys, handler });
+}
+
+const featureForMarket = (m: string) => (m === 'IDX' ? 'signals_idx' : 'signals_global');
+
+async function symbolRow(env: Env, symbol: string) {
+  const row = await env.DB.prepare('SELECT symbol, name, market, active FROM symbols WHERE symbol = ?')
+    .bind(decodeURIComponent(symbol).toUpperCase())
+    .first<{ symbol: string; name: string; market: Market; active: number }>();
+  if (!row) throw new HttpError(404, 'Saham tidak ditemukan');
+  return row;
+}
+
+// ---------- Auth ----------
+route('POST', '/api/auth/register', (req, env) => register(req, env));
+route('POST', '/api/auth/login', (req, env) => login(req, env));
+route('POST', '/api/auth/logout', (req, env) => logout(req, env));
+route('GET', '/api/me', async (_req, _env, ctx) => {
+  const c = requireAuth(ctx);
+  return json({ user: c.user, features: [...c.features], license: c.license });
+});
+route('GET', '/api/plans', async (_req, env) => {
+  const plans = await env.DB.prepare('SELECT id, code, name, price_idr, duration_days FROM plans WHERE active = 1 ORDER BY price_idr').all();
+  const pf = await env.DB.prepare('SELECT pf.plan_id, f.code, f.name FROM plan_features pf JOIN features f ON f.code = pf.feature_code').all<any>();
+  return json(
+    plans.results.map((p: any) => ({ ...p, features: pf.results.filter((x: any) => x.plan_id === p.id).map((x: any) => x.name) })),
+  );
+});
+
+// ---------- Sinyal & saham ----------
+route('GET', '/api/signals', async (req, env, ctx) => {
+  const market = (new URL(req.url).searchParams.get('market') ?? 'IDX').toUpperCase();
+  requireFeature(ctx, featureForMarket(market));
+  const rows = await env.DB.prepare(
+    `SELECT s.symbol, s.name, s.market, g.generated_at, g.price, g.action, g.score, g.confidence, g.entry, g.target, g.stop_loss,
+            (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
+     FROM symbols s LEFT JOIN signals g ON g.symbol = s.symbol
+     WHERE s.active = 1 AND s.market = ? ORDER BY ABS(COALESCE(g.score, 0)) DESC`,
+  )
+    .bind(market)
+    .all<any>();
+  const acc = await env.DB.prepare(
+    `SELECT COUNT(*) AS n, SUM(outcome = 'target') AS wins, SUM(outcome = 'stop') AS losses
+     FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ? AND outcome IN ('target','stop')`,
+  )
+    .bind(market)
+    .first<{ n: number; wins: number; losses: number }>();
+  return json({
+    market,
+    items: rows.results,
+    accuracy: acc && acc.n ? { closed: acc.n, wins: acc.wins, losses: acc.losses, winRate: Math.round((acc.wins / acc.n) * 1000) / 10 } : null,
+  });
+});
+
+route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
+  const s = await symbolRow(env, p.symbol);
+  const c = requireFeature(ctx, featureForMarket(s.market));
+  const [sig, intraday, daily, news, history] = await Promise.all([
+    env.DB.prepare('SELECT * FROM signals WHERE symbol = ?').bind(s.symbol).first<any>(),
+    loadBars(env, s.symbol, '15m', 300),
+    loadBars(env, s.symbol, '1d', 250),
+    c.features.has('news')
+      ? env.DB.prepare('SELECT title, url, source, published_at, sentiment FROM news_items WHERE symbol = ? ORDER BY published_at DESC LIMIT 20')
+          .bind(s.symbol)
+          .all()
+      : Promise.resolve(null),
+    env.DB.prepare('SELECT generated_at, action, score, entry, target, stop_loss, outcome FROM signal_history WHERE symbol = ? ORDER BY generated_at DESC LIMIT 15')
+      .bind(s.symbol)
+      .all(),
+  ]);
+  if (sig) {
+    sig.reasons = JSON.parse(sig.reasons);
+    sig.indicators = JSON.parse(sig.indicators);
+  }
+  return json({ ...s, signal: sig, intraday, daily, news: news ? news.results : null, history: history.results });
+});
+
+route('GET', '/api/stock/:symbol/backtest', async (_req, env, ctx, p) => {
+  const s = await symbolRow(env, p.symbol);
+  requireFeature(ctx, featureForMarket(s.market));
+  requireFeature(ctx, 'backtest');
+  // Ambil langsung 60 hari data 15 menit dari sumber (DB mungkin baru berisi sedikit).
+  const [intra, daily] = await Promise.all([fetchChart(s.symbol, '15m', '60d'), loadBars(env, s.symbol, '1d', 400)]);
+  const result = backtest(intra.bars, daily, s.market);
+  return json({ symbol: s.symbol, bars: intra.bars.length, from: intra.bars[0]?.ts ?? null, ...result });
+});
+
+// ---------- Watchlist ----------
+route('GET', '/api/watchlist', async (_req, env, ctx) => {
+  const c = requireFeature(ctx, 'watchlist');
+  const r = await env.DB.prepare(
+    `SELECT w.symbol, s.name, s.market, g.action, g.score, g.price FROM watchlists w
+     JOIN symbols s ON s.symbol = w.symbol LEFT JOIN signals g ON g.symbol = w.symbol WHERE w.user_id = ?`,
+  )
+    .bind(c.user.id)
+    .all();
+  return json(r.results);
+});
+route('POST', '/api/watchlist', async (req, env, ctx) => {
+  const c = requireFeature(ctx, 'watchlist');
+  const { symbol } = await body<{ symbol: string }>(req);
+  const s = await symbolRow(env, symbol);
+  await env.DB.prepare('INSERT OR IGNORE INTO watchlists (user_id, symbol) VALUES (?, ?)').bind(c.user.id, s.symbol).run();
+  return json({ ok: true });
+});
+route('DELETE', '/api/watchlist/:symbol', async (_req, env, ctx, p) => {
+  const c = requireFeature(ctx, 'watchlist');
+  await env.DB.prepare('DELETE FROM watchlists WHERE user_id = ? AND symbol = ?').bind(c.user.id, decodeURIComponent(p.symbol).toUpperCase()).run();
+  return json({ ok: true });
+});
+
+// ---------- Headadmin ----------
+route('GET', '/api/admin/users', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  const r = await env.DB.prepare(
+    `SELECT u.id, u.email, u.name, u.role, u.status, u.created_at,
+       (SELECT p.name FROM licenses l JOIN plans p ON p.id = l.plan_id WHERE l.user_id = u.id AND l.status = 'active' AND l.expires_at > datetime('now') ORDER BY l.expires_at DESC LIMIT 1) AS plan,
+       (SELECT MAX(l.expires_at) FROM licenses l WHERE l.user_id = u.id AND l.status = 'active') AS license_expires
+     FROM users u ORDER BY u.created_at DESC`,
+  ).all();
+  return json(r.results);
+});
+route('PATCH', '/api/admin/users/:id', async (req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ status?: string; role?: string }>(req);
+  const id = Number(p.id);
+  if (id === c.user.id && (b.role === 'user' || b.status === 'suspended')) throw new HttpError(400, 'Tidak bisa menurunkan atau menonaktifkan akun sendiri');
+  if (b.status && !['pending', 'active', 'suspended'].includes(b.status)) throw new HttpError(400, 'Status tidak valid');
+  if (b.role && !['headadmin', 'user'].includes(b.role)) throw new HttpError(400, 'Role tidak valid');
+  if (b.status) await env.DB.prepare('UPDATE users SET status = ? WHERE id = ?').bind(b.status, id).run();
+  if (b.role) await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run();
+  if (b.status === 'suspended') await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+  await audit(env, c.user.id, 'user.update', { id, ...b });
+  return json({ ok: true });
+});
+route('GET', '/api/admin/users/:id/licenses', async (_req, env, ctx, p) => {
+  requireAdmin(ctx);
+  const r = await env.DB.prepare(
+    'SELECT l.*, p.name AS plan FROM licenses l JOIN plans p ON p.id = l.plan_id WHERE l.user_id = ? ORDER BY l.created_at DESC',
+  )
+    .bind(Number(p.id))
+    .all();
+  return json(r.results);
+});
+route('POST', '/api/admin/licenses', async (req, env, ctx) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ user_id: number; plan_id: number; days?: number; paid_idr?: number; payment_ref?: string }>(req);
+  const plan = await env.DB.prepare('SELECT id, duration_days FROM plans WHERE id = ?').bind(Number(b.plan_id)).first<{ id: number; duration_days: number }>();
+  if (!plan) throw new HttpError(400, 'Paket tidak ditemukan');
+  const days = Math.max(1, Math.min(3650, Number(b.days ?? plan.duration_days)));
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO licenses (user_id, plan_id, expires_at, paid_idr, payment_ref, granted_by) VALUES (?, ?, datetime('now', ?), ?, ?, ?)`,
+    ).bind(Number(b.user_id), plan.id, `+${days} days`, Number(b.paid_idr ?? 0), String(b.payment_ref ?? ''), c.user.id),
+    env.DB.prepare("UPDATE users SET status = 'active' WHERE id = ? AND status = 'pending'").bind(Number(b.user_id)),
+  ]);
+  await audit(env, c.user.id, 'license.grant', { ...b, days });
+  return json({ ok: true });
+});
+route('POST', '/api/admin/licenses/:id/revoke', async (_req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  await env.DB.prepare("UPDATE licenses SET status = 'revoked' WHERE id = ?").bind(Number(p.id)).run();
+  await audit(env, c.user.id, 'license.revoke', p.id);
+  return json({ ok: true });
+});
+route('GET', '/api/admin/plans', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  const [plans, feats, pf] = await Promise.all([
+    env.DB.prepare('SELECT * FROM plans ORDER BY price_idr').all<any>(),
+    env.DB.prepare('SELECT * FROM features').all(),
+    env.DB.prepare('SELECT * FROM plan_features').all<any>(),
+  ]);
+  return json({
+    plans: plans.results.map((p) => ({ ...p, features: pf.results.filter((x) => x.plan_id === p.id).map((x) => x.feature_code) })),
+    features: feats.results,
+  });
+});
+async function savePlanFeatures(env: Env, planId: number, features: string[]) {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM plan_features WHERE plan_id = ?').bind(planId),
+    ...features.map((f) => env.DB.prepare('INSERT OR IGNORE INTO plan_features (plan_id, feature_code) SELECT ?, code FROM features WHERE code = ?').bind(planId, f)),
+  ]);
+}
+route('POST', '/api/admin/plans', async (req, env, ctx) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ code: string; name: string; price_idr: number; duration_days: number; features: string[] }>(req);
+  if (!b.code || !b.name) throw new HttpError(400, 'Kode dan nama paket wajib diisi');
+  const r = await env.DB.prepare('INSERT INTO plans (code, name, price_idr, duration_days) VALUES (?, ?, ?, ?)')
+    .bind(String(b.code).toLowerCase(), b.name, Number(b.price_idr ?? 0), Number(b.duration_days ?? 30))
+    .run();
+  await savePlanFeatures(env, Number(r.meta.last_row_id), b.features ?? []);
+  await audit(env, c.user.id, 'plan.create', b);
+  return json({ ok: true });
+});
+route('PUT', '/api/admin/plans/:id', async (req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ name: string; price_idr: number; duration_days: number; active: boolean; features: string[] }>(req);
+  await env.DB.prepare('UPDATE plans SET name = ?, price_idr = ?, duration_days = ?, active = ? WHERE id = ?')
+    .bind(b.name, Number(b.price_idr), Number(b.duration_days), b.active ? 1 : 0, Number(p.id))
+    .run();
+  await savePlanFeatures(env, Number(p.id), b.features ?? []);
+  await audit(env, c.user.id, 'plan.update', { id: p.id, ...b });
+  return json({ ok: true });
+});
+route('GET', '/api/admin/symbols', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  return json((await env.DB.prepare('SELECT * FROM symbols ORDER BY market, symbol').all()).results);
+});
+route('POST', '/api/admin/symbols', async (req, env, ctx) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ symbol: string; name?: string; market: string }>(req);
+  const market = String(b.market).toUpperCase();
+  if (!['IDX', 'US'].includes(market)) throw new HttpError(400, 'Market harus IDX atau US');
+  let symbol = String(b.symbol ?? '').trim().toUpperCase();
+  if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol)) throw new HttpError(400, 'Kode saham tidak valid');
+  if (market === 'IDX' && !symbol.endsWith('.JK')) symbol += '.JK';
+  // Validasi bahwa sumber data mengenali kode ini.
+  const q = await fetchChart(symbol, '1d', '5d').catch(() => null);
+  if (!q || !q.bars.length) throw new HttpError(400, `Data untuk ${symbol} tidak ditemukan di sumber harga`);
+  await env.DB.prepare('INSERT OR REPLACE INTO symbols (symbol, name, market, active) VALUES (?, ?, ?, 1)').bind(symbol, b.name ?? '', market).run();
+  await audit(env, c.user.id, 'symbol.add', symbol);
+  return json({ ok: true, symbol });
+});
+route('PATCH', '/api/admin/symbols/:symbol', async (req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ active: boolean }>(req);
+  await env.DB.prepare('UPDATE symbols SET active = ? WHERE symbol = ?').bind(b.active ? 1 : 0, decodeURIComponent(p.symbol).toUpperCase()).run();
+  await audit(env, c.user.id, 'symbol.update', { symbol: p.symbol, ...b });
+  return json({ ok: true });
+});
+route('POST', '/api/admin/refresh', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  return json(await runIngest(env, true));
+});
+route('POST', '/api/admin/analyze/:symbol', async (_req, env, ctx, p) => {
+  requireAdmin(ctx);
+  const s = await symbolRow(env, p.symbol);
+  return json(await analyzeSymbol(env, s));
+});
+route('GET', '/api/admin/stats', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  const [users, lic, revenue, acc, audits] = await Promise.all([
+    env.DB.prepare('SELECT status, COUNT(*) AS n FROM users GROUP BY status').all(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM licenses WHERE status = 'active' AND expires_at > datetime('now')").first<{ n: number }>(),
+    env.DB.prepare("SELECT COALESCE(SUM(paid_idr), 0) AS total FROM licenses WHERE created_at > datetime('now', '-30 days')").first<{ total: number }>(),
+    env.DB.prepare(
+      `SELECT s.market, COUNT(*) AS n, SUM(h.outcome = 'target') AS wins FROM signal_history h JOIN symbols s ON s.symbol = h.symbol
+       WHERE h.outcome IN ('target','stop') GROUP BY s.market`,
+    ).all(),
+    env.DB.prepare('SELECT a.*, u.email FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 30').all(),
+  ]);
+  return json({ users: users.results, activeLicenses: lic?.n ?? 0, revenue30d: revenue?.total ?? 0, accuracy: acc.results, audit: audits.results });
+});
+
+// ---------- Entry ----------
+export default {
+  async fetch(req: Request, env: Env, ec: ExecutionContext): Promise<Response> {
+    const url = new URL(req.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    // Perlindungan CSRF sederhana: request yang mengubah data harus dari origin yang sama.
+    if (req.method !== 'GET') {
+      const origin = req.headers.get('Origin');
+      if (origin && origin !== url.origin) return json({ error: 'Origin tidak diizinkan' }, 403);
+    }
+    try {
+      for (const r of routes) {
+        if (r.method !== req.method) continue;
+        const m = url.pathname.match(r.pattern);
+        if (!m) continue;
+        const params: Record<string, string> = {};
+        r.keys.forEach((k, i) => (params[k] = m[i + 1]));
+        const ctx = await loadAuth(req, env);
+        return await r.handler(req, env, ctx, params, ec);
+      }
+      return json({ error: 'Tidak ditemukan' }, 404);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(e);
+      return json({ error: 'Terjadi kesalahan server' }, 500);
+    }
+  },
+
+  async scheduled(_ev: ScheduledController, env: Env, ec: ExecutionContext) {
+    ec.waitUntil(
+      runIngest(env).then((r) => console.log('ingest', JSON.stringify(r))),
+    );
+  },
+};

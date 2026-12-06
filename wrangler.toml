@@ -1,0 +1,24 @@
+name = "trading-analisa"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "trading"
+# Isi dengan database_id dari: npx wrangler d1 create trading
+database_id = "GANTI_DENGAN_DATABASE_ID"
+migrations_dir = "migrations"
+
+[triggers]
+# Tiap 10 menit, Senin-Jumat. Worker sendiri yang cek bursa mana yang sedang buka.
+crons = ["*/10 * * * 1-5"]
+
+[vars]
+# Email yang otomatis menjadi headadmin saat mendaftar pertama kali.
+ADMIN_EMAIL = "ganti@email-anda.com"

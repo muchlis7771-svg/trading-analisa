@@ -1,0 +1,50 @@
+// Pengambil data harga dari endpoint chart Yahoo Finance (gratis, tidak resmi).
+// Data IDX biasanya tertunda ~10-15 menit. Endpoint ini bisa berubah atau
+// membatasi request; karena itu semua akses data lewat modul ini saja,
+// supaya mudah diganti ke penyedia berbayar nanti.
+
+import type { Bar } from '../analysis/indicators.ts';
+
+const HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+
+export interface Quote {
+  bars: Bar[];
+  currency: string;
+  regularMarketPrice: number | null;
+  regularMarketTime: number | null;
+}
+
+export async function fetchChart(symbol: string, interval: '15m' | '1d', range: string): Promise<Quote> {
+  let lastErr = '';
+  for (const host of HOSTS) {
+    const url = `${host}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; trading-analisa/0.1)', Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      lastErr = `HTTP ${res.status}`;
+      continue;
+    }
+    const json: any = await res.json();
+    const r = json?.chart?.result?.[0];
+    if (!r) {
+      lastErr = json?.chart?.error?.description ?? 'data kosong';
+      continue;
+    }
+    const ts: number[] = r.timestamp ?? [];
+    const q = r.indicators?.quote?.[0] ?? {};
+    const bars: Bar[] = [];
+    for (let i = 0; i < ts.length; i++) {
+      const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
+      if (o == null || h == null || l == null || c == null) continue;
+      bars.push({ ts: ts[i], open: o, high: h, low: l, close: c, volume: q.volume?.[i] ?? 0 });
+    }
+    return {
+      bars,
+      currency: r.meta?.currency ?? '',
+      regularMarketPrice: r.meta?.regularMarketPrice ?? null,
+      regularMarketTime: r.meta?.regularMarketTime ?? null,
+    };
+  }
+  throw new Error(`Gagal ambil ${symbol} ${interval}: ${lastErr}`);
+}

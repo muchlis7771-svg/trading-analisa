@@ -1,0 +1,365 @@
+// Mesin sinyal untuk horizon 5 jam - 1 hari.
+// Semua indikator dihitung sekali untuk seluruh seri (kausal: nilai di indeks i
+// hanya memakai data <= i), lalu skor bisa dievaluasi di indeks mana pun.
+// Ini membuat analisa live dan backtest memakai logika yang sama persis,
+// dan tetap ringan untuk batas CPU Cloudflare Workers paket gratis.
+
+import { atr, ema, macd, rsi, sma, vwap } from './indicators.ts';
+import type { Bar } from './indicators.ts';
+
+export type Market = 'IDX' | 'US';
+export type Action = 'BUY' | 'SELL' | 'HOLD';
+
+export interface Signal {
+  action: Action;
+  score: number;
+  confidence: 'rendah' | 'sedang' | 'tinggi';
+  price: number;
+  entry: number | null;
+  target: number | null;
+  stopLoss: number | null;
+  reasons: string[];
+  indicators: Record<string, number | null>;
+}
+
+export const MARKET_UTC_OFFSET: Record<Market, number> = { IDX: 7, US: -5 };
+/** Perkiraan jumlah bar 15 menit dalam satu hari bursa. */
+export const BARS_PER_DAY: Record<Market, number> = { IDX: 24, US: 26 };
+
+const BUY_THRESHOLD = 35;
+const SELL_THRESHOLD = -35;
+const REWARD_RISK = 1.5;
+
+/** Fraksi harga (tick size) BEI. */
+export function idxTick(price: number): number {
+  if (price < 200) return 1;
+  if (price < 500) return 2;
+  if (price < 2000) return 5;
+  if (price < 5000) return 10;
+  return 25;
+}
+
+export function roundPrice(price: number, market: Market, mode: 'up' | 'down'): number {
+  if (market === 'IDX') {
+    const t = idxTick(price);
+    return mode === 'up' ? Math.ceil(price / t) * t : Math.floor(price / t) * t;
+  }
+  const f = mode === 'up' ? Math.ceil : Math.floor;
+  return f(price * 100) / 100;
+}
+
+export interface Series {
+  bars: Bar[];
+  market: Market;
+  closes: number[];
+  ema9: number[];
+  ema21: number[];
+  rsi14: number[];
+  macdHist: number[];
+  atr14: number[];
+  vwap: number[];
+  volSma20: number[];
+  /** Untuk setiap bar intraday: indeks bar harian terakhir yang SUDAH selesai sebelum hari bar itu. */
+  dailyIdx: number[];
+  daily: {
+    bars: Bar[];
+    ema20: number[];
+    ema50: number[];
+    rsi14: number[];
+    atr14: number[];
+  };
+}
+
+function dayKey(ts: number, offset: number): string {
+  return new Date((ts + offset * 3600) * 1000).toISOString().slice(0, 10);
+}
+
+export function buildSeries(intraday: Bar[], daily: Bar[], market: Market): Series {
+  const off = MARKET_UTC_OFFSET[market];
+  const closes = intraday.map((b) => b.close);
+  const dCloses = daily.map((b) => b.close);
+  const dailyIdx: number[] = [];
+  let p = -1;
+  for (const b of intraday) {
+    const k = dayKey(b.ts, off);
+    while (p + 1 < daily.length && dayKey(daily[p + 1].ts, off) < k) p++;
+    dailyIdx.push(p);
+  }
+  return {
+    bars: intraday,
+    market,
+    closes,
+    ema9: ema(closes, 9),
+    ema21: ema(closes, 21),
+    rsi14: rsi(closes, 14),
+    macdHist: macd(closes).hist,
+    atr14: atr(intraday, 14),
+    vwap: vwap(intraday, off),
+    volSma20: sma(intraday.map((b) => b.volume), 20),
+    dailyIdx,
+    daily: {
+      bars: daily,
+      ema20: ema(dCloses, 20),
+      ema50: ema(dCloses, 50),
+      rsi14: rsi(dCloses, 14),
+      atr14: atr(daily, 14),
+    },
+  };
+}
+
+const ok = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v);
+const r2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+
+/**
+ * Evaluasi sinyal di bar ke-i.
+ * @param newsSentiment rata-rata sentimen berita terbaru (-1..1), 0 jika tidak ada
+ */
+export function evaluateAt(s: Series, i: number, newsSentiment = 0): Signal | null {
+  const price = s.closes[i];
+  const a = s.atr14[i];
+  if (!ok(price) || !ok(a) || !ok(s.ema21[i]) || !ok(s.macdHist[i - 1])) return null;
+
+  let score = 0;
+  const reasons: string[] = [];
+
+  // 1. Tren harian (konteks besar)
+  const di = s.dailyIdx[i];
+  const d = s.daily;
+  const dE20 = di >= 0 ? d.ema20[di] : NaN;
+  const dE50 = di >= 0 ? d.ema50[di] : NaN;
+  const dClose = di >= 0 ? d.bars[di].close : NaN;
+  if (ok(dE20) && ok(dE50)) {
+    if (dClose > dE20 && dE20 > dE50) {
+      score += 20;
+      reasons.push('Tren harian naik (harga > EMA20 > EMA50)');
+    } else if (dClose < dE20 && dE20 < dE50) {
+      score -= 20;
+      reasons.push('Tren harian turun (harga < EMA20 < EMA50)');
+    } else {
+      reasons.push('Tren harian sideways');
+    }
+  }
+  const dRsi = di >= 0 ? d.rsi14[di] : NaN;
+  if (ok(dRsi)) {
+    if (dRsi > 75) {
+      score -= 8;
+      reasons.push(`RSI harian jenuh beli (${dRsi.toFixed(0)})`);
+    } else if (dRsi < 25) {
+      score += 8;
+      reasons.push(`RSI harian jenuh jual (${dRsi.toFixed(0)}), peluang pantulan`);
+    }
+  }
+
+  // 2. Tren intraday
+  if (s.ema9[i] > s.ema21[i]) {
+    score += 15;
+    reasons.push('EMA9 di atas EMA21 (momentum intraday naik)');
+  } else {
+    score -= 15;
+    reasons.push('EMA9 di bawah EMA21 (momentum intraday turun)');
+  }
+
+  // 3. Posisi terhadap VWAP
+  const vw = s.vwap[i];
+  if (ok(vw)) {
+    if (price > vw) {
+      score += 10;
+      reasons.push('Harga di atas VWAP hari ini');
+    } else {
+      score -= 10;
+      reasons.push('Harga di bawah VWAP hari ini');
+    }
+  }
+
+  // 4. RSI intraday
+  const r = s.rsi14[i];
+  if (ok(r)) {
+    if (r > 75) {
+      score -= 12;
+      reasons.push(`RSI 15m jenuh beli (${r.toFixed(0)}), rawan koreksi`);
+    } else if (r >= 50 && r <= 68) {
+      score += 10;
+      reasons.push(`RSI 15m sehat bullish (${r.toFixed(0)})`);
+    } else if (r < 30) {
+      score += 5;
+      reasons.push(`RSI 15m jenuh jual (${r.toFixed(0)})`);
+    } else if (r < 45) {
+      score -= 8;
+      reasons.push(`RSI 15m lemah (${r.toFixed(0)})`);
+    }
+  }
+
+  // 5. MACD histogram
+  const h = s.macdHist[i];
+  const hp = s.macdHist[i - 1];
+  if (h > 0 && h > hp) {
+    score += 15;
+    reasons.push('MACD histogram positif dan menguat');
+  } else if (h < 0 && h < hp) {
+    score -= 15;
+    reasons.push('MACD histogram negatif dan melemah');
+  } else if (h > 0) {
+    score += 5;
+  } else {
+    score -= 5;
+  }
+
+  // 6. Konfirmasi volume (4 bar terakhir vs rata-rata 20 bar)
+  const vAvg = s.volSma20[i];
+  if (ok(vAvg) && vAvg > 0 && i >= 4) {
+    let v4 = 0;
+    for (let j = i - 3; j <= i; j++) v4 += s.bars[j].volume;
+    v4 /= 4;
+    const chg = price - s.closes[i - 4];
+    if (v4 > vAvg * 1.5) {
+      const dir = chg >= 0 ? 1 : -1;
+      score += 10 * dir;
+      reasons.push(`Volume ${(v4 / vAvg).toFixed(1)}x rata-rata, ${dir > 0 ? 'mendukung kenaikan' : 'mendukung penurunan'}`);
+    }
+  }
+
+  // 7. Sentimen berita
+  if (newsSentiment !== 0) {
+    const ns = Math.max(-1, Math.min(1, newsSentiment));
+    score += ns * 15;
+    reasons.push(`Sentimen berita ${ns > 0.15 ? 'positif' : ns < -0.15 ? 'negatif' : 'netral'} (${ns.toFixed(2)})`);
+  }
+
+  score = Math.max(-100, Math.min(100, Math.round(score)));
+  const action: Action = score >= BUY_THRESHOLD ? 'BUY' : score <= SELL_THRESHOLD ? 'SELL' : 'HOLD';
+  const abs = Math.abs(score);
+  const confidence = abs >= 60 ? 'tinggi' : abs >= 45 ? 'sedang' : 'rendah';
+
+  // Rencana trading: risiko = maks(2x ATR 15m, 0.4x ATR harian)
+  const dAtr = di >= 0 ? d.atr14[di] : NaN;
+  const risk = Math.max(2 * a, ok(dAtr) ? 0.4 * dAtr : 0);
+  let entry: number | null = null;
+  let target: number | null = null;
+  let stopLoss: number | null = null;
+  if (action === 'BUY') {
+    entry = roundPrice(price, s.market, 'down');
+    stopLoss = roundPrice(price - risk, s.market, 'down');
+    target = roundPrice(price + risk * REWARD_RISK, s.market, 'down');
+  } else if (action === 'SELL') {
+    entry = roundPrice(price, s.market, 'up');
+    stopLoss = roundPrice(price + risk, s.market, 'up');
+    target = roundPrice(price - risk * REWARD_RISK, s.market, 'up');
+  }
+
+  return {
+    action,
+    score,
+    confidence,
+    price,
+    entry,
+    target,
+    stopLoss,
+    reasons,
+    indicators: {
+      ema9: r2(s.ema9[i]),
+      ema21: r2(s.ema21[i]),
+      rsi15m: r2(r),
+      macdHist: r2(h),
+      vwap: r2(vw),
+      atr15m: r2(a),
+      dailyEma20: r2(dE20),
+      dailyEma50: r2(dE50),
+      dailyRsi: r2(dRsi),
+      news: r2(newsSentiment),
+    },
+  };
+}
+
+export function analyze(intraday: Bar[], daily: Bar[], market: Market, newsSentiment = 0): Signal | null {
+  if (intraday.length < 30) return null;
+  const s = buildSeries(intraday, daily, market);
+  return evaluateAt(s, intraday.length - 1, newsSentiment);
+}
+
+// ===================== Backtest =====================
+
+export interface Trade {
+  ts: number;
+  action: Action;
+  entry: number;
+  exit: number;
+  outcome: 'target' | 'stop' | 'expired';
+  pnlPct: number;
+}
+
+export interface BacktestResult {
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  avgPnlPct: number;
+  totalPnlPct: number;
+  maxDrawdownPct: number;
+  recent: Trade[];
+}
+
+/**
+ * Simulasi: masuk saat sinyal BUY (dan SELL untuk pasar US), keluar saat target/stop
+ * tersentuh atau setelah ~1 hari bursa. Tanpa biaya broker dan slippage, sehingga
+ * hasil nyata biasanya lebih buruk. Pasar IDX hanya long (ritel tidak bisa short).
+ */
+export function backtest(intraday: Bar[], daily: Bar[], market: Market, feePct = market === 'IDX' ? 0.4 : 0.05): BacktestResult {
+  const s = buildSeries(intraday, daily, market);
+  const maxHold = BARS_PER_DAY[market];
+  const trades: Trade[] = [];
+  let i = 30;
+  while (i < intraday.length - 1) {
+    const sig = evaluateAt(s, i);
+    const allowed = sig && (sig.action === 'BUY' || (sig.action === 'SELL' && market === 'US'));
+    if (!sig || !allowed || sig.entry === null || sig.stopLoss === null || sig.target === null) {
+      i++;
+      continue;
+    }
+    const long = sig.action === 'BUY';
+    let exit = NaN;
+    let outcome: Trade['outcome'] = 'expired';
+    let j = i + 1;
+    for (; j < intraday.length && j <= i + maxHold; j++) {
+      const b = intraday[j];
+      // Konservatif: jika stop dan target tersentuh di bar yang sama, anggap stop.
+      if (long ? b.low <= sig.stopLoss : b.high >= sig.stopLoss) {
+        exit = sig.stopLoss;
+        outcome = 'stop';
+        break;
+      }
+      if (long ? b.high >= sig.target : b.low <= sig.target) {
+        exit = sig.target;
+        outcome = 'target';
+        break;
+      }
+    }
+    if (outcome === 'expired') {
+      j = Math.min(j, intraday.length - 1);
+      exit = intraday[j].close;
+    }
+    const gross = long ? (exit - sig.entry) / sig.entry : (sig.entry - exit) / sig.entry;
+    trades.push({ ts: intraday[i].ts, action: sig.action, entry: sig.entry, exit, outcome, pnlPct: gross * 100 - feePct });
+    i = j + 1;
+  }
+  const wins = trades.filter((t) => t.pnlPct > 0).length;
+  let equity = 0;
+  let peak = 0;
+  let mdd = 0;
+  for (const t of trades) {
+    equity += t.pnlPct;
+    peak = Math.max(peak, equity);
+    mdd = Math.max(mdd, peak - equity);
+  }
+  const total = trades.reduce((a2, t) => a2 + t.pnlPct, 0);
+  const round = (v: number) => Math.round(v * 100) / 100;
+  return {
+    trades: trades.length,
+    wins,
+    losses: trades.length - wins,
+    winRate: trades.length ? round((wins / trades.length) * 100) : 0,
+    avgPnlPct: trades.length ? round(total / trades.length) : 0,
+    totalPnlPct: round(total),
+    maxDrawdownPct: round(mdd),
+    recent: trades.slice(-20).reverse(),
+  };
+}
