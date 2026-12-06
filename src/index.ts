@@ -2,8 +2,9 @@ import { analyze, PROFILES } from './analysis/signal.ts';
 import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached } from './data/yahoo.ts';
-import { analyzeSymbol, getContext, loadBars, loadForeign, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
+import { analyzeSymbol, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
 import { runScanner } from './scanner.ts';
+import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
@@ -138,16 +139,128 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   requireFeature(ctx, featureForMarket(s.market));
   const interval = new URL(req.url).searchParams.get('interval') === '15m' ? '15m' : '5m';
-  const [q, daily, sent, context, foreign] = await Promise.all([
+  const [q, daily, sent, context, foreign, weights] = await Promise.all([
     fetchChartCached(s.symbol, interval, '60d', 600),
     loadBars(env, s.symbol, '1d', 1300),
     newsSentiment(env, s.symbol),
     getContext(env),
     loadForeign(env, s.symbol),
+    loadWeights(env, s.symbol),
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
-  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra });
+  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights });
+});
+
+// ---------- Akurasi jujur & mesin belajar ----------
+route('GET', '/api/learning', async (req, env, ctx) => {
+  requireAuth(ctx);
+  const sym = new URL(req.url).searchParams.get('symbol');
+  const since = Math.floor(Date.now() / 1000) - 365 * 86400;
+  const [rows, lw, runs] = await Promise.all([
+    env.DB.prepare(
+      `SELECT h.symbol, s.market, h.generated_at, h.action, h.entry, h.target, h.stop_loss, h.exit_price, h.outcome, h.confidence, h.closed_at,
+              json_extract(h.factors, '$.learned') AS learned
+       FROM signal_history h JOIN symbols s ON s.symbol = h.symbol
+       WHERE h.generated_at > ? ${sym ? 'AND h.symbol = ?' : ''} ORDER BY h.generated_at`,
+    )
+      .bind(...(sym ? [since, sym] : [since]))
+      .all<any>(),
+    env.DB.prepare(`SELECT l.symbol, s.name, s.market, l.weights, l.accepted, l.stats, l.trained_at FROM learned_weights l JOIN symbols s ON s.symbol = l.symbol ${sym ? 'WHERE l.symbol = ?' : ''}`)
+      .bind(...(sym ? [sym] : []))
+      .all<any>(),
+    env.DB.prepare(`SELECT symbol, trained_at, samples, base_trades, base_win, base_pnl, new_trades, new_win, new_pnl, accepted FROM learning_runs ${sym ? 'WHERE symbol = ?' : ''} ORDER BY id DESC LIMIT 300`)
+      .bind(...(sym ? [sym] : []))
+      .all<any>(),
+  ]);
+  // Hasil tiap sinyal live: untung/rugi bersih setelah perkiraan biaya.
+  const closed = rows.results
+    .filter((r) => r.outcome && r.entry)
+    .map((r) => {
+      const exit = r.exit_price ?? (r.outcome === 'target' ? r.target : r.outcome === 'stop' ? r.stop_loss : null);
+      const gross = exit ? ((r.action === 'BUY' ? exit - r.entry : r.entry - exit) / r.entry) * 100 : null;
+      return { ...r, pnl: gross === null ? null : Math.round((gross - ROUND_TRIP_FEE_PCT[r.market as Market]) * 100) / 100 };
+    });
+  const group = (key: (r: any) => string) => {
+    const m = new Map<string, any[]>();
+    for (const r of closed) {
+      const k = key(r);
+      if (!m.has(k)) m.set(k, []);
+      m.get(k)!.push(r);
+    }
+    return [...m.entries()].map(([k, list]) => summarize(k, list));
+  };
+  const summarize = (k: string, list: any[]) => {
+    const withPnl = list.filter((x) => x.pnl !== null);
+    const wins = withPnl.filter((x) => x.pnl > 0).length;
+    return {
+      key: k,
+      n: list.length,
+      target: list.filter((x) => x.outcome === 'target').length,
+      stop: list.filter((x) => x.outcome === 'stop').length,
+      expired: list.filter((x) => x.outcome === 'expired').length,
+      winRate: withPnl.length ? Math.round((wins / withPnl.length) * 1000) / 10 : null,
+      totalPnl: Math.round(withPnl.reduce((a, x) => a + x.pnl, 0) * 100) / 100,
+    };
+  };
+  const week = (ts: number) => {
+    const d = new Date((ts + 8 * 3600) * 1000);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    return d.toISOString().slice(0, 10);
+  };
+  return json({
+    cats: FACTOR_CATS,
+    live: {
+      open: rows.results.filter((r) => !r.outcome).length,
+      all: summarize('Semua', closed),
+      bySymbol: group((r) => r.symbol).sort((a, b) => b.n - a.n),
+      byWeek: group((r) => week(r.generated_at)).sort((a, b) => a.key.localeCompare(b.key)),
+      byMonth: group((r) => new Date(r.generated_at * 1000).toISOString().slice(0, 7)).sort((a, b) => a.key.localeCompare(b.key)),
+      byConfidence: group((r) => r.confidence || 'tidak tercatat'),
+      byLearned: group((r) => (r.learned ? 'Dengan bobot belajar' : 'Bobot standar')),
+      recent: closed.slice(-30).reverse(),
+    },
+    learning: lw.results.map((r) => ({ ...r, weights: JSON.parse(r.weights), stats: JSON.parse(r.stats) })),
+    runs: runs.results,
+  });
+});
+
+route('GET', '/api/admin/learning/due', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  const r = await env.DB.prepare(
+    `SELECT s.symbol, s.market, l.trained_at FROM symbols s LEFT JOIN learned_weights l ON l.symbol = s.symbol
+     WHERE s.active = 1 AND (l.trained_at IS NULL OR l.trained_at < datetime('now', '-20 hours')) ORDER BY l.trained_at`,
+  ).all();
+  return json(r.results);
+});
+
+route('POST', '/api/admin/learning/:symbol', async (req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  const s = await symbolRow(env, p.symbol);
+  const b = await body<any>(req);
+  const weights: Record<string, number> = {};
+  for (const [k, v] of Object.entries(b.weights ?? {})) {
+    if (!(k in FACTOR_CATS) || typeof v !== 'number' || !(v >= 0 && v <= 2)) throw new HttpError(400, 'Bobot tidak valid');
+    weights[k] = Math.round(v * 100) / 100;
+  }
+  const t = b.test ?? {};
+  const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const accepted = b.accepted ? 1 : 0;
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO learned_weights (symbol, weights, accepted, stats, trained_at) VALUES (?,?,?,?, datetime('now'))
+       ON CONFLICT(symbol) DO UPDATE SET weights = excluded.weights, accepted = excluded.accepted, stats = excluded.stats, trained_at = excluded.trained_at`,
+    ).bind(s.symbol, JSON.stringify(weights), accepted, JSON.stringify({ cats: (b.cats ?? []).slice(0, 30), test: t, samples: num(b.samples), note: String(b.note ?? '').slice(0, 300) })),
+    env.DB.prepare(
+      `INSERT INTO learning_runs (symbol, samples, test_from, test_to, base_trades, base_win, base_pnl, new_trades, new_win, new_pnl, accepted)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(s.symbol, num(b.samples), num(t.fromTs), num(t.toTs), num(t.base?.trades), num(t.base?.winRate), num(t.base?.totalPnlPct), num(t.learned?.trades), num(t.learned?.winRate), num(t.learned?.totalPnlPct), accepted),
+    env.DB.prepare("DELETE FROM learning_runs WHERE trained_at < datetime('now', '-400 days')"),
+  ]);
+  await audit(env, c.user.id, 'learning.update', { symbol: s.symbol, accepted });
+  // Langsung hitung ulang sinyal dengan bobot baru.
+  try { await analyzeSymbol(env, s); } catch { /* sinyal diperbarui pada jadwal berikutnya */ }
+  return json({ ok: true });
 });
 
 route('GET', '/api/context', async (_req, env, ctx) => {

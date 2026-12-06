@@ -23,6 +23,11 @@ Semuanya berjalan di **Cloudflare paket gratis**: Workers (backend + tampilan), 
   (peluang naik, kisaran tertinggi/terendah) yang diuji pada 30% data terakhir.
 - **Aliran dana asing (BEI)**: beli/jual investor asing harian per saham dari ringkasan saham BEI, disimpan ±25 hari bursa,
   ikut masuk skor sinyal. Indikasi pemain besar dari nilai rata-rata per transaksi.
+- **Mesin belajar**: bobot 17 kelompok faktor dipelajari ulang tiap hari per saham dari data 60 hari terbaru, diuji walk-forward
+  (60% data untuk belajar, 40% terakhir untuk uji) dan hanya dipakai jika hasil ujinya lebih baik. Dihitung di browser headadmin.
+- **Halaman Akurasi**: hasil sinyal live apa adanya (menang/kalah/kedaluwarsa, untung-rugi setelah biaya) per saham, minggu,
+  bulan, tingkat keyakinan, dan tren hasil pelatihan.
+- **Kalender bursa**: libur resmi BEI & NYSE 2026–2027 (`src/analysis/calendar.ts`, perbarui tiap tahun).
 - **Konteks pasar & isu makro**: IHSG, S&P 500, USD/IDR, VIX, berita ekonomi dalam negeri & global ikut masuk skor.
 - **Mode per jam**: di halaman saham, harga terbaru dan sinyal dari bar 5 menit diperbarui otomatis tiap 1 menit selama halaman dibuka.
 - **Headadmin hanya satu**: dikunci di aplikasi dan di database (unique index).

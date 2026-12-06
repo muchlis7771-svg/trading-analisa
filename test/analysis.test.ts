@@ -218,3 +218,24 @@ test('kalender bursa: akhir pekan & libur resmi', () => {
   // AS saat musim panas: 9:45 EDT = 13:45 UTC -> buka
   assert.equal(marketStatus('US', Date.UTC(2026, 6, 7, 13, 45) / 1000).phase, 'buka');
 });
+
+import { learnWeights } from '../src/analysis/learn.ts';
+import { buildSeries, evaluateAt } from '../src/analysis/signal.ts';
+test('mesin belajar: bobot 0..2, uji walk-forward, bobot memengaruhi skor', () => {
+  const bars: Bar[] = [];
+  let p = 1000;
+  for (let i = 0; i < 900; i++) {
+    const o = p; p = p * (1 + Math.sin(i / 9) * 0.004 + (i % 7 === 0 ? 0.002 : -0.0003));
+    bars.push({ ts: 1.7e9 + Math.floor(i / 24) * 86400 + (i % 24) * 900, open: o, high: Math.max(o, p) * 1.002, low: Math.min(o, p) * 0.998, close: p, volume: 1000 + (i % 13) * 50 });
+  }
+  const daily: Bar[] = [];
+  for (let d = 0; d < 300; d++) { const c = 900 + d; daily.push({ ts: 1.7e9 - (300 - d) * 86400, open: c - 2, high: c + 5, low: c - 5, close: c, volume: 1e6 }); }
+  const r = learnWeights(bars, daily, 'IDX')!;
+  assert.ok(r && r.samples > 100);
+  for (const v of Object.values(r.weights)) assert.ok(v >= 0 && v <= 2);
+  assert.ok(r.test.fromTs > bars[0].ts);
+  const s = buildSeries(bars, daily, 'IDX');
+  const a = evaluateAt(s, 600, 0)!, b = evaluateAt(s, 600, 0, undefined, undefined, { ema_intraday: 0, macd: 0, vwap: 0 })!;
+  assert.notEqual(a.score, b.score);
+  assert.ok(Object.keys(a.factorPts).length > 3);
+});

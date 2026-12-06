@@ -74,6 +74,7 @@ function renderNav() {
   nav.innerHTML =
     link('#/', 'Dashboard') +
     (has('signals_idx') || has('signals_global') ? link('#/scanner', 'Pemindai') : '') +
+    link('#/akurasi', 'Akurasi') +
     (has('watchlist') ? link('#/watchlist', 'Watchlist') : '') +
     (isAdmin() ? link('#/admin', 'Headadmin') : '') +
     `<button id="logout">Keluar</button>`;
@@ -92,6 +93,7 @@ const routes = [
   [/^#\/stock\/(.+)$/, viewStock],
   [/^#\/watchlist$/, viewWatchlist],
   [/^#\/scanner$/, viewScanner],
+  [/^#\/akurasi$/, viewAccuracy],
   [/^#\/admin$/, viewAdmin],
   [/^#?\/?$/, viewDashboard],
 ];
@@ -258,6 +260,7 @@ async function viewDashboard() {
         .join('')}</tbody></table></div></div>`;
   document.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
   renderBuyPlan(d);
+  if (isAdmin()) setTimeout(() => autoLearn(false), 8000);
   if (cx && cx.news && cx.news.length) {
     const box = document.createElement('div');
     box.className = 'grid g2';
@@ -272,6 +275,132 @@ async function viewDashboard() {
     box.innerHTML = col('MACRO_ID', '🇮🇩 Isu ekonomi dalam negeri') + col('MACRO_GLOBAL', '🌍 Isu global');
     document.getElementById('sig').appendChild(box);
   }
+}
+
+// ===== Mesin belajar & akurasi jujur =====
+let learning = false;
+/** Headadmin: latih bobot faktor tiap saham di HP/browser (Worker gratis terlalu terbatas CPU-nya). */
+async function autoLearn(force) {
+  if (learning || !isAdmin()) return;
+  learning = true;
+  try {
+    let due = await api('/admin/learning/due');
+    if (force) due = (await api('/signals?market=IDX').catch(() => ({ items: [] }))).items.concat((await api('/signals?market=US').catch(() => ({ items: [] }))).items);
+    if (!due.length) return;
+    let ok = 0, better = 0;
+    for (let k = 0; k < due.length; k++) {
+      const sym = due[k].symbol;
+      toast(`🧠 Mesin belajar: melatih ${sym.replace('.JK', '')} (${k + 1}/${due.length})…`);
+      try {
+        const raw = await getBars(sym, '15m');
+        const r = JT.learnWeights(raw.bars, raw.daily, raw.market, JT.PROFILES.day);
+        if (!r) continue;
+        await api('/admin/learning/' + encodeURIComponent(sym), { method: 'POST', body: r });
+        ok++;
+        if (r.accepted) better++;
+      } catch (e) {
+        /* lanjut ke saham berikutnya */
+      }
+      await new Promise((res) => setTimeout(res, 300));
+    }
+    toast(`🧠 Selesai: ${ok} saham dilatih, ${better} memakai bobot baru (lolos uji).`);
+  } catch (e) {
+    toast('Mesin belajar gagal: ' + e.message, true);
+  } finally {
+    learning = false;
+  }
+}
+
+function winCell(g) {
+  if (!g || !g.n) return '<span class="muted">–</span>';
+  return `<b class="${g.winRate >= 50 ? 'up' : 'down'}">${g.winRate ?? '–'}%</b> <span class="small muted">(${g.n})</span>`;
+}
+function liveRow(g) {
+  return `<tr><td>${esc(g.key.replace('.JK', ''))}</td><td>${g.n}</td><td class="up">${g.target}</td><td class="down">${g.stop}</td><td class="muted">${g.expired}</td>
+    <td>${winCell(g)}</td><td class="${g.totalPnl >= 0 ? 'up' : 'down'}">${sgn(g.totalPnl)}</td></tr>`;
+}
+const LIVE_HEAD = '<thead><tr><th></th><th>Sinyal</th><th>Kena target</th><th>Kena stop</th><th>Kedaluwarsa</th><th>Menang</th><th>Total hasil</th></tr></thead>';
+
+async function renderLearnCard(d) {
+  const el = document.getElementById('learn');
+  if (!el) return;
+  try {
+    const r = await api('/learning?symbol=' + encodeURIComponent(d.symbol));
+    const l = r.learning[0];
+    const live = r.live.all;
+    let html = `<h2>🧠 Yang dipelajari JTRADING untuk saham ini</h2>`;
+    html += live.n
+      ? `<p>Hasil sinyal <b>live</b> saham ini: menang ${winCell(live)}, total ${sgn(live.totalPnl)} setelah biaya (${live.target} kena target, ${live.stop} kena stop, ${live.expired} kedaluwarsa; ${r.live.open} masih berjalan).</p>`
+      : `<p class="muted">Belum ada sinyal live yang selesai untuk saham ini${r.live.open ? ` (${r.live.open} masih berjalan)` : ''}. Angka menang live akan terkumpul otomatis.</p>`;
+    if (!l) {
+      html += '<p class="muted">Saham ini belum dilatih. Mesin belajar berjalan otomatis sekali sehari saat headadmin membuka dashboard.</p>';
+    } else {
+      const t = l.stats.test || {};
+      const cats = (l.stats.cats || []).filter((c) => c.n >= 20).sort((a, b) => b.weight - a.weight);
+      const up = cats.filter((c) => c.weight > 1.05).slice(0, 4), down = cats.filter((c) => c.weight < 0.95).slice(-4).reverse();
+      html += `<p class="small">Dilatih ${esc(ago(l.trained_at))} dari ${l.stats.samples ?? '–'} titik data. Uji pada data yang tidak dilihat saat belajar (${t.fromTs ? esc(new Date(t.fromTs * 1000).toLocaleDateString('id-ID')) : '–'} s/d sekarang):
+        bobot standar menang ${t.base ? fmt(t.base.winRate) + '% · ' + sgn(t.base.totalPnlPct) : '–'} → bobot belajar menang ${t.learned ? fmt(t.learned.winRate) + '% · ' + sgn(t.learned.totalPnlPct) : '–'}.
+        <b class="${l.accepted ? 'up' : 'muted'}">${l.accepted ? 'Bobot belajar DIPAKAI untuk sinyal saham ini.' : 'Tidak lebih baik, jadi tetap bobot standar.'}</b></p>
+        ${up.length ? `<p class="small">Faktor yang paling bisa dipercaya di saham ini: ${up.map((c) => `<b>${esc(c.label)}</b> (benar ${c.hitRate}%, bobot ${c.weight}×)`).join(', ')}.</p>` : ''}
+        ${down.length ? `<p class="small">Faktor yang sering menipu di saham ini (dikecilkan): ${down.map((c) => `<b>${esc(c.label)}</b> (benar ${c.hitRate}%, bobot ${c.weight}×)`).join(', ')}.</p>` : ''}`;
+      if (r.runs.length > 1)
+        html += `<details><summary class="small">Riwayat pelatihan (${r.runs.length})</summary><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Standar</th><th>Belajar</th><th>Dipakai</th></tr></thead><tbody>${r.runs
+          .slice(0, 20)
+          .map((x) => `<tr><td class="small">${esc(ago(x.trained_at))}</td><td>${fmt(x.base_win)}% · ${sgn(x.base_pnl)}</td><td>${fmt(x.new_win)}% · ${sgn(x.new_pnl)}</td><td>${x.accepted ? '✅' : '–'}</td></tr>`)
+          .join('')}</tbody></table></div></details>`;
+    }
+    html += '<p class="muted small">Data uji hanya ±24 hari bursa terakhir, jadi hasilnya masih bisa berubah banyak. Bobot dilatih ulang tiap hari dengan data terbaru.</p>';
+    el.innerHTML = html;
+  } catch (e) {
+    el.innerHTML = `<h2>🧠 Pembelajaran</h2><p class="muted">${esc(e.message)}</p>`;
+  }
+}
+
+async function viewAccuracy() {
+  $app.innerHTML = '<p class="muted">Memuat…</p>';
+  const r = await api('/learning');
+  const L = r.live;
+  const runsBy = new Map();
+  for (const x of r.runs) {
+    const day = String(x.trained_at).slice(0, 10);
+    if (!runsBy.has(day)) runsBy.set(day, []);
+    runsBy.get(day).push(x);
+  }
+  const trend = [...runsBy.entries()].slice(0, 14).map(([day, list]) => {
+    const avg = (f) => list.reduce((a, x) => a + (x[f] ?? 0), 0) / list.length;
+    return { day, n: list.length, base: avg('base_pnl'), learned: avg('new_pnl'), baseWin: avg('base_win'), newWin: avg('new_win'), acc: list.filter((x) => x.accepted).length };
+  });
+  $app.innerHTML = `<h1>📈 Akurasi & mesin belajar</h1>
+    <p class="warn small">Halaman ini menampilkan hasil apa adanya, termasuk saat rugi. Tidak ada sistem yang menang 100%. "Menang" = sinyal ditutup untung setelah biaya (kena target, atau kedaluwarsa dalam posisi untung).</p>
+    <div class="grid g4">
+      <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${L.all.n}</b></div>
+      <div class="stat"><span class="muted small">Tingkat menang live</span><b class="${L.all.winRate >= 50 ? 'up' : 'down'}">${L.all.winRate ?? '–'}%</b></div>
+      <div class="stat"><span class="muted small">Total hasil (setelah biaya)</span><b class="${L.all.totalPnl >= 0 ? 'up' : 'down'}">${sgn(L.all.totalPnl)}</b></div>
+      <div class="stat"><span class="muted small">Masih berjalan</span><b>${L.open}</b></div>
+    </div>
+    ${L.all.n < 30 ? `<p class="small muted">Baru ${L.all.n} sinyal selesai. Butuh minimal ±30–50 sinyal sebelum angka menang bisa dipercaya; sampai saat itu, anggap angka ini masih sangat kasar.</p>` : ''}
+    <div class="grid g2">
+      <div class="card"><h2>Per minggu (tren)</h2>${L.byWeek.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Minggu mulai</th>')}<tbody>${L.byWeek.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per bulan</h2>${L.byMonth.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Bulan</th>')}<tbody>${L.byMonth.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Per saham</h2>${L.bySymbol.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Saham</th>')}<tbody>${L.bySymbol.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per tingkat keyakinan & bobot</h2>${L.byConfidence.length || L.byLearned.length ? `<div class="table-wrap"><table>${LIVE_HEAD}<tbody>${L.byConfidence.concat(L.byLearned).map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}
+      <p class="muted small">Jika sinyal "tinggi" tidak lebih sering menang daripada "rendah", berarti tingkat keyakinan belum berguna dan jangan diandalkan.</p></div>
+    </div>
+    <div class="card"><h2>🧠 Mesin belajar: apakah makin pintar?</h2>
+      <p class="small muted">Setiap hari bobot 17 kelompok faktor (tren, RSI, MACD, volume, candlestick, akumulasi/distribusi, berita, konteks pasar, asing, dll.) dihitung ulang per saham dari data 60 hari terbaru. Lalu diuji pada data yang tidak dilihat saat belajar. Bobot baru hanya dipakai bila hasil ujinya lebih baik.</p>
+      ${trend.length ? `<div class="table-wrap"><table><thead><tr><th>Tanggal latih</th><th>Saham</th><th>Rata-rata standar</th><th>Rata-rata belajar</th><th>Lolos uji</th></tr></thead><tbody>${trend
+        .map((t) => `<tr><td>${esc(t.day)}</td><td>${t.n}</td><td>${fmt(t.baseWin, 1)}% · <span class="${t.base >= 0 ? 'up' : 'down'}">${sgn(t.base)}</span></td><td>${fmt(t.newWin, 1)}% · <span class="${t.learned >= 0 ? 'up' : 'down'}">${sgn(t.learned)}</span></td><td>${t.acc}/${t.n}</td></tr>`)
+        .join('')}</tbody></table></div>` : '<p class="muted">Belum ada pelatihan. Berjalan otomatis saat headadmin membuka dashboard.</p>'}
+      ${r.learning.length ? `<details><summary class="small">Bobot per saham (${r.learning.length})</summary><div class="table-wrap"><table><thead><tr><th>Saham</th><th>Dilatih</th><th>Uji: standar → belajar</th><th>Dipakai</th></tr></thead><tbody>${r.learning
+        .map((l) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(l.symbol)}'"><td><b>${esc(l.symbol.replace('.JK', ''))}</b></td><td class="small">${esc(ago(l.trained_at))}</td>
+          <td class="small">${l.stats.test && l.stats.test.base ? `${fmt(l.stats.test.base.winRate)}% · ${sgn(l.stats.test.base.totalPnlPct)} → ${fmt(l.stats.test.learned.winRate)}% · ${sgn(l.stats.test.learned.totalPnlPct)}` : '–'}</td><td>${l.accepted ? '✅' : '–'}</td></tr>`)
+        .join('')}</tbody></table></div></details>` : ''}
+      <p class="muted small">"Rata-rata" = rata-rata hasil uji semua saham yang dilatih hari itu (bukan hasil live). Hasil live ada di tabel atas.</p></div>
+    <div class="card"><h2>Sinyal live terakhir yang selesai</h2>${L.recent.length ? `<div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Saham</th><th>Sinyal</th><th>Entry</th><th>Keluar</th><th>Hasil</th></tr></thead><tbody>${L.recent
+      .map((x) => `<tr><td class="small">${timeStr(x.generated_at)}</td><td>${esc(x.symbol.replace('.JK', ''))}</td><td><span class="badge ${x.action}">${labelAction(x.action, x.market)}</span></td><td>${fmt(x.entry)}</td><td>${fmt(x.exit_price)} <span class="small muted">${esc(outcomeLabel(x.outcome))}</span></td><td class="${x.pnl > 0 ? 'up' : 'down'}">${x.pnl === null ? '–' : sgn(x.pnl)}</td></tr>`)
+      .join('')}</tbody></table></div>` : '<p class="muted">Belum ada.</p>'}</div>`;
 }
 
 // ===== Rencana beli (dashboard): sesi berikutnya + peluang 1–2 jam saat bursa buka =====
@@ -333,7 +462,7 @@ async function renderBuyPlan(d) {
       const [b5, b15] = await Promise.all([getBars(r.symbol, '5m'), has('backtest') ? getBars(r.symbol, '15m') : Promise.resolve(null)]);
       const nd = JT.projectNextDay(b5.daily, d.market);
       const prof = JT.intradayProfile(b5.bars, d.market);
-      const bt = b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day) : null;
+      const bt = b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day, undefined, { weights: b15.weights || undefined }) : null;
       const lo = nd ? JT.roundPrice(Math.max(r.entry - (r.entry - r.stop_loss) / 2, Math.min(nd.expLow, r.entry)), d.market, 'up') : r.entry;
       const zone = lo < r.entry ? `${fmt(lo)} – ${fmt(r.entry)}` : fmt(r.entry);
       const netGain = ((r.target - r.entry) / r.entry) * 100 - fee;
@@ -480,6 +609,7 @@ async function viewStock(symbol) {
       <div class="card" id="hours"><h2>🕐 Jam cenderung naik / turun</h2><p class="muted">Menghitung…</p></div>
     </div>
     ${d.market === 'IDX' ? '<div class="card" id="foreign"></div>' : ''}
+    <div class="card" id="learn"><h2>🧠 Yang dipelajari JTRADING untuk saham ini</h2><p class="muted">Memuat…</p></div>
     ${s && s.details ? detailPanels(s.details) : ''}
     <div class="grid g2">
       <div class="card news"><h2>Berita &amp; isu terbaru</h2>${
@@ -525,6 +655,7 @@ async function viewStock(symbol) {
   startLive(d);
   startProjection(d);
   renderForeign(d);
+  renderLearnCard(d);
   ['bt', 'bth'].forEach((id) => {
   const bt = document.getElementById(id);
   if (bt)
@@ -535,7 +666,7 @@ async function viewStock(symbol) {
       try {
         const hour = bt.dataset.mode === 'hour';
         const raw = await getBars(d.symbol, hour ? '5m' : '15m');
-        const r = { mode: bt.dataset.mode, bars: raw.bars.length, ...JT.backtest(raw.bars, raw.daily, raw.market, hour ? JT.PROFILES.hour : JT.PROFILES.day) };
+        const r = { mode: bt.dataset.mode, bars: raw.bars.length, ...JT.backtest(raw.bars, raw.daily, raw.market, hour ? JT.PROFILES.hour : JT.PROFILES.day, undefined, { weights: hour ? undefined : raw.weights || undefined }) };
         document.getElementById('btres').innerHTML = `
           <div class="grid g4"><div class="stat"><span class="muted small">Transaksi</span><b>${r.trades}</b></div>
           <div class="stat"><span class="muted small">Win rate</span><b class="${r.winRate >= 50 ? 'up' : 'down'}">${fmt(r.winRate)}%</b></div>
@@ -990,7 +1121,8 @@ async function viewAdmin() {
           <td><button class="ghost" data-sym="${esc(s.symbol)}" data-act="${s.active ? 0 : 1}">${s.active ? 'Matikan' : 'Hidupkan'}</button></td></tr>`,
         )
         .join('')}</tbody></table></div>
-      <p><button id="refresh" class="ghost">Ambil data sekarang</button> <span class="muted small">Biasanya otomatis tiap 10 menit saat bursa buka.</span></p></div>
+      <p><button id="refresh" class="ghost">Ambil data sekarang</button> <span class="muted small">Biasanya otomatis tiap 10 menit saat bursa buka.</span></p>
+      <p><button id="learnall" class="ghost">🧠 Latih ulang mesin belajar (semua saham)</button> <span class="muted small">Otomatis sekali sehari setiap Anda membuka dashboard. Dihitung di HP Anda.</span></p></div>
 
     <div class="card"><h2>Akurasi sinyal (live)</h2>${
       stats.accuracy.length
@@ -1116,6 +1248,7 @@ async function viewAdmin() {
         viewAdmin();
       }),
   );
+  document.getElementById('learnall').onclick = () => autoLearn(true);
   document.getElementById('refresh').onclick = async (ev) => {
     ev.target.disabled = true;
     ev.target.textContent = 'Mengambil…';

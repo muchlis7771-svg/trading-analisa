@@ -6,7 +6,7 @@
 import type { Bar } from './analysis/indicators.ts';
 import { analyze } from './analysis/signal.ts';
 import { marketStatus } from './analysis/calendar.ts';
-import type { Market } from './analysis/signal.ts';
+import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import type { MarketContext } from './analysis/context.ts';
 import { fetchMacroNews, fetchNews } from './data/news.ts';
@@ -77,17 +77,22 @@ export async function newsSentiment(env: Env, symbol: string): Promise<number> {
 
 /** Perbarui hasil sinyal yang masih terbuka (target/stop/expired) berdasarkan bar baru. */
 function resolveOutcomes(history: { id: number; generated_at: number; action: string; target: number; stop_loss: number }[], bars: Bar[]) {
-  const updates: { id: number; outcome: string }[] = [];
+  const updates: { id: number; outcome: string; exit: number; at: number }[] = [];
   for (const h of history) {
     const after = bars.filter((b) => b.ts > h.generated_at);
     let outcome: string | null = null;
+    let exit = 0, at = 0;
     for (const b of after) {
       const long = h.action === 'BUY';
-      if (long ? b.low <= h.stop_loss : b.high >= h.stop_loss) { outcome = 'stop'; break; }
-      if (long ? b.high >= h.target : b.low <= h.target) { outcome = 'target'; break; }
+      if (long ? b.low <= h.stop_loss : b.high >= h.stop_loss) { outcome = 'stop'; exit = h.stop_loss; at = b.ts; break; }
+      if (long ? b.high >= h.target : b.low <= h.target) { outcome = 'target'; exit = h.target; at = b.ts; break; }
     }
-    if (!outcome && nowSec() - h.generated_at > 36 * 3600) outcome = 'expired';
-    if (outcome) updates.push({ id: h.id, outcome });
+    // Kedaluwarsa setelah ±1 hari bursa: dicatat dengan harga penutupan saat itu (untung/rugi apa adanya).
+    if (!outcome && after.length >= 24 && nowSec() - h.generated_at > 20 * 3600) {
+      const last = after[Math.min(after.length - 1, 23)];
+      outcome = 'expired'; exit = last.close; at = last.ts;
+    }
+    if (outcome) updates.push({ id: h.id, outcome, exit, at });
   }
   return updates;
 }
@@ -246,17 +251,26 @@ export async function loadForeign(env: Env, symbol: string): Promise<ForeignStat
   return foreignStats(r.results.reverse());
 }
 
+/** Bobot hasil belajar yang lolos uji untuk saham ini (null = bobot standar). */
+export async function loadWeights(env: Env, symbol: string): Promise<Weights | null> {
+  const r = await env.DB.prepare('SELECT weights FROM learned_weights WHERE symbol = ? AND accepted = 1').bind(symbol).first<{ weights: string }>();
+  if (!r) return null;
+  const w = JSON.parse(r.weights) as Weights;
+  return Object.keys(w).length ? w : null;
+}
+
 export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'market'>, ctx?: MarketContext | null) {
   const context = ctx === undefined ? await getContext(env) : ctx;
-  const [intraday, daily, sent, foreign] = await Promise.all([
+  const [intraday, daily, sent, foreign, weights] = await Promise.all([
     loadBars(env, s.symbol, '15m', 400),
     loadBars(env, s.symbol, '1d', 300),
     newsSentiment(env, s.symbol),
     loadForeign(env, s.symbol),
+    loadWeights(env, s.symbol),
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
-  const sig = analyze(intraday, daily, s.market, sent, undefined, extra);
+  const sig = analyze(intraday, daily, s.market, sent, undefined, extra, weights ?? undefined);
   if (!sig) return null;
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
@@ -264,12 +278,12 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   if (sig.action !== 'HOLD' && prev?.action !== sig.action) {
     stmts.push(
-      env.DB.prepare('INSERT INTO signal_history (symbol, generated_at, action, score, entry, target, stop_loss) VALUES (?,?,?,?,?,?,?)')
-        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss),
+      env.DB.prepare('INSERT INTO signal_history (symbol, generated_at, action, score, entry, target, stop_loss, confidence, factors) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ pts: sig.factorPts, learned: !!weights })),
     );
   }
   const open = await env.DB.prepare(
@@ -278,7 +292,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     .bind(s.symbol)
     .all<{ id: number; generated_at: number; action: string; target: number; stop_loss: number }>();
   for (const u of resolveOutcomes(open.results, intraday)) {
-    stmts.push(env.DB.prepare('UPDATE signal_history SET outcome = ? WHERE id = ?').bind(u.outcome, u.id));
+    stmts.push(env.DB.prepare('UPDATE signal_history SET outcome = ?, exit_price = ?, closed_at = ? WHERE id = ?').bind(u.outcome, u.exit, u.at, u.id));
   }
   await env.DB.batch(stmts);
   return sig;

@@ -30,6 +30,8 @@ export interface Signal {
   indicators: Record<string, number | null>;
   patterns: { daily: string[]; intraday: string[] };
   flow: FlowResult | null;
+  /** Poin mentah per kelompok faktor (sebelum bobot belajar). */
+  factorPts: Partial<Record<FactorCat, number>>;
 }
 
 export const MARKET_UTC_OFFSET: Record<Market, number> = { IDX: 7, US: -5 };
@@ -182,10 +184,40 @@ const r2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null
  */
 export interface ExtraScore {
   /** Faktor tambahan beserta poinnya (positif = mendukung naik). */
-  factors: { text: string; pts: number }[];
+  factors: { text: string; pts: number; cat?: 'context' | 'foreign' }[];
 }
 
-export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Profile = PROFILES.day, extra?: ExtraScore): Signal | null {
+/** Kelompok faktor yang bobotnya dipelajari per saham (lihat learn.ts). */
+export const FACTOR_CATS = {
+  trend_daily: 'Tren harian (EMA20/50)',
+  rsi_daily: 'RSI harian',
+  ema_intraday: 'Momentum EMA9/21',
+  vwap: 'Posisi vs VWAP',
+  rsi: 'RSI intraday',
+  macd: 'MACD',
+  volume: 'Lonjakan volume',
+  adx: 'ADX (kekuatan tren)',
+  stoch: 'Stochastic',
+  bollinger: 'Bollinger Band',
+  breakout: 'Breakout 20 hari',
+  candle_daily: 'Candlestick harian',
+  candle_intraday: 'Candlestick intraday',
+  flow: 'Akumulasi/distribusi',
+  news: 'Sentimen berita',
+  context: 'Konteks pasar & makro',
+  foreign: 'Aliran asing',
+} as const;
+export type FactorCat = keyof typeof FACTOR_CATS;
+export type Weights = Partial<Record<FactorCat, number>>;
+
+export function evaluateAt(
+  s: Series,
+  i: number,
+  newsSentiment = 0,
+  profile: Profile = PROFILES.day,
+  extra?: ExtraScore,
+  weights?: Weights,
+): Signal | null {
   const price = s.closes[i];
   const a = s.atr14[i];
   if (!ok(price) || !ok(a) || !ok(s.ema21[i]) || !ok(s.macdHist[i - 1])) return null;
@@ -195,7 +227,20 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   // dan mana yang bertentangan dengan sinyal akhir.
   const factors: { text: string; pts: number }[] = [];
   let mark = 0;
-  const reasons = { push: (...texts: string[]) => texts.forEach((t) => { factors.push({ text: t, pts: score - mark }); mark = score; }) };
+  let cat: FactorCat = 'trend_daily';
+  // Poin mentah per kelompok (sebelum bobot) — dicatat untuk mesin belajar.
+  const factorPts: Partial<Record<FactorCat, number>> = {};
+  const reasons = {
+    push: (...texts: string[]) =>
+      texts.forEach((t) => {
+        const raw = score - mark;
+        factorPts[cat] = (factorPts[cat] ?? 0) + raw;
+        const w = weights?.[cat] ?? 1;
+        score = mark + raw * w;
+        factors.push({ text: t, pts: Math.round(raw * w * 10) / 10 });
+        mark = score;
+      }),
+  };
 
   // 1. Tren harian (konteks besar)
   const di = s.dailyIdx[i];
@@ -214,6 +259,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
       reasons.push('Tren harian sideways');
     }
   }
+  cat = 'rsi_daily';
   const dRsi = di >= 0 ? d.rsi14[di] : NaN;
   if (ok(dRsi)) {
     if (dRsi > 75) {
@@ -226,6 +272,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 2. Tren intraday
+  cat = 'ema_intraday';
   if (s.ema9[i] > s.ema21[i]) {
     score += 15;
     reasons.push('EMA9 di atas EMA21 (momentum intraday naik)');
@@ -235,6 +282,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 3. Posisi terhadap VWAP
+  cat = 'vwap';
   const vw = s.vwap[i];
   if (ok(vw)) {
     if (price > vw) {
@@ -247,6 +295,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 4. RSI intraday
+  cat = 'rsi';
   const r = s.rsi14[i];
   if (ok(r)) {
     if (r > 75) {
@@ -265,6 +314,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 5. MACD histogram
+  cat = 'macd';
   const h = s.macdHist[i];
   const hp = s.macdHist[i - 1];
   if (h > 0 && h > hp) {
@@ -281,6 +331,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
     reasons.push('MACD histogram negatif tapi membaik');
   }
 
+  cat = 'volume';
   // 6. Konfirmasi volume (4 bar terakhir vs rata-rata 20 bar)
   const vAvg = s.volSma20[i];
   if (ok(vAvg) && vAvg > 0 && i >= 4) {
@@ -296,6 +347,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 7. Kekuatan tren (ADX) dan arah (+DI/-DI)
+  cat = 'adx';
   const ax = s.adx14[i];
   if (ok(ax)) {
     if (ax >= 25) {
@@ -308,6 +360,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 8. Stochastic: persilangan di area jenuh
+  cat = 'stoch';
   const k = s.stochK[i], kd = s.stochD[i], kp = s.stochK[i - 1], kdp = s.stochD[i - 1];
   if (ok(k) && ok(kd) && ok(kp) && ok(kdp)) {
     if (kp < kdp && k > kd && k < 30) { score += 6; reasons.push(`Stochastic golden cross di area jenuh jual (${k.toFixed(0)})`); }
@@ -315,12 +368,14 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 9. Bollinger Band
+  cat = 'bollinger';
   if (ok(s.bbUpper[i]) && ok(s.bbLower[i])) {
     if (price > s.bbUpper[i]) { score -= 4; reasons.push('Harga keluar di atas Bollinger atas (rawan pullback)'); }
     else if (price < s.bbLower[i]) { score += 4; reasons.push('Harga di bawah Bollinger bawah (rawan pantulan)'); }
   }
 
   // 10. Breakout support/resistance 20 hari
+  cat = 'breakout';
   const h20 = di >= 0 ? d.high20(di) : NaN;
   const l20 = di >= 0 ? d.low20(di) : NaN;
   if (ok(h20) && price > h20) { score += 8; reasons.push(`Breakout di atas resistance 20 hari (${fmtN(h20)})`); }
@@ -330,17 +385,20 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   const dPats = di >= 0 ? d.patterns(di) : [];
   const iPats = detectPatterns(s.bars, i);
   const dps = patternScore(dPats, 10);
+  cat = 'candle_daily';
   if (dPats.some((p) => p.bias)) {
     score += dps;
     reasons.push(`Candle harian: ${dPats.filter((p) => p.bias).map((p) => p.name).join(', ')}`);
   }
   const ips = patternScore(iPats, 6);
+  cat = 'candle_intraday';
   if (iPats.some((p) => p.bias)) {
     score += ips;
     reasons.push(`Candle intraday: ${iPats.filter((p) => p.bias).map((p) => p.name).join(', ')}`);
   }
 
   // 12. Akumulasi / distribusi (proksi bandar dari volume harian)
+  cat = 'flow';
   const flow = di >= 0 ? d.flow(di) : null;
   if (flow) {
     score += flow.score;
@@ -348,6 +406,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 13. Sentimen berita
+  cat = 'news';
   if (newsSentiment !== 0) {
     const ns = Math.max(-1, Math.min(1, newsSentiment));
     score += ns * 15;
@@ -356,6 +415,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
 
   // 14. Konteks pasar & isu makro (IHSG, S&P 500, rupiah, berita global/dalam negeri)
   if (extra) for (const f of extra.factors) {
+    cat = f.cat ?? 'context';
     score += f.pts;
     reasons.push(f.text);
   }
@@ -435,6 +495,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
     },
     patterns: { daily: dPats.map((p) => p.name), intraday: iPats.map((p) => p.name) },
     flow,
+    factorPts,
   };
 }
 
@@ -445,10 +506,11 @@ export function analyze(
   newsSentiment = 0,
   profile: Profile = PROFILES.day,
   extra?: ExtraScore,
+  weights?: Weights,
 ): Signal | null {
   if (intraday.length < 30) return null;
   const s = buildSeries(intraday, daily, market);
-  return evaluateAt(s, intraday.length - 1, newsSentiment, profile, extra);
+  return evaluateAt(s, intraday.length - 1, newsSentiment, profile, extra, weights);
 }
 
 // ===================== Backtest =====================
@@ -484,13 +546,16 @@ export function backtest(
   market: Market,
   profile: Profile = PROFILES.day,
   feePct = ROUND_TRIP_FEE_PCT[market],
+  opts: { weights?: Weights; fromTs?: number; toTs?: number; series?: Series } = {},
 ): BacktestResult {
-  const s = buildSeries(intraday, daily, market);
+  const s = opts.series ?? buildSeries(intraday, daily, market);
   const maxHold = profile.maxHold[market];
   const trades: Trade[] = [];
   let i = 30;
   while (i < intraday.length - 1) {
-    const sig = evaluateAt(s, i, 0, profile);
+    if (opts.fromTs && intraday[i].ts < opts.fromTs) { i++; continue; }
+    if (opts.toTs && intraday[i].ts >= opts.toTs) break;
+    const sig = evaluateAt(s, i, 0, profile, undefined, opts.weights);
     const allowed = sig && (sig.action === 'BUY' || (sig.action === 'SELL' && market === 'US'));
     if (!sig || !allowed || sig.entry === null || sig.stopLoss === null || sig.target === null) {
       i++;

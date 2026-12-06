@@ -86,12 +86,12 @@ export function foreignStats(rows: ForeignRow[], today = new Date()): ForeignSta
   const ageDays = (today.getTime() - Date.parse(latest.date + 'T10:00:00Z')) / 86400000;
   if (ageDays <= 5) {
     const n5 = rupiah(sum(5, (d) => d.netValue));
-    if (pct5 >= 8) factors.push({ pts: 6, text: `Asing net beli 5 hari ${n5} (${pct5}% volume)` });
-    else if (pct5 >= 3) factors.push({ pts: 3, text: `Asing cenderung net beli 5 hari ${n5} (${pct5}% volume)` });
-    else if (pct5 <= -8) factors.push({ pts: -6, text: `Asing net jual 5 hari ${n5} (${pct5}% volume)` });
-    else if (pct5 <= -3) factors.push({ pts: -3, text: `Asing cenderung net jual 5 hari ${n5} (${pct5}% volume)` });
-    if (streak >= 3) factors.push({ pts: 2, text: `Asing net beli ${streak} hari berturut-turut` });
-    else if (streak <= -3) factors.push({ pts: -2, text: `Asing net jual ${-streak} hari berturut-turut` });
+    if (pct5 >= 8) factors.push({ cat: 'foreign', pts: 6, text: `Asing net beli 5 hari ${n5} (${pct5}% volume)` });
+    else if (pct5 >= 3) factors.push({ cat: 'foreign', pts: 3, text: `Asing cenderung net beli 5 hari ${n5} (${pct5}% volume)` });
+    else if (pct5 <= -8) factors.push({ cat: 'foreign', pts: -6, text: `Asing net jual 5 hari ${n5} (${pct5}% volume)` });
+    else if (pct5 <= -3) factors.push({ cat: 'foreign', pts: -3, text: `Asing cenderung net jual 5 hari ${n5} (${pct5}% volume)` });
+    if (streak >= 3) factors.push({ cat: 'foreign', pts: 2, text: `Asing net beli ${streak} hari berturut-turut` });
+    else if (streak <= -3) factors.push({ cat: 'foreign', pts: -2, text: `Asing net jual ${-streak} hari berturut-turut` });
     if (latest.bigRatio !== null && latest.bigRatio >= 1.8 && Math.abs(latest.changePct) >= 0.5) {
       const up = latest.changePct > 0;
       factors.push({
