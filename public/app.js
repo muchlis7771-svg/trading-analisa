@@ -325,7 +325,7 @@ async function renderBuyPlan(d) {
     card.className = 'card';
     card.style.cssText = 'display:block;text-decoration:none;color:inherit;margin:0';
     const head = `<div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:18px">${esc(r.symbol.replace('.JK', ''))}</b><span class="badge BUY">BELI · skor ${fmt(r.score, 0)}</span></div>
-      <div class="muted small">${esc(r.name)} · ${esc(r.flow || '')} · keyakinan ${esc(r.confidence || '–')}</div>`;
+      <div class="muted small">${[r.name, r.flow, r.confidence ? 'keyakinan ' + r.confidence : ''].filter(Boolean).map(esc).join(' · ')}</div>`;
     card.innerHTML = head + '<p class="muted small">Menghitung area beli & jam terbaik…</p>';
     box.appendChild(card);
     let html = '';
@@ -334,7 +334,7 @@ async function renderBuyPlan(d) {
       const nd = JT.projectNextDay(b5.daily, d.market);
       const prof = JT.intradayProfile(b5.bars, d.market);
       const bt = b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day) : null;
-      const lo = nd ? Math.max(r.stop_loss, Math.min(nd.expLow, r.entry)) : r.entry;
+      const lo = nd ? JT.roundPrice(Math.max(r.entry - (r.entry - r.stop_loss) / 2, Math.min(nd.expLow, r.entry)), d.market, 'up') : r.entry;
       const zone = lo < r.entry ? `${fmt(lo)} – ${fmt(r.entry)}` : fmt(r.entry);
       const netGain = ((r.target - r.entry) / r.entry) * 100 - fee;
       const netLoss = ((r.stop_loss - r.entry) / r.entry) * 100 - fee;
