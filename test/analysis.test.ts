@@ -263,3 +263,13 @@ test('learnDaily: riwayat panjang sintetis menghasilkan ringkasan kondisi pasar'
   const d = learnDaily(bars as any, bars as any, vix as any, 'IDX');
   assert.ok(d && d.years > 10 && d.regimes.length >= 1 && d.events.length > 0);
 });
+
+test('arsip 5 menit: padat-buka bolak-balik & hanya hari yang sesinya selesai', async () => {
+  const { packBars, unpackBars, splitDays } = await import('../src/archive.ts');
+  // Jumat 4 Des 2026, 09:00 WIB = 02:00 UTC
+  const t0 = Date.UTC(2026, 11, 4, 2, 0) / 1000;
+  const bars = Array.from({ length: 20 }, (_, i) => ({ ts: t0 + i * 300, open: 100 + i, high: 101 + i, low: 99 + i, close: 100.5 + i, volume: 1000 * i }));
+  assert.deepEqual(unpackBars(packBars(bars)), bars);
+  assert.equal(splitDays('IDX', bars, Date.UTC(2026, 11, 6, 3) / 1000).get('2026-12-04')?.length, 20); // Minggu: sudah selesai
+  assert.equal(splitDays('IDX', bars, t0 + 3600).size, 0); // sesi masih berjalan
+});

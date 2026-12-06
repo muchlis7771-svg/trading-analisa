@@ -25,6 +25,29 @@ async function chart(symbol: string, interval: string, range: string): Promise<B
 }
 
 const symbols: { symbol: string; market: 'IDX' | 'US' }[] = await (await fetch(SERVER + '/api/public/symbols')).json() as any;
+/** Arsip 5 menit dari JTRADING (terus bertambah tiap hari) -> bar 15 menit, digabung dengan 60 hari dari Yahoo. */
+async function archive15m(symbol: string): Promise<Bar[]> {
+  try {
+    const res = await fetch(`${SERVER}/api/public/archive/${encodeURIComponent(symbol)}?days=1000`);
+    if (!res.ok) return [];
+    const j: any = await res.json();
+    const out: Bar[] = [];
+    for (const d of j.days ?? []) {
+      const [t0s, rest] = String(d.bars).split('|');
+      if (!rest) continue;
+      const bars = rest.split(';').map((r: string) => { const [m, o, h, l, c, v] = r.split(',').map(Number); return { ts: Number(t0s) + m * 60, open: o, high: h, low: l, close: c, volume: v }; });
+      for (const b of bars) {
+        const k = Math.floor(b.ts / 900) * 900;
+        const last = out[out.length - 1];
+        if (last && last.ts === k) { last.high = Math.max(last.high, b.high); last.low = Math.min(last.low, b.low); last.close = b.close; last.volume += b.volume; }
+        else out.push({ ...b, ts: k });
+      }
+    }
+    return out;
+  } catch { return []; }
+}
+const merge = (a: Bar[], b: Bar[]) => { const m = new Map<number, Bar>(); for (const x of a) m.set(x.ts, x); for (const x of b) m.set(x.ts, x); return [...m.values()].sort((x, y) => x.ts - y.ts); };
+
 const results: Record<string, unknown> = {};
 let failed = 0;
 // Indeks & VIX riwayat penuh untuk menandai kondisi pasar (krisis, bergejolak, tren turun, normal).
@@ -32,7 +55,8 @@ const [jkse, gspc, vix] = await Promise.all([chart('^JKSE', '1d', 'max'), chart(
 console.log(`indeks: JKSE ${jkse.length} hari, S&P ${gspc.length} hari, VIX ${vix.length} hari`);
 for (const s of symbols) {
   try {
-    const [intraday, full] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', 'max')]);
+    const [yahoo15, full, arch] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', 'max'), archive15m(s.symbol)]);
+    const intraday = merge(arch, yahoo15);
     const daily = full.slice(-520);
     const r: any = learnWeights(intraday, daily, s.market, PROFILES.day);
     const d = learnDaily(full, s.market === 'IDX' ? jkse : gspc, vix, s.market);

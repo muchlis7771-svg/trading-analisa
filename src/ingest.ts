@@ -8,6 +8,7 @@ import { analyze } from './analysis/signal.ts';
 import { marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
+import { archiveIntraday } from './archive.ts';
 import { detectEventRisk, type Regime } from './analysis/regime.ts';
 import type { MarketContext } from './analysis/context.ts';
 import { fetchMacroNews, fetchNews } from './data/news.ts';
@@ -360,6 +361,15 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
     if (lr.error) report.errors.push(lr.error);
   } catch (e) {
     report.errors.push('belajar: ' + String(e));
+  }
+  try {
+    // Arsip bar 5 menit (setelah bursa tutup) supaya riwayat intraday terus bertambah.
+    const ar = await archiveIntraday(env);
+    report.fetches += ar.fetches;
+    if (ar.stored) batch = Math.min(batch, 3);
+    if (ar.error) report.errors.push(ar.error);
+  } catch (e) {
+    report.errors.push('arsip: ' + String(e));
   }
   try {
     report.fetches += await updateContext(env, force);

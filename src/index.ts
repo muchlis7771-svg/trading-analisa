@@ -2,6 +2,7 @@ import { analyze, PROFILES } from './analysis/signal.ts';
 import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached } from './data/yahoo.ts';
+import { archiveStats } from './archive.ts';
 import { analyzeSymbol, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
 import { runScanner } from './scanner.ts';
 import { learningStatements } from './learning.ts';
@@ -61,6 +62,7 @@ route('GET', '/api/health', async (_req, env) => {
     symbols: sym,
     foreign: { days: ff?.days ?? 0, latest: ff?.latest ?? null, error: meta?.error ?? null },
     learning: { trainedAt: lmeta?.trainedAt || null, error: lmeta?.error ?? null },
+    archive: await archiveStats(env).catch(() => null),
     lastError: err ? { at: err.created_at, detail: String(err.detail).slice(0, 300) } : null,
   });
 });
@@ -69,6 +71,13 @@ route('GET', '/api/health', async (_req, env) => {
 route('GET', '/api/public/symbols', async (_req, env) => {
   const r = await env.DB.prepare('SELECT symbol, market FROM symbols WHERE active = 1').all();
   return json(r.results);
+});
+
+// Arsip bar 5 menit (dipadatkan) untuk mesin belajar harian di GitHub Actions.
+route('GET', '/api/public/archive/:symbol', async (req, env, _ctx, p) => {
+  const days = Math.min(1000, Math.max(1, Number(new URL(req.url).searchParams.get('days') ?? 400) || 400));
+  const r = await env.DB.prepare('SELECT day, bars FROM intraday_archive WHERE symbol = ? AND n > 0 ORDER BY day DESC LIMIT ?').bind(p.symbol, days).all<{ day: string; bars: string }>();
+  return json({ symbol: p.symbol, days: r.results.reverse() });
 });
 
 // Halaman awal publik: saham dengan skor tertinggi (tanpa entry/target/stop agar pengunjung mendaftar).
