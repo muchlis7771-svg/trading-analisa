@@ -42,7 +42,7 @@ function renderNav() {
   const h = location.hash || '#/';
   const link = (href, text) => `<a href="${href}" class="${h === href || (href !== '#/' && h.startsWith(href)) ? 'active' : ''}">${text}</a>`;
   if (!me) {
-    nav.innerHTML = link('#/login', 'Masuk') + link('#/register', 'Daftar');
+    nav.innerHTML = link('#/', 'Beranda') + link('#/login', 'Masuk') + link('#/register', 'Daftar');
     return;
   }
   nav.innerHTML =
@@ -53,14 +53,15 @@ function renderNav() {
   document.getElementById('logout').onclick = async () => {
     await api('/auth/logout', { method: 'POST' });
     me = null;
-    location.hash = '#/login';
+    location.hash = '#/';
+    router();
   };
 }
 
 // ===== Router =====
 const routes = [
-  [/^#\/login$/, viewLogin],
-  [/^#\/register$/, viewRegister],
+  [/^#\/login$/, () => viewAuth('login')],
+  [/^#\/register$/, () => viewAuth('register')],
   [/^#\/stock\/(.+)$/, viewStock],
   [/^#\/watchlist$/, viewWatchlist],
   [/^#\/admin$/, viewAdmin],
@@ -73,6 +74,11 @@ async function router() {
     try {
       me = await api('/me');
     } catch {
+      me = null;
+      if (/^#?\/?$/.test(h)) {
+        renderNav();
+        return viewLanding();
+      }
       location.hash = '#/login';
       return;
     }
@@ -99,41 +105,83 @@ async function router() {
 window.addEventListener('hashchange', router);
 window.addEventListener('DOMContentLoaded', router);
 
-// ===== Login / Daftar =====
-function viewLogin() {
-  $app.innerHTML = `<div class="card auth"><h1>Masuk</h1>
-    <form id="f"><label>Email</label><input name="email" type="email" required autocomplete="email" />
-    <label>Password</label><input name="password" type="password" required autocomplete="current-password" />
-    <p><button style="width:100%">Masuk</button></p></form>
-    <p class="muted small center">Belum punya akun? <a href="#/register">Daftar</a></p></div>`;
-  document.getElementById('f').onsubmit = async (ev) => {
-    ev.preventDefault();
-    const fd = Object.fromEntries(new FormData(ev.target));
-    try {
-      await api('/auth/login', { method: 'POST', body: fd });
-      me = await api('/me');
-      location.hash = '#/';
-    } catch (e) {
-      toast(e.message, true);
+// ===== Halaman awal publik =====
+async function viewLanding() {
+  $app.innerHTML = `
+    <section class="hero">
+      <h1 style="font-size:28px;margin-bottom:6px">Analisa saham IDX & AS, <span style="color:var(--accent)">dalam satu layar</span></h1>
+      <p class="muted" style="margin-top:0">JTRADING memantau harga, pola candlestick, aliran dana (akumulasi/distribusi), berita, dan kondisi IHSG/Wall Street,
+      lalu memberi rencana entry, target, dan stop-loss untuk horizon 1 jam sampai 1 hari.</p>
+      <p><a class="btn" href="#/register">Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a></p>
+    </section>
+    <div class="card"><h2>🔥 Saham dengan skor beli tertinggi saat ini</h2><div id="top"><p class="muted">Memuat…</p></div>
+      <p class="small muted">Entry, target, stop-loss, proyeksi 1–5 jam, dan uji akurasi tersedia setelah masuk.</p></div>
+    <div class="grid g3">
+      <div class="card"><h2>📊 13+ faktor analisa</h2><p class="muted small">Tren, VWAP, RSI, MACD, ADX, Stochastic, Bollinger, breakout, volume, candlestick, akumulasi/distribusi, berita, IHSG & rupiah.</p></div>
+      <div class="card"><h2>🔮 Proyeksi 1·2·5 jam</h2><p class="muted small">Rentang harga yang dikalibrasi dan diuji pada data 60 hari tiap saham, ditampilkan apa adanya.</p></div>
+      <div class="card"><h2>🧪 Uji akurasi</h2><p class="muted small">Cek dulu hasil sinyal di masa lalu untuk setiap saham sebelum Anda memakainya.</p></div>
+    </div>
+    <p class="warn small">Peringatan risiko: sinyal adalah alat bantu keputusan, <b>bukan jaminan untung</b>. Hasil uji kami pada saham besar IDX menunjukkan sinyal bisa salah dan merugi. Gunakan stop-loss dan modal yang siap Anda tanggung risikonya.</p>`;
+  try {
+    const d = await api('/public/top');
+    const el = document.getElementById('top');
+    if (!d.items.length) {
+      el.innerHTML = '<p class="muted">Belum ada saham dengan sinyal beli saat ini.</p>';
+      return;
     }
-  };
+    el.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>Hari ini</th><th>Skor</th><th>Aliran dana</th><th>Rencana</th></tr></thead><tbody>${d.items
+      .map((r) => {
+        const ch = pct(r.price, r.prev_close);
+        return `<tr><td><b>${esc(r.symbol.replace('.JK', ''))}</b> <span class="muted small">${r.market}</span><div class="muted small">${esc(r.name)}</div></td>
+          <td>${fmt(r.price)}</td><td class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
+          <td><span class="badge BUY">${fmt(r.score, 0)}</span></td><td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td>
+          <td><a href="#/register" class="small">🔒 Lihat entry & target</a></td></tr>`;
+      })
+      .join('')}</tbody></table></div>
+      ${!d.marketOpen.IDX ? '<p class="small muted">Bursa IDX sedang tutup; data dari sesi terakhir.</p>' : ''}`;
+  } catch (e) {
+    document.getElementById('top').innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+  }
 }
 
-function viewRegister() {
-  $app.innerHTML = `<div class="card auth"><h1>Daftar</h1>
-    <form id="f"><label>Nama</label><input name="name" required />
-    <label>Email</label><input name="email" type="email" required autocomplete="email" />
-    <label>Password (min. 8 karakter)</label><input name="password" type="password" minlength="8" required autocomplete="new-password" />
-    <p><button style="width:100%">Buat akun</button></p></form>
-    <p class="muted small">Setelah mendaftar, akun perlu diaktifkan headadmin dengan lisensi sebelum fitur analisa bisa dipakai.</p></div>`;
-  document.getElementById('f').onsubmit = async (ev) => {
+// ===== Masuk / Daftar (satu halaman) =====
+function viewAuth(mode) {
+  const reg = mode === 'register';
+  $app.innerHTML = `<div class="card auth">
+    <div class="tabs"><button class="${reg ? 'ghost' : ''}" data-go="login">Masuk</button><button class="${reg ? '' : 'ghost'}" data-go="register">Daftar</button></div>
+    <form id="f" novalidate>
+      <label>Email</label><input name="email" type="email" inputmode="email" autocomplete="email" required autofocus />
+      ${reg ? '<label>Nama (opsional)</label><input name="name" autocomplete="name" />' : ''}
+      <label>Password ${reg ? '(min. 6 karakter)' : ''}</label>
+      <div style="position:relative"><input name="password" type="password" minlength="6" required autocomplete="${reg ? 'new-password' : 'current-password'}" />
+        <button type="button" id="eye" class="ghost" style="position:absolute;right:4px;top:4px;padding:5px 8px">👁</button></div>
+      <p id="err" class="down small"></p>
+      <p><button style="width:100%" id="go">${reg ? 'Buat akun & masuk' : 'Masuk'}</button></p>
+    </form>
+    <p class="muted small center">${reg ? 'Sudah punya akun? <a href="#/login">Masuk</a>' : 'Belum punya akun? <a href="#/register">Daftar gratis</a>'}</p>
+    <p class="muted small center">Sekali masuk, Anda tetap login selama 30 hari di perangkat ini.</p></div>`;
+  $app.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => (location.hash = '#/' + b.dataset.go)));
+  const f = document.getElementById('f');
+  document.getElementById('eye').onclick = () => (f.password.type = f.password.type === 'password' ? 'text' : 'password');
+  f.onsubmit = async (ev) => {
     ev.preventDefault();
+    const err = document.getElementById('err');
+    const btn = document.getElementById('go');
+    const fd = Object.fromEntries(new FormData(f));
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fd.email || '')) return (err.textContent = 'Email belum benar.');
+    if ((fd.password || '').length < 6) return (err.textContent = 'Password minimal 6 karakter.');
+    err.textContent = '';
+    btn.disabled = true;
+    btn.textContent = 'Memproses…';
     try {
-      await api('/auth/register', { method: 'POST', body: Object.fromEntries(new FormData(ev.target)) });
+      await api(reg ? '/auth/register' : '/auth/login', { method: 'POST', body: fd });
       me = await api('/me');
       location.hash = '#/';
+      router();
     } catch (e) {
-      toast(e.message, true);
+      err.textContent = e.message;
+      btn.disabled = false;
+      btn.textContent = reg ? 'Buat akun & masuk' : 'Masuk';
     }
   };
 }
@@ -163,6 +211,7 @@ async function viewDashboard() {
       <div class="stat"><span class="muted small">Tunggu</span><b>${counts.HOLD}</b></div>
       <div class="stat"><span class="muted small">Saham dipantau</span><b>${d.items.length}</b></div>
     </div>
+    ${d.marketOpen ? '' : `<p class="warn small">Bursa ${d.market} sedang tutup. Sinyal di bawah dari sesi terakhir dan perlu dicek ulang saat bursa buka.</p>`}
     <div class="card"><p class="muted small" style="margin-top:0">${acc} Data harga tertunda ±10–15 menit.</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Saham</th><th>Harga</th><th>Hari ini</th><th>Sinyal</th><th>Skor</th><th>Aliran dana</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
@@ -270,7 +319,9 @@ async function viewStock(symbol) {
               : '<p class="muted">Belum ada setup yang cukup kuat. Sebaiknya tunggu.</p>'
           }
           ${s.action === 'SELL' && d.market === 'IDX' ? '<p class="warn">Untuk IDX, sinyal ini berarti jual jika Anda memegang saham ini, atau hindari beli. Short selling tidak tersedia untuk investor ritel.</p>' : ''}
-          <h2 style="margin-top:14px">Alasan</h2><ul class="reasons">${s.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
+          ${!d.marketOpen ? '<p class="warn small">Bursa sedang tutup: sinyal ini dari sesi terakhir. Cek ulang saat bursa buka sebelum order.</p>' : ''}
+          ${agreementBox(s.details)}
+          <h2 style="margin-top:14px">Faktor analisa</h2><p class="muted small" style="margin:0">✅ mendukung sinyal · ⚠️ bertentangan · ℹ️ info</p><ul class="reasons">${s.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
           <div class="pill-row" style="margin-top:10px">${Object.entries(s.indicators)
             .map(([k, v]) => `<span class="pill">${esc(k)}: ${fmt(v)}</span>`)
             .join('')}</div>`
@@ -366,11 +417,17 @@ function startLive(d) {
       el.innerHTML = `<h2>⚡ Mode per jam (hampir live)</h2>
         <div style="display:flex;gap:16px;align-items:baseline;flex-wrap:wrap">
           <div style="font-size:24px"><b>${fmt(r.price)}</b></div>
-          <div class="muted small">harga per ${timeStr(r.priceTime)}${ageMin !== null ? ` (±${ageMin} menit lalu)` : ''} · diperbarui otomatis tiap 1 menit</div>
+          <div class="muted small">${
+            r.marketOpen
+              ? `harga per ${timeStr(r.priceTime)}${ageMin !== null ? ` (±${ageMin} menit lalu)` : ''} · diperbarui otomatis tiap 1 menit`
+              : `<b>bursa tutup</b> · harga penutupan ${timeStr(r.priceTime)}`
+          }</div>
         </div>
         ${
           s
             ? `<p>Sinyal 1 jam: <span class="badge ${s.action}">${labelAction(s.action, d.market)}</span> <span class="muted small">skor ${s.score} · keyakinan ${esc(s.confidence)}</span></p>
+          ${r.marketOpen ? '' : '<p class="warn small">Bursa tutup: sinyal 1 jam ini belum bisa dipakai sekarang. Tunggu bursa buka dan biarkan halaman ini memperbarui otomatis.</p>'}
+          ${agreementBox(s)}
           ${
             s.entry
               ? `<div class="plan"><div><span class="muted small">Entry</span><b>${fmt(s.entry)}</b></div>
@@ -389,6 +446,13 @@ function startLive(d) {
   };
   tick();
   liveTimer = setInterval(tick, 60000);
+}
+
+function agreementBox(dt) {
+  if (!dt || dt.agreement === undefined) return '';
+  const c = dt.conflicts || [];
+  return `<p class="small">Kesepakatan faktor: <b class="${dt.agreement >= 75 ? 'up' : dt.agreement >= 65 ? '' : 'down'}">${dt.agreement}%</b> searah dengan sinyal.
+    ${c.length ? `<br><span class="down">Bertentangan: ${c.map(esc).join('; ')}</span>` : ''}</p>`;
 }
 
 function detailPanels(dt) {
@@ -455,6 +519,21 @@ function startProjection(d) {
   };
   run();
   projTimer = setInterval(run, 5 * 60000);
+}
+
+function ago(iso) {
+  if (!iso) return '–';
+  const m = Math.round((Date.now() - Date.parse(iso.replace(' ', 'T') + 'Z')) / 60000);
+  if (m < 60) return m + ' menit lalu';
+  if (m < 1440) return Math.round(m / 60) + ' jam lalu';
+  return Math.round(m / 1440) + ' hari lalu';
+}
+
+function deviceName(ua) {
+  if (!ua) return '–';
+  const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iPhone/iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac OS/i.test(ua) ? 'Mac' : /Linux/i.test(ua) ? 'Linux' : 'Lainnya';
+  const app = /; wv\)|JTRADING/i.test(ua) ? 'Aplikasi' : /Chrome/i.test(ua) ? 'Chrome' : /Safari/i.test(ua) ? 'Safari' : /Firefox/i.test(ua) ? 'Firefox' : 'Browser';
+  return `${os} · ${app}`;
 }
 
 function outcomeLabel(o) {
@@ -525,7 +604,14 @@ async function viewWatchlist() {
 // ===== Headadmin =====
 async function viewAdmin() {
   if (!isAdmin()) throw new Error('Hanya headadmin');
-  const [stats, users, pl, symbols] = await Promise.all([api('/admin/stats'), api('/admin/users'), api('/admin/plans'), api('/admin/symbols')]);
+  const [stats, users, pl, symbols, settings] = await Promise.all([
+    api('/admin/stats'),
+    api('/admin/users'),
+    api('/admin/plans'),
+    api('/admin/symbols'),
+    api('/admin/settings'),
+  ]);
+  const act = stats.activity || {};
   const cnt = (st) => (stats.users.find((u) => u.status === st) || { n: 0 }).n;
   const planOpts = pl.plans.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)} (${rupiah(p.price_idr)}/${p.duration_days} hr)</option>`).join('');
   $app.innerHTML = `<h1>Dashboard Headadmin</h1>
@@ -535,16 +621,27 @@ async function viewAdmin() {
       <div class="stat"><span class="muted small">Lisensi aktif</span><b>${stats.activeLicenses}</b></div>
       <div class="stat"><span class="muted small">Pendapatan 30 hari</span><b>${rupiah(stats.revenue30d)}</b></div>
     </div>
+    <div class="grid g4" style="margin-bottom:16px">
+      <div class="stat"><span class="muted small"><span class="dot on"></span>Online sekarang</span><b class="up">${act.online ?? 0}</b></div>
+      <div class="stat"><span class="muted small">Aktif 24 jam</span><b>${act.active24h ?? 0}</b></div>
+      <div class="stat"><span class="muted small">Login 24 jam</span><b>${act.logins24h ?? 0}</b></div>
+      <div class="stat"><span class="muted small">User baru 7 hari</span><b>${act.new7d ?? 0}</b></div>
+    </div>
 
     <div class="card"><h2>Pengguna</h2><div class="table-wrap"><table>
-      <thead><tr><th>Nama / email</th><th>Role</th><th>Status</th><th>Lisensi</th><th>Aksi</th></tr></thead>
+      <thead><tr><th>Nama / email</th><th>Role</th><th>Status</th><th>Terakhir aktif</th><th>Login terakhir</th><th>Perangkat / lokasi</th><th>Login</th><th>Lisensi</th><th>Aksi</th></tr></thead>
       <tbody>${users
         .map(
-          (u) => `<tr><td><b>${esc(u.name)}</b><div class="muted small">${esc(u.email)}</div></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td>
+          (u) => `<tr><td><span class="dot ${u.online ? 'on' : ''}" title="${u.online ? 'online' : 'offline'}"></span><b>${esc(u.name)}</b><div class="muted small">${esc(u.email)}</div></td><td>${esc(u.role)}</td><td>${esc(u.status)}</td>
+          <td class="small">${u.online ? '<b class="up">online</b>' : esc(ago(u.last_seen_at))}</td>
+          <td class="small muted">${esc(u.last_login_at || '–')}</td>
+          <td class="small">${esc(deviceName(u.device))}<div class="muted">${esc(u.location || '–')}</div></td>
+          <td class="small">${u.login_count ?? 0}×<div class="muted">${u.sessions ?? 0} sesi · ${u.watchlist_count ?? 0} watchlist</div></td>
           <td>${u.plan ? esc(u.plan) + '<div class="muted small">s/d ' + esc(u.license_expires) + '</div>' : '<span class="muted">–</span>'}</td>
           <td>${u.id === me.user.id ? '<span class="muted small">Anda</span>' : `<button class="ghost" data-grant="${u.id}" data-name="${esc(u.name)}">Beri lisensi</button>
             ${u.status === 'suspended' ? `<button class="ghost" data-st="${u.id}" data-v="active">Aktifkan</button>` : `<button class="danger" data-st="${u.id}" data-v="suspended">Nonaktifkan</button>`}
-            <button class="ghost" data-lic="${u.id}">Riwayat</button>`}</td></tr>`,
+            <button class="ghost" data-lic="${u.id}">Riwayat</button>
+            ${u.sessions ? `<button class="ghost" data-kick="${u.id}">Paksa keluar</button>` : ''}`}</td></tr>`,
         )
         .join('')}</tbody></table></div>
       <form id="grant" class="hidden card" style="margin-top:12px;background:var(--panel2)"><h2 id="grantTitle"></h2>
@@ -555,6 +652,12 @@ async function viewAdmin() {
         <div><label>Ref. pembayaran</label><input name="payment_ref" placeholder="mis. transfer BCA 06/12" /></div></div>
         <p><button>Aktifkan lisensi</button> <button type="button" class="ghost" id="grantCancel">Batal</button></p></form>
       <div id="licList"></div></div>
+
+    <div class="card"><h2>Trial untuk pendaftar baru</h2>
+      <form id="trial" class="row"><div><label>Lama trial (hari, 0 = tanpa trial)</label><input name="trial_days" type="number" min="0" max="30" value="${esc(settings.trial_days ?? 0)}" /></div>
+      <div><label>Paket trial</label><select name="trial_plan">${pl.plans.map((p) => `<option value="${esc(p.code)}" ${p.code === settings.trial_plan ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
+      <div><button>Simpan</button></div></form>
+      <p class="muted small">Dengan trial, pendaftar baru langsung bisa mencoba fitur tanpa menunggu aktivasi Anda.</p></div>
 
     <div class="card"><h2>Paket lisensi &amp; fitur</h2><div class="table-wrap"><table>
       <thead><tr><th>Paket</th><th>Harga (Rp)</th><th>Hari</th>${pl.features.map((f) => `<th title="${esc(f.description)}">${esc(f.name)}</th>`).join('')}<th>Aktif</th><th></th></tr></thead>
@@ -606,6 +709,20 @@ async function viewAdmin() {
       }),
   );
   document.getElementById('grantCancel').onclick = () => grant.classList.add('hidden');
+  $app.querySelectorAll('[data-kick]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        await api('/admin/users/' + b.dataset.kick + '/logout', { method: 'POST' }).catch((e) => toast(e.message, true));
+        toast('User dikeluarkan dari semua perangkat');
+        viewAdmin();
+      }),
+  );
+  document.getElementById('trial').onsubmit = async (ev) => {
+    ev.preventDefault();
+    await api('/admin/settings', { method: 'PUT', body: Object.fromEntries(new FormData(ev.target)) })
+      .then(() => toast('Pengaturan trial disimpan'))
+      .catch((e) => toast(e.message, true));
+  };
   grant.onsubmit = async (ev) => {
     ev.preventDefault();
     const fd = Object.fromEntries(new FormData(grant));

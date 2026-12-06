@@ -18,6 +18,10 @@ export interface Signal {
   action: Action;
   score: number;
   confidence: 'rendah' | 'sedang' | 'tinggi';
+  /** % bobot faktor yang searah dengan sinyal (0-100). */
+  agreement: number;
+  /** Faktor penting yang bertentangan dengan sinyal. */
+  conflicts: string[];
   price: number;
   entry: number | null;
   target: number | null;
@@ -45,10 +49,12 @@ export interface Profile {
   maxHold: Record<Market, number>;
   /** Skor minimal untuk BELI / JUAL. */
   threshold: number;
+  /** Minimal % faktor yang searah; di bawah ini sinyal menjadi TUNGGU. */
+  minAgreement: number;
 }
 export const PROFILES: Record<'day' | 'hour', Profile> = {
-  day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY, threshold: 35 },
-  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12 }, threshold: 50 },
+  day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY, threshold: 35, minAgreement: 65 },
+  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12 }, threshold: 50, minAgreement: 65 },
 };
 
 const REWARD_RISK = 1.5;
@@ -175,8 +181,8 @@ const r2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null
  * @param newsSentiment rata-rata sentimen berita terbaru (-1..1), 0 jika tidak ada
  */
 export interface ExtraScore {
-  score: number;
-  reasons: string[];
+  /** Faktor tambahan beserta poinnya (positif = mendukung naik). */
+  factors: { text: string; pts: number }[];
 }
 
 export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Profile = PROFILES.day, extra?: ExtraScore): Signal | null {
@@ -185,7 +191,11 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   if (!ok(price) || !ok(a) || !ok(s.ema21[i]) || !ok(s.macdHist[i - 1])) return null;
 
   let score = 0;
-  const reasons: string[] = [];
+  // Setiap faktor dicatat beserta poinnya, supaya bisa dibedakan mana yang mendukung
+  // dan mana yang bertentangan dengan sinyal akhir.
+  const factors: { text: string; pts: number }[] = [];
+  let mark = 0;
+  const reasons = { push: (...texts: string[]) => texts.forEach((t) => { factors.push({ text: t, pts: score - mark }); mark = score; }) };
 
   // 1. Tren harian (konteks besar)
   const di = s.dailyIdx[i];
@@ -265,8 +275,10 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
     reasons.push('MACD histogram negatif dan melemah');
   } else if (h > 0) {
     score += 5;
+    reasons.push('MACD histogram positif tapi melemah');
   } else {
     score -= 5;
+    reasons.push('MACD histogram negatif tapi membaik');
   }
 
   // 6. Konfirmasi volume (4 bar terakhir vs rata-rata 20 bar)
@@ -317,10 +329,16 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   // 11. Pola candlestick harian (hari bursa terakhir yang sudah selesai) dan intraday
   const dPats = di >= 0 ? d.patterns(di) : [];
   const iPats = detectPatterns(s.bars, i);
-  const ps = patternScore(dPats, 10) + patternScore(iPats, 6);
-  if (ps) score += ps;
-  for (const p of dPats) if (p.bias) reasons.push(`Candle harian: ${p.name}`);
-  for (const p of iPats) if (p.bias) reasons.push(`Candle intraday: ${p.name}`);
+  const dps = patternScore(dPats, 10);
+  if (dPats.some((p) => p.bias)) {
+    score += dps;
+    reasons.push(`Candle harian: ${dPats.filter((p) => p.bias).map((p) => p.name).join(', ')}`);
+  }
+  const ips = patternScore(iPats, 6);
+  if (iPats.some((p) => p.bias)) {
+    score += ips;
+    reasons.push(`Candle intraday: ${iPats.filter((p) => p.bias).map((p) => p.name).join(', ')}`);
+  }
 
   // 12. Akumulasi / distribusi (proksi bandar dari volume harian)
   const flow = di >= 0 ? d.flow(di) : null;
@@ -337,15 +355,28 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   // 14. Konteks pasar & isu makro (IHSG, S&P 500, rupiah, berita global/dalam negeri)
-  if (extra && extra.score) {
-    score += extra.score;
+  if (extra) for (const f of extra.factors) {
+    score += f.pts;
+    reasons.push(f.text);
   }
-  if (extra) reasons.push(...extra.reasons);
 
   score = Math.max(-100, Math.min(100, Math.round(score)));
   let action: Action = score >= profile.threshold ? 'BUY' : score <= -profile.threshold ? 'SELL' : 'HOLD';
   const abs = Math.abs(score);
-  const confidence = abs >= 60 ? 'tinggi' : abs >= 45 ? 'sedang' : 'rendah';
+
+  // Keyakinan tidak hanya dari besar skor, tetapi juga dari kesepakatan antar faktor.
+  const pro = factors.reduce((x, f) => x + Math.max(0, f.pts), 0);
+  const con = factors.reduce((x, f) => x + Math.max(0, -f.pts), 0);
+  const dir = action === 'SELL' ? -1 : 1;
+  const agreement = pro + con > 0 ? (dir > 0 ? pro : con) / (pro + con) : 0;
+  const conflicts = factors.filter((f) => (action === 'HOLD' ? false : f.pts * dir <= -6)).map((f) => f.text);
+  if (action !== 'HOLD' && agreement * 100 < profile.minAgreement) {
+    factors.push({ text: `Faktor terlalu bertentangan (hanya ${Math.round(agreement * 100)}% searah), jadi tunggu`, pts: 0 });
+    action = 'HOLD';
+  }
+  let confidence: Signal['confidence'] = 'rendah';
+  if (abs >= 60 && agreement >= 0.75 && conflicts.length <= 1) confidence = 'tinggi';
+  else if (abs >= 45 && agreement >= 0.65) confidence = 'sedang';
 
   // Rencana trading: risiko = maks(k x ATR intraday, f x ATR harian), minimal 2 tick
   const dAtr = di >= 0 ? d.atr14[di] : NaN;
@@ -354,7 +385,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   // Filter biaya: jika potensi untung ke target kurang dari 2x biaya transaksi, tidak layak.
   const rewardPct = ((risk * REWARD_RISK) / price) * 100;
   if (action !== 'HOLD' && rewardPct < 2 * ROUND_TRIP_FEE_PCT[s.market]) {
-    reasons.push(`Potensi untung ${rewardPct.toFixed(2)}% terlalu kecil dibanding biaya transaksi ±${ROUND_TRIP_FEE_PCT[s.market]}%, jadi tunggu`);
+    factors.push({ text: `Potensi untung ${rewardPct.toFixed(2)}% terlalu kecil dibanding biaya transaksi ±${ROUND_TRIP_FEE_PCT[s.market]}%, jadi tunggu`, pts: 0 });
     action = 'HOLD';
   }
   let entry: number | null = null;
@@ -370,15 +401,20 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
     target = roundPrice(price - risk * REWARD_RISK, s.market, 'up');
   }
 
+  const markOf = (pts: number) => (pts === 0 ? 'ℹ️' : action === 'HOLD' ? (pts > 0 ? '▲' : '▼') : pts * dir > 0 ? '✅' : '⚠️');
+  const reasonsOut = factors.map((f) => `${markOf(f.pts)} ${f.text}`);
+
   return {
     action,
     score,
     confidence,
+    agreement: Math.round(agreement * 100),
+    conflicts,
     price,
     entry,
     target,
     stopLoss,
-    reasons,
+    reasons: reasonsOut,
     indicators: {
       ema9: r2(s.ema9[i]),
       ema21: r2(s.ema21[i]),

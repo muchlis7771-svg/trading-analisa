@@ -2,7 +2,7 @@ import { analyze, PROFILES } from './analysis/signal.ts';
 import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached } from './data/yahoo.ts';
-import { analyzeSymbol, getContext, loadBars, newsSentiment, runIngest } from './ingest.ts';
+import { analyzeSymbol, getContext, loadBars, marketOpen, newsSentiment, runIngest } from './ingest.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
@@ -51,6 +51,19 @@ route('GET', '/api/health', async (_req, env) => {
   return json({ ok: true, symbols: sym, lastError: err ? { at: err.created_at, detail: String(err.detail).slice(0, 300) } : null });
 });
 
+// Halaman awal publik: saham dengan skor tertinggi (tanpa entry/target/stop agar pengunjung mendaftar).
+route('GET', '/api/public/top', async (_req, env) => {
+  const r = await env.DB.prepare(
+    `SELECT s.symbol, s.name, s.market, g.price, g.action, g.score, g.confidence, g.generated_at,
+            json_extract(g.details, '$.flow.status') AS flow,
+            (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
+     FROM signals g JOIN symbols s ON s.symbol = g.symbol
+     WHERE s.active = 1 AND g.action = 'BUY' ORDER BY g.score DESC LIMIT 8`,
+  ).all();
+  const total = await env.DB.prepare('SELECT COUNT(*) AS n FROM symbols WHERE active = 1').first<{ n: number }>();
+  return json({ items: r.results, monitored: total?.n ?? 0, marketOpen: { IDX: marketOpen('IDX'), US: marketOpen('US') } });
+});
+
 // ---------- Sinyal & saham ----------
 route('GET', '/api/signals', async (req, env, ctx) => {
   const market = (new URL(req.url).searchParams.get('market') ?? 'IDX').toUpperCase();
@@ -72,6 +85,7 @@ route('GET', '/api/signals', async (req, env, ctx) => {
     .first<{ n: number; wins: number; losses: number }>();
   return json({
     market,
+    marketOpen: marketOpen(market as Market),
     items: rows.results,
     accuracy: acc && acc.n ? { closed: acc.n, wins: acc.wins, losses: acc.losses, winRate: Math.round((acc.wins / acc.n) * 1000) / 10 } : null,
   });
@@ -98,7 +112,7 @@ route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
     sig.indicators = JSON.parse(sig.indicators);
     sig.details = JSON.parse(sig.details || '{}');
   }
-  return json({ ...s, signal: sig, intraday, daily, news: news ? news.results : null, history: history.results });
+  return json({ ...s, marketOpen: marketOpen(s.market), signal: sig, intraday, daily, news: news ? news.results : null, history: history.results });
 });
 
 // Data mentah untuk backtest & proyeksi. Perhitungannya dijalankan di browser pengguna
@@ -143,6 +157,7 @@ route('GET', '/api/stock/:symbol/live', async (_req, env, ctx, p) => {
     price: q.regularMarketPrice ?? last?.close ?? null,
     priceTime: q.regularMarketTime ?? last?.ts ?? null,
     fetchedAt: Math.floor(Date.now() / 1000),
+    marketOpen: marketOpen(s.market),
     signal,
     context,
     bars: q.bars.slice(-120),
@@ -177,12 +192,39 @@ route('DELETE', '/api/watchlist/:symbol', async (_req, env, ctx, p) => {
 route('GET', '/api/admin/users', async (_req, env, ctx) => {
   requireAdmin(ctx);
   const r = await env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role, u.status, u.created_at,
+    `SELECT u.id, u.email, u.name, u.role, u.status, u.created_at, u.last_login_at, u.last_seen_at, u.login_count,
+       (u.last_seen_at > datetime('now', '-5 minutes')) AS online,
+       (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > datetime('now')) AS sessions,
+       (SELECT s.user_agent FROM sessions s WHERE s.user_id = u.id ORDER BY s.last_seen_at DESC LIMIT 1) AS device,
+       (SELECT TRIM(s.city || ' ' || s.country) FROM sessions s WHERE s.user_id = u.id ORDER BY s.last_seen_at DESC LIMIT 1) AS location,
+       (SELECT COUNT(*) FROM watchlists w WHERE w.user_id = u.id) AS watchlist_count,
        (SELECT p.name FROM licenses l JOIN plans p ON p.id = l.plan_id WHERE l.user_id = u.id AND l.status = 'active' AND l.expires_at > datetime('now') ORDER BY l.expires_at DESC LIMIT 1) AS plan,
        (SELECT MAX(l.expires_at) FROM licenses l WHERE l.user_id = u.id AND l.status = 'active') AS license_expires
-     FROM users u ORDER BY u.created_at DESC`,
+     FROM users u ORDER BY online DESC, u.last_seen_at DESC, u.created_at DESC`,
   ).all();
   return json(r.results);
+});
+route('POST', '/api/admin/users/:id/logout', async (_req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  if (Number(p.id) === c.user.id) throw new HttpError(400, 'Gunakan tombol Keluar untuk akun sendiri');
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(Number(p.id)).run();
+  await audit(env, c.user.id, 'user.force_logout', p.id);
+  return json({ ok: true });
+});
+route('GET', '/api/admin/settings', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  const r = await env.DB.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
+  return json(Object.fromEntries(r.results.map((x) => [x.key, x.value])));
+});
+route('PUT', '/api/admin/settings', async (req, env, ctx) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ trial_days?: number; trial_plan?: string }>(req);
+  const stmts: D1PreparedStatement[] = [];
+  if (b.trial_days !== undefined) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('trial_days', ?)").bind(String(Math.max(0, Math.min(30, Number(b.trial_days) || 0)))));
+  if (b.trial_plan) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('trial_plan', ?)").bind(String(b.trial_plan)));
+  if (stmts.length) await env.DB.batch(stmts);
+  await audit(env, c.user.id, 'settings.update', b);
+  return json({ ok: true });
 });
 route('PATCH', '/api/admin/users/:id', async (req, env, ctx, p) => {
   const c = requireAdmin(ctx);
@@ -303,7 +345,7 @@ route('POST', '/api/admin/analyze/:symbol', async (_req, env, ctx, p) => {
 });
 route('GET', '/api/admin/stats', async (_req, env, ctx) => {
   requireAdmin(ctx);
-  const [users, lic, revenue, acc, audits] = await Promise.all([
+  const [users, lic, revenue, acc, audits, activity] = await Promise.all([
     env.DB.prepare('SELECT status, COUNT(*) AS n FROM users GROUP BY status').all(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM licenses WHERE status = 'active' AND expires_at > datetime('now')").first<{ n: number }>(),
     env.DB.prepare("SELECT COALESCE(SUM(paid_idr), 0) AS total FROM licenses WHERE created_at > datetime('now', '-30 days')").first<{ total: number }>(),
@@ -311,9 +353,16 @@ route('GET', '/api/admin/stats', async (_req, env, ctx) => {
       `SELECT s.market, COUNT(*) AS n, SUM(h.outcome = 'target') AS wins FROM signal_history h JOIN symbols s ON s.symbol = h.symbol
        WHERE h.outcome IN ('target','stop') GROUP BY s.market`,
     ).all(),
-    env.DB.prepare('SELECT a.*, u.email FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 30').all(),
+    env.DB.prepare('SELECT a.*, u.email FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 50').all(),
+    env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM users WHERE last_seen_at > datetime('now', '-5 minutes')) AS online,
+         (SELECT COUNT(*) FROM users WHERE last_seen_at > datetime('now', '-1 day')) AS active24h,
+         (SELECT COUNT(*) FROM audit_log WHERE action = 'login' AND created_at > datetime('now', '-1 day')) AS logins24h,
+         (SELECT COUNT(*) FROM users WHERE created_at > datetime('now', '-7 days')) AS new7d`,
+    ).first(),
   ]);
-  return json({ users: users.results, activeLicenses: lic?.n ?? 0, revenue30d: revenue?.total ?? 0, accuracy: acc.results, audit: audits.results });
+  return json({ users: users.results, activeLicenses: lic?.n ?? 0, revenue30d: revenue?.total ?? 0, accuracy: acc.results, audit: audits.results, activity });
 });
 
 // ---------- Aplikasi Android (versi & unduhan, dipakai APK & halaman promo HomeTech) ----------

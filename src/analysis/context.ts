@@ -14,11 +14,10 @@ export interface MarketContext {
 const f = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
 
 export function contextScore(market: Market, c: MarketContext | null): ExtraScore {
-  const out: ExtraScore = { score: 0, reasons: [] };
+  const out: ExtraScore = { factors: [] };
   if (!c) return out;
   const add = (pts: number, why: string) => {
-    out.score += pts;
-    out.reasons.push(why);
+    out.factors.push({ text: why, pts });
   };
   if (market === 'IDX') {
     if (c.ihsg) {

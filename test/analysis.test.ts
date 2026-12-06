@@ -135,9 +135,21 @@ test('proyeksi 1-2-5 jam: rentang berurutan dan horizon lengkap', async () => {
   const daily = makeBars(120, 1000, 0.001, 86400, 7);
   const intra = makeBars(900, daily[daily.length - 1].close, 0.0001, 300, 21);
   intra.forEach((b) => (b.ts += 200 * 86400));
-  const p = project(intra, daily, 'IDX', 0, { score: 3, reasons: ['uji'] })!;
+  const p = project(intra, daily, 'IDX', 0, { factors: [{ text: 'uji', pts: 3 }] })!;
   assert.deepEqual(p.horizons.map((h) => h.hours), [1, 2, 5]);
   for (const h of p.horizons) assert.ok(h.low90 <= h.low68 && h.low68 <= h.medianPrice && h.medianPrice <= h.high68 && h.high68 <= h.high90);
   assert.ok(p.horizons[2].high68 - p.horizons[2].low68 >= p.horizons[0].high68 - p.horizons[0].low68);
-  assert.ok(p.reasons.includes('uji'));
+  assert.ok(p.reasons.some((r: string) => r.endsWith('uji')));
+});
+
+test('faktor bertentangan menurunkan keyakinan dan ditandai', () => {
+  const daily = makeBars(120, 1000, 0.004, 86400, 7);
+  const intra = makeBars(200, daily[daily.length - 1].close, 0.0015, 900, 3);
+  intra.forEach((b) => (b.ts += 200 * 86400));
+  const clean = analyze(intra, daily, 'IDX', 0.5)!;
+  const mixed = analyze(intra, daily, 'IDX', 0.5, undefined, { factors: [{ text: 'IHSG anjlok', pts: -10 }, { text: 'Rupiah melemah', pts: -8 }] })!;
+  assert.ok(mixed.agreement < clean.agreement);
+  assert.ok(mixed.conflicts.includes('IHSG anjlok'));
+  assert.ok(mixed.reasons.some((r) => r.startsWith('⚠️') && r.includes('IHSG anjlok')));
+  assert.ok(clean.reasons.some((r) => r.startsWith('✅')));
 });

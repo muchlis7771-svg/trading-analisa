@@ -65,13 +65,22 @@ function sessionCookie(token: string, maxAge: number, req: Request): string {
 export async function loadAuth(req: Request, env: Env): Promise<AuthContext | null> {
   const token = getCookie(req, 'sid');
   if (!token) return null;
-  const user = await env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role, u.status FROM sessions s JOIN users u ON u.id = s.user_id
+  const hashed = await sha256(token);
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.email, u.name, u.role, u.status, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token = ? AND s.expires_at > datetime('now')`,
   )
-    .bind(await sha256(token))
-    .first<User>();
-  if (!user) return null;
+    .bind(hashed)
+    .first<User & { last_seen_at: string | null }>();
+  if (!row) return null;
+  const { last_seen_at, ...user } = row;
+  // Catat "terakhir aktif" paling sering 1x per menit agar hemat kuota tulis D1.
+  if (!last_seen_at || Date.now() - Date.parse(last_seen_at + 'Z') > 60_000) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE sessions SET last_seen_at = datetime('now') WHERE token = ?").bind(hashed),
+      env.DB.prepare("UPDATE users SET last_seen_at = datetime('now') WHERE id = ?").bind(user.id),
+    ]);
+  }
   const features = new Set<string>();
   let license: AuthContext['license'] = null;
   if (user.role === 'headadmin') {
@@ -116,11 +125,12 @@ export function requireAdmin(ctx: AuthContext | null): AuthContext {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function register(req: Request, env: Env): Promise<Response> {
-  const { email, name, password } = await body<{ email: string; name: string; password: string }>(req);
+  let { email, name, password } = await body<{ email: string; name?: string; password: string }>(req);
   const em = String(email ?? '').trim().toLowerCase();
   if (!EMAIL_RE.test(em)) throw new HttpError(400, 'Email tidak valid');
-  if (!name || String(name).trim().length < 2) throw new HttpError(400, 'Nama minimal 2 huruf');
-  if (!password || String(password).length < 8) throw new HttpError(400, 'Password minimal 8 karakter');
+  // Nama boleh kosong: dipakai bagian depan email.
+  name = String(name ?? '').trim() || em.split('@')[0];
+  if (!password || String(password).length < 6) throw new HttpError(400, 'Password minimal 6 karakter');
   const exists = await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(em).first();
   if (exists) throw new HttpError(409, 'Email sudah terdaftar');
   // Headadmin: email = ADMIN_EMAIL, atau (jika ADMIN_EMAIL kosong) orang pertama yang mendaftar.
@@ -131,8 +141,25 @@ export async function register(req: Request, env: Env): Promise<Response> {
   const res = await env.DB.prepare('INSERT INTO users (email, name, password_hash, role, status) VALUES (?, ?, ?, ?, ?)')
     .bind(em, String(name).trim(), await hashPassword(String(password)), isAdmin ? 'headadmin' : 'user', isAdmin ? 'active' : 'pending')
     .run();
-  await audit(env, Number(res.meta.last_row_id), 'register', em);
-  return createSession(req, env, Number(res.meta.last_row_id));
+  const newId = Number(res.meta.last_row_id);
+  await audit(env, newId, 'register', em);
+  // Trial otomatis (diatur headadmin; 0 = tanpa trial).
+  if (!isAdmin) {
+    const st = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('trial_days','trial_plan')").all<{ key: string; value: string }>();
+    const days = Number(st.results.find((r) => r.key === 'trial_days')?.value ?? 0);
+    const planCode = st.results.find((r) => r.key === 'trial_plan')?.value ?? 'basic';
+    if (days > 0) {
+      const plan = await env.DB.prepare('SELECT id FROM plans WHERE code = ?').bind(planCode).first<{ id: number }>();
+      if (plan) {
+        await env.DB.batch([
+          env.DB.prepare(`INSERT INTO licenses (user_id, plan_id, expires_at, paid_idr, payment_ref) VALUES (?, ?, datetime('now', ?), 0, 'trial')`).bind(newId, plan.id, `+${Math.min(30, days)} days`),
+          env.DB.prepare("UPDATE users SET status = 'active' WHERE id = ?").bind(newId),
+        ]);
+        await audit(env, newId, 'license.trial', { days, plan: planCode });
+      }
+    }
+  }
+  return createSession(req, env, newId);
 }
 
 export async function login(req: Request, env: Env): Promise<Response> {
@@ -147,9 +174,16 @@ export async function login(req: Request, env: Env): Promise<Response> {
 
 async function createSession(req: Request, env: Env, userId: number): Promise<Response> {
   const raw = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, (c) => ({ '+': '-', '/': '_', '=': '' })[c]!);
-  await env.DB.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', '+${SESSION_DAYS} days'))`)
-    .bind(await sha256(raw), userId)
-    .run();
+  const cf = (req as any).cf ?? {};
+  // Lokasi kira-kira (negara/kota) dari Cloudflare; alamat IP tidak disimpan.
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO sessions (token, user_id, expires_at, last_seen_at, user_agent, country, city)
+       VALUES (?, ?, datetime('now', '+${SESSION_DAYS} days'), datetime('now'), ?, ?, ?)`,
+    ).bind(await sha256(raw), userId, (req.headers.get('User-Agent') ?? '').slice(0, 200), String(cf.country ?? ''), String(cf.city ?? '')),
+    env.DB.prepare("UPDATE users SET last_login_at = datetime('now'), last_seen_at = datetime('now'), login_count = login_count + 1 WHERE id = ?").bind(userId),
+  ]);
+  await audit(env, userId, 'login', String(cf.city ?? '') + (cf.country ? ', ' + cf.country : ''));
   return json({ ok: true }, 200, { 'Set-Cookie': sessionCookie(raw, SESSION_DAYS * 86400, req) });
 }
 
