@@ -1,4 +1,4 @@
-# Analisa Trading Saham (versi gratis)
+# JTRADING – Analisa Trading Saham (versi gratis)
 
 Web app responsif (HP & desktop) untuk analisa saham jangka pendek (5 jam – 1 hari), saham Indonesia (IDX) dan AS.
 Semuanya berjalan di **Cloudflare paket gratis**: Workers (backend + tampilan), D1 (database `trading`), dan Cron (update otomatis).
@@ -6,6 +6,8 @@ Semuanya berjalan di **Cloudflare paket gratis**: Workers (backend + tampilan), 
 > ⚠️ Analisa ini adalah alat bantu keputusan, **bukan jaminan profit**. Backtest pada BBCA 60 hari terakhir
 > (Sep–Des 2026) menghasilkan win rate 46% dan total −6,8% setelah biaya. Selalu cek tombol
 > "Uji akurasi" per saham sebelum mengikuti sinyalnya, dan selalu pakai stop-loss.
+> Mode per jam (bar 5 menit) pada BBCA periode yang sama: win rate 28%, rugi besar setelah biaya,
+> karena biaya transaksi IDX (±0,4% beli+jual) memakan hampir semua potensi untung jangka sangat pendek.
 
 ## Fitur
 
@@ -13,6 +15,8 @@ Semuanya berjalan di **Cloudflare paket gratis**: Workers (backend + tampilan), 
   alasan sinyal, berita dan sentimen per saham, riwayat sinyal, watchlist, dan backtest 60 hari.
 - **Headadmin**: aktivasi user, pemberian dan pencabutan lisensi (paket, durasi, pembayaran), pengaturan paket dan fitur
   per paket, daftar saham yang dipantau, tombol ambil data manual, akurasi sinyal live, dan log aktivitas.
+- **Mode per jam**: di halaman saham, harga terbaru dan sinyal dari bar 5 menit diperbarui otomatis tiap 1 menit selama halaman dibuka.
+- **Headadmin hanya satu**: dikunci di aplikasi dan di database (unique index).
 - **Lisensi**: setiap fitur (`signals_idx`, `signals_global`, `news`, `watchlist`, `backtest`) hanya terbuka jika
   paket lisensi user yang aktif memuatnya. Headadmin selalu punya semua fitur.
 

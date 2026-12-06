@@ -26,9 +26,28 @@ export const MARKET_UTC_OFFSET: Record<Market, number> = { IDX: 7, US: -5 };
 /** Perkiraan jumlah bar 15 menit dalam satu hari bursa. */
 export const BARS_PER_DAY: Record<Market, number> = { IDX: 24, US: 26 };
 
+/**
+ * Profil horizon trading.
+ * - day : bar 15 menit, horizon 5 jam - 1 hari
+ * - hour: bar 5 menit, horizon ±1 jam (target & stop lebih rapat)
+ */
+export interface Profile {
+  id: 'day' | 'hour';
+  interval: '15m' | '5m';
+  riskAtr: number;
+  dailyAtrFrac: number;
+  maxHold: Record<Market, number>;
+}
+export const PROFILES: Record<'day' | 'hour', Profile> = {
+  day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY },
+  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12 } },
+};
+
 const BUY_THRESHOLD = 35;
 const SELL_THRESHOLD = -35;
 const REWARD_RISK = 1.5;
+/** Perkiraan biaya beli+jual (%) termasuk pajak; IDX ±0,35-0,45% di kebanyakan sekuritas. */
+export const ROUND_TRIP_FEE_PCT: Record<Market, number> = { IDX: 0.4, US: 0.05 };
 
 /** Fraksi harga (tick size) BEI. */
 export function idxTick(price: number): number {
@@ -114,7 +133,7 @@ const r2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null
  * Evaluasi sinyal di bar ke-i.
  * @param newsSentiment rata-rata sentimen berita terbaru (-1..1), 0 jika tidak ada
  */
-export function evaluateAt(s: Series, i: number, newsSentiment = 0): Signal | null {
+export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Profile = PROFILES.day): Signal | null {
   const price = s.closes[i];
   const a = s.atr14[i];
   if (!ok(price) || !ok(a) || !ok(s.ema21[i]) || !ok(s.macdHist[i - 1])) return null;
@@ -176,16 +195,16 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0): Signal | nu
   if (ok(r)) {
     if (r > 75) {
       score -= 12;
-      reasons.push(`RSI 15m jenuh beli (${r.toFixed(0)}), rawan koreksi`);
+      reasons.push(`RSI intraday jenuh beli (${r.toFixed(0)}), rawan koreksi`);
     } else if (r >= 50 && r <= 68) {
       score += 10;
-      reasons.push(`RSI 15m sehat bullish (${r.toFixed(0)})`);
+      reasons.push(`RSI intraday sehat bullish (${r.toFixed(0)})`);
     } else if (r < 30) {
       score += 5;
-      reasons.push(`RSI 15m jenuh jual (${r.toFixed(0)})`);
+      reasons.push(`RSI intraday jenuh jual (${r.toFixed(0)})`);
     } else if (r < 45) {
       score -= 8;
-      reasons.push(`RSI 15m lemah (${r.toFixed(0)})`);
+      reasons.push(`RSI intraday lemah (${r.toFixed(0)})`);
     }
   }
 
@@ -226,13 +245,20 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0): Signal | nu
   }
 
   score = Math.max(-100, Math.min(100, Math.round(score)));
-  const action: Action = score >= BUY_THRESHOLD ? 'BUY' : score <= SELL_THRESHOLD ? 'SELL' : 'HOLD';
+  let action: Action = score >= BUY_THRESHOLD ? 'BUY' : score <= SELL_THRESHOLD ? 'SELL' : 'HOLD';
   const abs = Math.abs(score);
   const confidence = abs >= 60 ? 'tinggi' : abs >= 45 ? 'sedang' : 'rendah';
 
-  // Rencana trading: risiko = maks(2x ATR 15m, 0.4x ATR harian)
+  // Rencana trading: risiko = maks(k x ATR intraday, f x ATR harian), minimal 2 tick
   const dAtr = di >= 0 ? d.atr14[di] : NaN;
-  const risk = Math.max(2 * a, ok(dAtr) ? 0.4 * dAtr : 0);
+  const minRisk = s.market === 'IDX' ? 2 * idxTick(price) : 0.02;
+  const risk = Math.max(profile.riskAtr * a, ok(dAtr) ? profile.dailyAtrFrac * dAtr : 0, minRisk);
+  // Filter biaya: jika potensi untung ke target kurang dari 2x biaya transaksi, tidak layak.
+  const rewardPct = ((risk * REWARD_RISK) / price) * 100;
+  if (action !== 'HOLD' && rewardPct < 2 * ROUND_TRIP_FEE_PCT[s.market]) {
+    reasons.push(`Potensi untung ${rewardPct.toFixed(2)}% terlalu kecil dibanding biaya transaksi ±${ROUND_TRIP_FEE_PCT[s.market]}%, jadi tunggu`);
+    action = 'HOLD';
+  }
   let entry: number | null = null;
   let target: number | null = null;
   let stopLoss: number | null = null;
@@ -258,10 +284,10 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0): Signal | nu
     indicators: {
       ema9: r2(s.ema9[i]),
       ema21: r2(s.ema21[i]),
-      rsi15m: r2(r),
+      rsi: r2(r),
       macdHist: r2(h),
       vwap: r2(vw),
-      atr15m: r2(a),
+      atr: r2(a),
       dailyEma20: r2(dE20),
       dailyEma50: r2(dE50),
       dailyRsi: r2(dRsi),
@@ -270,10 +296,10 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0): Signal | nu
   };
 }
 
-export function analyze(intraday: Bar[], daily: Bar[], market: Market, newsSentiment = 0): Signal | null {
+export function analyze(intraday: Bar[], daily: Bar[], market: Market, newsSentiment = 0, profile: Profile = PROFILES.day): Signal | null {
   if (intraday.length < 30) return null;
   const s = buildSeries(intraday, daily, market);
-  return evaluateAt(s, intraday.length - 1, newsSentiment);
+  return evaluateAt(s, intraday.length - 1, newsSentiment, profile);
 }
 
 // ===================== Backtest =====================
@@ -303,13 +329,19 @@ export interface BacktestResult {
  * tersentuh atau setelah ~1 hari bursa. Tanpa biaya broker dan slippage, sehingga
  * hasil nyata biasanya lebih buruk. Pasar IDX hanya long (ritel tidak bisa short).
  */
-export function backtest(intraday: Bar[], daily: Bar[], market: Market, feePct = market === 'IDX' ? 0.4 : 0.05): BacktestResult {
+export function backtest(
+  intraday: Bar[],
+  daily: Bar[],
+  market: Market,
+  profile: Profile = PROFILES.day,
+  feePct = ROUND_TRIP_FEE_PCT[market],
+): BacktestResult {
   const s = buildSeries(intraday, daily, market);
-  const maxHold = BARS_PER_DAY[market];
+  const maxHold = profile.maxHold[market];
   const trades: Trade[] = [];
   let i = 30;
   while (i < intraday.length - 1) {
-    const sig = evaluateAt(s, i);
+    const sig = evaluateAt(s, i, 0, profile);
     const allowed = sig && (sig.action === 'BUY' || (sig.action === 'SELL' && market === 'US'));
     if (!sig || !allowed || sig.entry === null || sig.stopLoss === null || sig.target === null) {
       i++;

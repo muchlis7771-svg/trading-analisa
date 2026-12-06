@@ -126,7 +126,8 @@ export async function register(req: Request, env: Env): Promise<Response> {
   // Headadmin: email = ADMIN_EMAIL, atau (jika ADMIN_EMAIL kosong) orang pertama yang mendaftar.
   const adminEmail = String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
   const hasAdmin = await env.DB.prepare("SELECT 1 FROM users WHERE role = 'headadmin' LIMIT 1").first();
-  const isAdmin = adminEmail ? em === adminEmail : !hasAdmin;
+  // Hanya boleh satu headadmin: jika sudah ada, pendaftar baru selalu menjadi user biasa.
+  const isAdmin = !hasAdmin && (adminEmail ? em === adminEmail : true);
   const res = await env.DB.prepare('INSERT INTO users (email, name, password_hash, role, status) VALUES (?, ?, ?, ?, ?)')
     .bind(em, String(name).trim(), await hashPassword(String(password)), isAdmin ? 'headadmin' : 'user', isAdmin ? 'active' : 'pending')
     .run();

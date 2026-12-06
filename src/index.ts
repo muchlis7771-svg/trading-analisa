@@ -1,7 +1,7 @@
-import { backtest, Market } from './analysis/signal.ts';
+import { analyze, backtest, Market, PROFILES } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
-import { fetchChart } from './data/yahoo.ts';
-import { analyzeSymbol, loadBars, runIngest } from './ingest.ts';
+import { fetchChart, fetchChartCached } from './data/yahoo.ts';
+import { analyzeSymbol, loadBars, newsSentiment, runIngest } from './ingest.ts';
 import { audit, body, Env, HttpError, json } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
 
@@ -38,6 +38,15 @@ route('GET', '/api/plans', async (_req, env) => {
   return json(
     plans.results.map((p: any) => ({ ...p, features: pf.results.filter((x: any) => x.plan_id === p.id).map((x: any) => x.name) })),
   );
+});
+
+// Status publik sederhana (tanpa data pribadi) untuk memantau apakah update data berjalan.
+route('GET', '/api/health', async (_req, env) => {
+  const [sym, err] = await Promise.all([
+    env.DB.prepare('SELECT COUNT(*) AS total, SUM(last_intraday_at IS NOT NULL) AS withData, MAX(last_intraday_at) AS lastUpdate FROM symbols WHERE active = 1').first(),
+    env.DB.prepare("SELECT created_at, detail FROM audit_log WHERE action = 'ingest.error' ORDER BY id DESC LIMIT 1").first<{ created_at: string; detail: string }>(),
+  ]);
+  return json({ ok: true, symbols: sym, lastError: err ? { at: err.created_at, detail: String(err.detail).slice(0, 300) } : null });
 });
 
 // ---------- Sinyal & saham ----------
@@ -88,14 +97,33 @@ route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
   return json({ ...s, signal: sig, intraday, daily, news: news ? news.results : null, history: history.results });
 });
 
-route('GET', '/api/stock/:symbol/backtest', async (_req, env, ctx, p) => {
+route('GET', '/api/stock/:symbol/backtest', async (req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   requireFeature(ctx, featureForMarket(s.market));
   requireFeature(ctx, 'backtest');
-  // Ambil langsung 60 hari data 15 menit dari sumber (DB mungkin baru berisi sedikit).
-  const [intra, daily] = await Promise.all([fetchChart(s.symbol, '15m', '60d'), loadBars(env, s.symbol, '1d', 400)]);
-  const result = backtest(intra.bars, daily, s.market);
-  return json({ symbol: s.symbol, bars: intra.bars.length, from: intra.bars[0]?.ts ?? null, ...result });
+  const profile = new URL(req.url).searchParams.get('mode') === 'hour' ? PROFILES.hour : PROFILES.day;
+  // Ambil langsung 60 hari data intraday dari sumber (DB mungkin baru berisi sedikit).
+  const [intra, daily] = await Promise.all([fetchChartCached(s.symbol, profile.interval, '60d', 600), loadBars(env, s.symbol, '1d', 400)]);
+  const result = backtest(intra.bars, daily, s.market, profile);
+  return json({ symbol: s.symbol, mode: profile.id, bars: intra.bars.length, from: intra.bars[0]?.ts ?? null, ...result });
+});
+
+// Mode per jam: harga terbaru + sinyal dari bar 5 menit, diambil saat diminta (maks. 1x/menit per saham).
+route('GET', '/api/stock/:symbol/live', async (_req, env, ctx, p) => {
+  const s = await symbolRow(env, p.symbol);
+  requireFeature(ctx, featureForMarket(s.market));
+  const [q, daily, sent] = await Promise.all([fetchChartCached(s.symbol, '5m', '5d'), loadBars(env, s.symbol, '1d', 260), newsSentiment(env, s.symbol)]);
+  const signal = analyze(q.bars, daily, s.market, sent, PROFILES.hour);
+  const last = q.bars[q.bars.length - 1];
+  return json({
+    symbol: s.symbol,
+    market: s.market,
+    price: q.regularMarketPrice ?? last?.close ?? null,
+    priceTime: q.regularMarketTime ?? last?.ts ?? null,
+    fetchedAt: Math.floor(Date.now() / 1000),
+    signal,
+    bars: q.bars.slice(-120),
+  });
 });
 
 // ---------- Watchlist ----------
@@ -139,7 +167,7 @@ route('PATCH', '/api/admin/users/:id', async (req, env, ctx, p) => {
   const id = Number(p.id);
   if (id === c.user.id && (b.role === 'user' || b.status === 'suspended')) throw new HttpError(400, 'Tidak bisa menurunkan atau menonaktifkan akun sendiri');
   if (b.status && !['pending', 'active', 'suspended'].includes(b.status)) throw new HttpError(400, 'Status tidak valid');
-  if (b.role && !['headadmin', 'user'].includes(b.role)) throw new HttpError(400, 'Role tidak valid');
+  if (b.role && b.role !== 'user') throw new HttpError(400, 'Headadmin hanya boleh satu akun dan tidak bisa ditambah');
   if (b.status) await env.DB.prepare('UPDATE users SET status = ? WHERE id = ?').bind(b.status, id).run();
   if (b.role) await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run();
   if (b.status === 'suspended') await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
@@ -296,7 +324,12 @@ export default {
 
   async scheduled(_ev: ScheduledController, env: Env, ec: ExecutionContext) {
     ec.waitUntil(
-      ensureSchema(env).then(() => runIngest(env)).then((r) => console.log('ingest', JSON.stringify(r))),
+      ensureSchema(env)
+        .then(() => runIngest(env))
+        .then(async (r) => {
+          console.log('ingest', JSON.stringify(r));
+          if (r.errors.length) await audit(env, null, 'ingest.error', r.errors.slice(0, 5));
+        }),
     );
   },
 };

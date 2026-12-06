@@ -87,3 +87,15 @@ test('parse RSS Google News', () => {
   assert.equal(n.source, 'Kontan');
   assert.ok(n.sentiment > 0);
 });
+
+test('profil per jam: stop lebih rapat dan backtest berjalan', async () => {
+  const { PROFILES } = await import('../src/analysis/signal.ts');
+  const daily = makeBars(120, 1000, 0.004, 86400, 7);
+  const intra = makeBars(300, daily[daily.length - 1].close, 0.0008, 300, 3);
+  intra.forEach((b) => (b.ts += 200 * 86400));
+  const d = analyze(intra, daily, 'IDX', 0.5, PROFILES.day)!;
+  const h = analyze(intra, daily, 'IDX', 0.5, PROFILES.hour)!;
+  if (d.entry && h.entry) assert.ok(h.entry - h.stopLoss! <= d.entry - d.stopLoss!);
+  const r = backtest(intra, daily, 'IDX', PROFILES.hour);
+  assert.equal(r.wins + r.losses, r.trades);
+});

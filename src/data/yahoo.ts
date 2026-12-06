@@ -14,7 +14,7 @@ export interface Quote {
   regularMarketTime: number | null;
 }
 
-export async function fetchChart(symbol: string, interval: '15m' | '1d', range: string): Promise<Quote> {
+export async function fetchChart(symbol: string, interval: '1m' | '5m' | '15m' | '1d', range: string): Promise<Quote> {
   let lastErr = '';
   for (const host of HOSTS) {
     const url = `${host}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`;
@@ -47,4 +47,18 @@ export async function fetchChart(symbol: string, interval: '15m' | '1d', range: 
     };
   }
   throw new Error(`Gagal ambil ${symbol} ${interval}: ${lastErr}`);
+}
+
+// Cache singkat di memori Worker supaya banyak user yang membuka saham yang sama
+// tidak membuat request berulang ke sumber data (Cache API tidak aktif di workers.dev).
+const memo = new Map<string, { at: number; data: Quote }>();
+
+export async function fetchChartCached(symbol: string, interval: '1m' | '5m' | '15m' | '1d', range: string, ttlSec = 55): Promise<Quote> {
+  const key = `${symbol}|${interval}|${range}`;
+  const hit = memo.get(key);
+  if (hit && Date.now() - hit.at < ttlSec * 1000) return hit.data;
+  const data = await fetchChart(symbol, interval, range);
+  memo.set(key, { at: Date.now(), data });
+  if (memo.size > 200) memo.delete(memo.keys().next().value!);
+  return data;
 }

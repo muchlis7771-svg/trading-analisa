@@ -246,6 +246,7 @@ async function viewStock(symbol) {
         <p class="warn" style="margin-top:14px">Bukan jaminan profit. Pasang stop-loss dan batasi risiko per transaksi (misalnya maks. 1–2% modal).</p>
       </div>
     </div>
+    <div class="card" id="live"><h2>⚡ Mode per jam (hampir live)</h2><p class="muted">Memuat harga terbaru…</p></div>
     <div class="grid g2">
       <div class="card news"><h2>Berita &amp; isu terbaru</h2>${
         d.news === null
@@ -269,7 +270,7 @@ async function viewStock(symbol) {
               .join('')}</tbody></table></div>`
           : '<p class="muted">Belum ada riwayat.</p>'
       }
-      ${has('backtest') ? '<p><button id="bt" class="ghost">Uji akurasi 60 hari (backtest)</button></p><div id="btres"></div>' : ''}</div>
+      ${has('backtest') ? '<p><button id="bt" class="ghost" data-mode="day">Uji akurasi harian (60 hari)</button> <button id="bth" class="ghost" data-mode="hour">Uji akurasi per jam (60 hari)</button></p><div id="btres"></div>' : ''}</div>
     </div>`;
 
   drawChart(d, '15m');
@@ -287,26 +288,69 @@ async function viewStock(symbol) {
       else await api('/watchlist', { method: 'POST', body: { symbol: d.symbol } });
       w.textContent = w.textContent.startsWith('★') ? '☆ Tambah ke watchlist' : '★ Di watchlist';
     };
-  const bt = document.getElementById('bt');
+  startLive(d);
+  ['bt', 'bth'].forEach((id) => {
+  const bt = document.getElementById(id);
   if (bt)
     bt.onclick = async () => {
+      const label = bt.textContent;
       bt.disabled = true;
       bt.textContent = 'Menghitung…';
       try {
-        const r = await api('/stock/' + encodeURIComponent(d.symbol) + '/backtest');
+        const r = await api('/stock/' + encodeURIComponent(d.symbol) + '/backtest?mode=' + bt.dataset.mode);
         document.getElementById('btres').innerHTML = `
           <div class="grid g4"><div class="stat"><span class="muted small">Transaksi</span><b>${r.trades}</b></div>
           <div class="stat"><span class="muted small">Win rate</span><b class="${r.winRate >= 50 ? 'up' : 'down'}">${fmt(r.winRate)}%</b></div>
           <div class="stat"><span class="muted small">Total hasil</span><b class="${r.totalPnlPct >= 0 ? 'up' : 'down'}">${fmt(r.totalPnlPct)}%</b></div>
           <div class="stat"><span class="muted small">Drawdown maks</span><b class="down">${fmt(r.maxDrawdownPct)}%</b></div></div>
-          <p class="muted small">Simulasi pada ${r.bars} bar 15 menit (±60 hari), sudah dipotong biaya transaksi perkiraan. Hasil masa lalu tidak menjamin hasil ke depan.
+          <p class="muted small">Mode ${r.mode === 'hour' ? 'per jam (bar 5 menit, maks. tahan 1 jam)' : 'harian (bar 15 menit, maks. tahan 1 hari)'}: simulasi pada ${r.bars} bar (±60 hari), sudah dipotong biaya transaksi perkiraan. Hasil masa lalu tidak menjamin hasil ke depan.
           ${r.totalPnlPct < 0 ? '<b>Strategi ini merugi pada saham ini dalam periode uji. Pertimbangkan untuk tidak mengikuti sinyalnya.</b>' : ''}</p>`;
       } catch (e) {
         toast(e.message, true);
       }
       bt.disabled = false;
-      bt.textContent = 'Uji ulang';
+      bt.textContent = label;
     };
+  });
+}
+
+// ===== Mode per jam: polling harga & sinyal 5 menit tiap 60 detik selama halaman dibuka =====
+let liveTimer = null;
+function startLive(d) {
+  clearInterval(liveTimer);
+  const tick = async () => {
+    const el = document.getElementById('live');
+    if (!el || !location.hash.startsWith('#/stock/')) return clearInterval(liveTimer);
+    try {
+      const r = await api('/stock/' + encodeURIComponent(d.symbol) + '/live');
+      const s = r.signal;
+      const ageMin = r.priceTime ? Math.max(0, Math.round((r.fetchedAt - r.priceTime) / 60)) : null;
+      el.innerHTML = `<h2>⚡ Mode per jam (hampir live)</h2>
+        <div style="display:flex;gap:16px;align-items:baseline;flex-wrap:wrap">
+          <div style="font-size:24px"><b>${fmt(r.price)}</b></div>
+          <div class="muted small">harga per ${timeStr(r.priceTime)}${ageMin !== null ? ` (±${ageMin} menit lalu)` : ''} · diperbarui otomatis tiap 1 menit</div>
+        </div>
+        ${
+          s
+            ? `<p>Sinyal 1 jam: <span class="badge ${s.action}">${labelAction(s.action, d.market)}</span> <span class="muted small">skor ${s.score} · keyakinan ${esc(s.confidence)}</span></p>
+          ${
+            s.entry
+              ? `<div class="plan"><div><span class="muted small">Entry</span><b>${fmt(s.entry)}</b></div>
+                 <div><span class="muted small">Target</span><b class="up">${fmt(s.target)}</b></div>
+                 <div><span class="muted small">Stop-loss</span><b class="down">${fmt(s.stopLoss)}</b></div></div>
+                 <p class="muted small">Tahan maksimal ±1 jam. Jika target/stop belum kena, evaluasi ulang.</p>`
+              : '<p class="muted">Belum ada setup 1 jam yang kuat. Tunggu.</p>'
+          }
+          <ul class="reasons small">${s.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
+            : '<p class="muted">Data 5 menit belum cukup untuk analisa.</p>'
+        }
+        <p class="warn small">Data gratis bisa tertunda beberapa menit dari harga bursa sebenarnya. Cek harga di aplikasi sekuritas Anda sebelum order.</p>`;
+    } catch (e) {
+      el.innerHTML = `<h2>⚡ Mode per jam</h2><p class="muted">Harga terbaru belum bisa diambil: ${esc(e.message)}</p>`;
+    }
+  };
+  tick();
+  liveTimer = setInterval(tick, 60000);
 }
 
 function outcomeLabel(o) {

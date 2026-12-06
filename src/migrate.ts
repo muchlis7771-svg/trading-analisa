@@ -1,7 +1,14 @@
-// Menyiapkan tabel database otomatis saat aplikasi pertama kali jalan,
+// Menyiapkan / memperbarui tabel database otomatis saat aplikasi jalan,
 // supaya deploy bisa dilakukan dari HP tanpa menjalankan perintah migrasi.
-import schema from '../migrations/0001_init.sql';
+// Format pencatatan sama dengan `wrangler d1 migrations` (tabel d1_migrations).
+import m0001 from '../migrations/0001_init.sql';
+import m0002 from '../migrations/0002_single_headadmin.sql';
 import type { Env } from './lib/http.ts';
+
+const MIGRATIONS: [string, string][] = [
+  ['0001_init.sql', m0001],
+  ['0002_single_headadmin.sql', m0002],
+];
 
 let ready: Promise<void> | null = null;
 
@@ -16,15 +23,14 @@ export function splitSql(sql: string): string[] {
 }
 
 async function migrate(env: Env) {
-  const t = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'").first();
-  if (t) return;
-  await env.DB.batch([
-    ...splitSql(schema).map((s) => env.DB.prepare(s)),
-    env.DB.prepare(
-      'CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)',
-    ),
-    env.DB.prepare("INSERT OR IGNORE INTO d1_migrations (name) VALUES ('0001_init.sql')"),
-  ]);
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)',
+  ).run();
+  const done = new Set((await env.DB.prepare('SELECT name FROM d1_migrations').all<{ name: string }>()).results.map((r) => r.name));
+  for (const [name, sql] of MIGRATIONS) {
+    if (done.has(name)) continue;
+    await env.DB.batch([...splitSql(sql).map((s) => env.DB.prepare(s)), env.DB.prepare('INSERT INTO d1_migrations (name) VALUES (?)').bind(name)]);
+  }
 }
 
 export function ensureSchema(env: Env): Promise<void> {

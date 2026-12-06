@@ -15,8 +15,9 @@ database_name = "trading"
 migrations_dir = "migrations"
 
 [triggers]
-# Tiap 10 menit, Senin-Jumat. Worker sendiri yang cek bursa mana yang sedang buka.
-crons = ["*/10 * * * 1-5"]
+# Tiap 5 menit. Worker sendiri yang cek bursa mana yang sedang buka; di luar jam bursa
+# hanya mengisi data awal, data harian, dan berita yang sudah lama.
+crons = ["*/5 * * * *"]
 
 [vars]
 # Email yang otomatis menjadi headadmin. Jika dikosongkan, orang PERTAMA yang
