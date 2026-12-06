@@ -47,22 +47,21 @@ dibulatkan ke fraksi harga BEI. Logika ini ada di `src/analysis/signal.ts`, dan 
 
 ## Deploy dari HP (tanpa komputer)
 
-1. Buka **dash.cloudflare.com** → **Storage & Databases** → **D1 SQL Database** → **Create**. Beri nama `trading`, lalu **Create**.
-2. Salin **Database ID** yang muncul, lalu isi `database_id` di `wrangler.toml` (bisa diedit lewat aplikasi/website GitHub).
-3. Di Cloudflare: **Workers & Pages** → **Create** → **Import a repository** → hubungkan GitHub → pilih repo ini → **Deploy**
-   (biarkan pengaturan bawaan: deploy command `npx wrangler deploy`).
-4. Buka alamat `https://trading-analisa.<akun>.workers.dev` dan **langsung daftar**. Orang pertama yang mendaftar menjadi headadmin
-   (atau isi `ADMIN_EMAIL` di `wrangler.toml`). Tabel database dibuat otomatis saat aplikasi pertama dibuka.
-5. Di menu Headadmin, tekan **Ambil data sekarang** untuk mengisi data awal.
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/muchlis7771-svg/trading-analisa)
 
-Setiap perubahan yang di-push ke GitHub akan otomatis di-deploy ulang oleh Cloudflare.
+1. Tekan tombol di atas, login Cloudflare, dan hubungkan GitHub jika diminta.
+2. Biarkan pengaturan bawaan (database D1 `trading` dibuat otomatis), lalu tekan **Create and deploy**.
+3. Buka alamat `https://trading-analisa.<akun>.workers.dev` dan **langsung daftar**. Orang pertama yang mendaftar menjadi headadmin
+   (atau isi `ADMIN_EMAIL` di `wrangler.toml`). Tabel database dibuat otomatis saat aplikasi pertama dibuka.
+4. Di menu Headadmin, tekan **Ambil data sekarang** untuk mengisi data awal.
+
+Setiap perubahan yang di-push ke repo hasil deploy akan otomatis di-deploy ulang oleh Cloudflare.
 
 ## Deploy dari komputer
 
 ```bash
 npm install
 npx wrangler login
-npx wrangler d1 create trading           # salin database_id ke wrangler.toml
 npm run deploy
 ```
 
