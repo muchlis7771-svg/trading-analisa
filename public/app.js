@@ -232,6 +232,7 @@ async function viewDashboard() {
   const counts = { BUY: 0, SELL: 0, HOLD: 0 };
   d.items.forEach((r) => r.action && counts[r.action]++);
   document.getElementById('sig').innerHTML = `
+    <div id="plan"></div>
     ${contextStrip(cx)}
     <div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">Beli</span><b class="up">${counts.BUY}</b></div>
@@ -256,6 +257,7 @@ async function viewDashboard() {
         })
         .join('')}</tbody></table></div></div>`;
   document.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+  renderBuyPlan(d);
   if (cx && cx.news && cx.news.length) {
     const box = document.createElement('div');
     box.className = 'grid g2';
@@ -269,6 +271,118 @@ async function viewDashboard() {
     };
     box.innerHTML = col('MACRO_ID', '🇮🇩 Isu ekonomi dalam negeri') + col('MACRO_GLOBAL', '🌍 Isu global');
     document.getElementById('sig').appendChild(box);
+  }
+}
+
+// ===== Rencana beli (dashboard): sesi berikutnya + peluang 1–2 jam saat bursa buka =====
+/** "09:00–09:30" waktu bursa -> jam HP pengguna */
+function bucketToDevice(market, label) {
+  const [a, b] = label.split('–');
+  const exOff = JT.exchangeOffset(market, Math.floor(Date.now() / 1000));
+  const devOff = -new Date().getTimezoneOffset() / 60;
+  const shift = (hm) => {
+    const [h, m] = hm.split(':').map(Number);
+    const t = (h * 60 + m + (devOff - exOff) * 60 + 1440) % 1440;
+    return String(Math.floor(t / 60)).padStart(2, '0') + '.' + String(t % 60).padStart(2, '0');
+  };
+  const tz = new Date().toLocaleTimeString('id-ID', { timeZoneName: 'short' }).split(' ').pop();
+  return `${shift(a)}–${shift(b)} ${tz}`;
+}
+
+function timingLine(market, prof) {
+  if (!prof || !prof.usualLow || !prof.usualHigh) return '';
+  const lo = bucketToDevice(market, prof.usualLow.label), hi = bucketToDevice(market, prof.usualHigh.label);
+  if (prof.usualLow.label === prof.usualHigh.label)
+    return `<li>🕐 Harga tertinggi (${prof.usualHigh.highPct}% hari) <i>dan</i> terendah (${prof.usualLow.lowPct}% hari) paling sering terjadi di <b>${esc(lo)}</b>, jam paling liar. Pasang antrian beli di area beli sebelum jam itu; jangan kejar harga.</li>`;
+  return `<li>🕐 Waktu beli yang historis paling murah: <b>${esc(lo)}</b> (terendah harian ${prof.usualLow.lowPct}% hari). Paling mahal: <b>${esc(hi)}</b> (${prof.usualHigh.highPct}% hari), cocok untuk jual.</li>`;
+}
+
+let planSeq = 0;
+let planTimer = null;
+async function renderBuyPlan(d) {
+  const el = document.getElementById('plan');
+  if (!el) return;
+  const seq = ++planSeq;
+  const st = mStatus(d.market);
+  const target = st.open ? st.today : st.nextSession;
+  const cands = d.items.filter((r) => r.action === 'BUY' && r.entry && r.target && r.stop_loss).sort((a, b) => b.score - a.score).slice(0, 4);
+  const pctOf = (v, base) => sgn(((v - base) / base) * 100);
+  const fee = d.market === 'IDX' ? 0.4 : 0.05;
+  const liveBox = st.open
+    ? '<div id="liveplan"><p class="muted small">Mencari peluang 1–2 jam…</p></div>'
+    : `<p class="small muted">⚡ Peluang 1–2 jam saat live muncul di sini otomatis begitu bursa buka (${esc(JT.dateLabel(st.nextSession))}, ${esc(devTime(st.nextOpenTs))}). Biarkan halaman ini terbuka atau buka lagi saat itu.</p>`;
+  el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
+    <h2 style="margin-top:0">🛒 Rencana beli ${st.open ? 'hari ini' : esc(JT.dateLabel(target))}</h2>
+    ${cands.length ? '<p class="small muted" style="margin-top:0">Ketuk kartu untuk melihat analisa lengkap saham itu.</p><div class="grid g2" id="plancards"></div>' : '<p class="muted">Belum ada saham dengan sinyal beli yang cukup kuat. Lebih aman menunggu.</p>'}
+    ${liveBox}
+    <p class="warn small" style="margin-bottom:0">Tidak ada analisa yang menang 100%. Angka "uji 60 hari" di tiap kartu adalah hasil nyata sinyal ini di masa lalu (setelah biaya ±${fee}%). Pasang stop-loss, dan batasi risiko per transaksi maks. 1–2% modal.</p>
+  </div>`;
+  const box = document.getElementById('plancards');
+  for (const r of cands) {
+    if (seq !== planSeq || !document.getElementById('plancards')) return;
+    const card = document.createElement('a');
+    card.href = '#/stock/' + encodeURIComponent(r.symbol);
+    card.className = 'card';
+    card.style.cssText = 'display:block;text-decoration:none;color:inherit;margin:0';
+    const head = `<div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:18px">${esc(r.symbol.replace('.JK', ''))}</b><span class="badge BUY">BELI · skor ${fmt(r.score, 0)}</span></div>
+      <div class="muted small">${esc(r.name)} · ${esc(r.flow || '')} · keyakinan ${esc(r.confidence || '–')}</div>`;
+    card.innerHTML = head + '<p class="muted small">Menghitung area beli & jam terbaik…</p>';
+    box.appendChild(card);
+    let html = '';
+    try {
+      const [b5, b15] = await Promise.all([getBars(r.symbol, '5m'), has('backtest') ? getBars(r.symbol, '15m') : Promise.resolve(null)]);
+      const nd = JT.projectNextDay(b5.daily, d.market);
+      const prof = JT.intradayProfile(b5.bars, d.market);
+      const bt = b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day) : null;
+      const lo = nd ? Math.max(r.stop_loss, Math.min(nd.expLow, r.entry)) : r.entry;
+      const zone = lo < r.entry ? `${fmt(lo)} – ${fmt(r.entry)}` : fmt(r.entry);
+      const netGain = ((r.target - r.entry) / r.entry) * 100 - fee;
+      const netLoss = ((r.stop_loss - r.entry) / r.entry) * 100 - fee;
+      html = `<div class="plan" style="margin-top:8px"><div><span class="muted small">Area beli</span><b>${zone}</b></div>
+          <div><span class="muted small">Target</span><b class="up">${fmt(r.target)}</b><span class="small up">${pctOf(r.target, r.entry)}</span></div>
+          <div><span class="muted small">Stop-loss</span><b class="down">${fmt(r.stop_loss)}</b><span class="small down">${pctOf(r.stop_loss, r.entry)}</span></div></div>
+        <ul class="reasons small" style="margin:8px 0 0">
+          ${timingLine(d.market, prof)}
+          <li>Bila kena target: ${sgn(netGain)} bersih · bila kena stop: ${sgn(netLoss)} bersih (setelah biaya)</li>
+          ${nd ? `<li>Peluang ditutup naik ${esc(JT.dateLabel(target).split(',')[0])}: ${nd.probUp ?? '–'}% <span class="muted">(uji arah: benar ${nd.test.hitRate ?? '–'}% vs dasar ${nd.test.baseUpRate}%)</span></li>` : ''}
+          ${bt ? `<li>Uji 60 hari sinyal ini di ${esc(r.symbol.replace('.JK', ''))}: menang <b class="${bt.winRate >= 50 ? 'up' : 'down'}">${fmt(bt.winRate)}%</b> dari ${bt.trades} transaksi, hasil total <b class="${bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(bt.totalPnlPct)}</b></li>` : ''}
+        </ul>
+        ${bt && bt.totalPnlPct < 0 ? '<p class="small down" style="margin:6px 0 0">⚠️ Sinyal ini merugi di saham ini selama 60 hari terakhir. Pertimbangkan untuk dilewati.</p>' : ''}`;
+    } catch (e) {
+      html = `<div class="plan" style="margin-top:8px"><div><span class="muted small">Entry</span><b>${fmt(r.entry)}</b></div><div><span class="muted small">Target</span><b class="up">${fmt(r.target)}</b></div><div><span class="muted small">Stop-loss</span><b class="down">${fmt(r.stop_loss)}</b></div></div><p class="muted small">Detail tambahan gagal dihitung: ${esc(e.message)}</p>`;
+    }
+    card.innerHTML = head + html + '<p class="small" style="margin:8px 0 0;color:var(--accent,#3b82f6)">Lihat analisa lengkap →</p>';
+  }
+  clearTimeout(planTimer);
+  if (st.open) {
+    renderLivePlan(d.market);
+    planTimer = setInterval(() => (document.getElementById('liveplan') ? renderLivePlan(d.market) : clearInterval(planTimer)), 120000);
+  } else {
+    // Muat ulang otomatis 5 menit setelah bursa buka, bila dashboard masih terbuka.
+    const wait = (st.nextOpenTs + 300) * 1000 - Date.now();
+    if (wait > 0 && wait < 4 * 86400000) planTimer = setTimeout(() => document.getElementById('plan') && viewDashboard(), wait);
+  }
+}
+
+async function renderLivePlan(market) {
+  const el = document.getElementById('liveplan');
+  if (!el) return;
+  try {
+    const r = await api('/scanner?market=' + market);
+    const rows = r.up.filter((x) => x.mom30 > 0).slice(0, 5);
+    el.innerHTML = `<h2>⚡ Peluang 1–2 jam (live, ${esc(devTime(r.generatedAt))})</h2>${
+      rows.length
+        ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>30 mnt</th><th>Target ±1 jam</th><th>Stop</th></tr></thead><tbody>${rows
+            .map(
+              (x) => `<tr ${x.tracked ? `class="click" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"` : ''}><td><b>${esc(x.symbol.replace('.JK', ''))}</b>${x.tracked ? ' →' : ''}</td><td>${fmt(x.price)}</td><td class="up">${sgn(x.mom30)}</td>
+              <td class="up">${fmt(x.upTo)}</td><td class="down">${fmt(x.downTo)}</td></tr>`,
+            )
+            .join('')}</tbody></table></div>
+          <p class="small muted">Saham yang sedang naik kuat. Target & stop = gerak wajar 1 jam (±1 deviasi standar), jadi untung:rugi ±1:1 sebelum biaya. Momentum sering berbalik; masuk hanya jika harga masih di atas harga beli Anda 5–10 menit kemudian.</p>`
+        : '<p class="muted">Belum ada saham yang naik kuat saat ini.</p>'
+    }`;
+  } catch (e) {
+    el.innerHTML = `<p class="muted small">Peluang live gagal dimuat: ${esc(e.message)}</p>`;
   }
 }
 
