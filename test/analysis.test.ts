@@ -99,3 +99,25 @@ test('profil per jam: stop lebih rapat dan backtest berjalan', async () => {
   const r = backtest(intra, daily, 'IDX', PROFILES.hour);
   assert.equal(r.wins + r.losses, r.trades);
 });
+
+test('pola candlestick: bullish engulfing & hammer', async () => {
+  const { detectPatterns } = await import('../src/analysis/patterns.ts');
+  const mk = (o: number, h: number, l: number, c: number, i: number) => ({ ts: i, open: o, high: h, low: l, close: c, volume: 1 });
+  const down = [mk(110, 111, 107, 108, 0), mk(108, 109, 105, 106, 1), mk(106, 107, 103, 104, 2), mk(104, 105, 101, 102, 3), mk(102, 103, 99, 100, 4), mk(100, 101, 97, 98, 5)];
+  const eng = [...down, mk(98, 98.5, 96, 96.5, 6), mk(96, 100, 95.5, 99.5, 7)];
+  assert.ok(detectPatterns(eng, 7).some((p) => p.name === 'Bullish engulfing' && p.bias === 1));
+  const ham = [...down, mk(97, 98.6, 92, 98.5, 6)];
+  assert.ok(detectPatterns(ham, 6).some((p) => p.name.startsWith('Hammer')));
+});
+
+test('aliran dana: volume besar di candle naik = akumulasi', async () => {
+  const { buildFlow, flowAt } = await import('../src/analysis/flow.ts');
+  const bars = Array.from({ length: 40 }, (_, i) => {
+    const up = i % 2 === 0;
+    const o = 100, c = up ? 101.8 : 99.8;
+    return { ts: i * 86400, open: o, high: 102, low: 99.5, close: c, volume: up ? 5000 : 1000 };
+  });
+  const r = flowAt(bars, buildFlow(bars), 39)!;
+  assert.ok(r.score > 0, JSON.stringify(r));
+  assert.match(r.status, /Akumulasi/);
+});

@@ -132,3 +132,61 @@ export function bollinger(closes: number[], period = 20, mult = 2) {
 export function last<T>(arr: T[]): T {
   return arr[arr.length - 1];
 }
+
+/** ADX beserta +DI / -DI (Wilder). */
+export function adx(bars: Bar[], period = 14) {
+  const n = bars.length;
+  const adxOut = new Array(n).fill(NaN);
+  const pdiOut = new Array(n).fill(NaN);
+  const mdiOut = new Array(n).fill(NaN);
+  if (n <= period * 2) return { adx: adxOut, pdi: pdiOut, mdi: mdiOut };
+  let tr = 0, pdm = 0, mdm = 0;
+  const dx: number[] = new Array(n).fill(NaN);
+  for (let i = 1; i < n; i++) {
+    const b = bars[i], p = bars[i - 1];
+    const t = Math.max(b.high - b.low, Math.abs(b.high - p.close), Math.abs(b.low - p.close));
+    const up = b.high - p.high, dn = p.low - b.low;
+    const pd = up > dn && up > 0 ? up : 0;
+    const md = dn > up && dn > 0 ? dn : 0;
+    if (i <= period) {
+      tr += t; pdm += pd; mdm += md;
+      if (i < period) continue;
+    } else {
+      tr = tr - tr / period + t;
+      pdm = pdm - pdm / period + pd;
+      mdm = mdm - mdm / period + md;
+    }
+    const pdi = tr ? (100 * pdm) / tr : 0;
+    const mdi = tr ? (100 * mdm) / tr : 0;
+    pdiOut[i] = pdi;
+    mdiOut[i] = mdi;
+    dx[i] = pdi + mdi ? (100 * Math.abs(pdi - mdi)) / (pdi + mdi) : 0;
+  }
+  let a = 0;
+  for (let i = period; i < period * 2; i++) a += dx[i];
+  a /= period;
+  adxOut[period * 2 - 1] = a;
+  for (let i = period * 2; i < n; i++) {
+    a = (a * (period - 1) + dx[i]) / period;
+    adxOut[i] = a;
+  }
+  return { adx: adxOut, pdi: pdiOut, mdi: mdiOut };
+}
+
+/** Stochastic %K (dihaluskan) dan %D. */
+export function stochastic(bars: Bar[], period = 14, smoothK = 3, smoothD = 3) {
+  const raw = bars.map((_, i) => {
+    if (i < period - 1) return NaN;
+    let hh = -Infinity, ll = Infinity;
+    for (let j = i - period + 1; j <= i; j++) { hh = Math.max(hh, bars[j].high); ll = Math.min(ll, bars[j].low); }
+    return hh === ll ? 50 : ((bars[i].close - ll) / (hh - ll)) * 100;
+  });
+  const smooth = (arr: number[], p: number) => arr.map((_, i) => {
+    if (i < p - 1) return NaN;
+    let s = 0;
+    for (let j = i - p + 1; j <= i; j++) s += arr[j];
+    return s / p;
+  });
+  const k = smooth(raw, smoothK);
+  return { k, d: smooth(k, smoothD) };
+}

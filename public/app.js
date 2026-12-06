@@ -164,7 +164,7 @@ async function viewDashboard() {
     </div>
     <div class="card"><p class="muted small" style="margin-top:0">${acc} Data harga tertunda ±10–15 menit.</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>Saham</th><th>Harga</th><th>Hari ini</th><th>Sinyal</th><th>Skor</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
+      <thead><tr><th>Saham</th><th>Harga</th><th>Hari ini</th><th>Sinyal</th><th>Skor</th><th>Aliran dana</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
       <tbody>${d.items
         .map((r) => {
           const ch = pct(r.price, r.prev_close);
@@ -173,11 +173,15 @@ async function viewDashboard() {
             <td>${fmt(r.price)}</td>
             <td class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
             <td>${r.action ? `<span class="badge ${r.action}">${labelAction(r.action, r.market)}</span>` : '<span class="muted small">belum ada data</span>'}</td>
-            <td>${fmt(r.score, 0)}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
+            <td>${fmt(r.score, 0)}</td><td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
             <td class="muted small">${timeStr(r.generated_at)}</td></tr>`;
         })
         .join('')}</tbody></table></div></div>`;
   document.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+}
+
+function flowClass(f) {
+  return f && f.startsWith('Akumulasi') ? 'up' : f && f.startsWith('Distribusi') ? 'down' : 'muted';
 }
 
 function labelAction(a, market) {
@@ -247,6 +251,7 @@ async function viewStock(symbol) {
       </div>
     </div>
     <div class="card" id="live"><h2>⚡ Mode per jam (hampir live)</h2><p class="muted">Memuat harga terbaru…</p></div>
+    ${s && s.details ? detailPanels(s.details) : ''}
     <div class="grid g2">
       <div class="card news"><h2>Berita &amp; isu terbaru</h2>${
         d.news === null
@@ -351,6 +356,26 @@ function startLive(d) {
   };
   tick();
   liveTimer = setInterval(tick, 60000);
+}
+
+function detailPanels(dt) {
+  const f = dt.flow;
+  const p = dt.patterns || { daily: [], intraday: [] };
+  const list = (arr) => (arr && arr.length ? `<ul class="reasons">${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted small">Tidak ada pola yang jelas.</p>');
+  return `<div class="grid g2">
+    <div class="card"><h2>🏦 Akumulasi / distribusi (proksi bandar)</h2>${
+      f
+        ? `<p style="font-size:20px" class="${flowClass(f.status)}"><b>${esc(f.status)}</b></p>
+      <div class="pill-row"><span class="pill">CMF 20: ${fmt(f.cmf)}</span><span class="pill">MFI 14: ${fmt(f.mfi)}</span>
+      <span class="pill">Tren OBV 10 hr: ${fmt(f.obvTrend)}</span><span class="pill">Tren harga 10 hr: ${fmt(f.priceTrend)}</span></div>
+      ${list(f.notes)}`
+        : '<p class="muted">Riwayat harian belum cukup.</p>'
+    }
+      <p class="muted small">Diperkirakan dari harga dan volume harian (OBV, A/D, CMF, MFI). Data broker summary (siapa yang membeli/menjual) dari BEI tidak tersedia gratis, jadi ini bukan data bandar sebenarnya.</p></div>
+    <div class="card"><h2>🕯️ Pola candlestick</h2>
+      <p class="small muted" style="margin-bottom:0">Harian (hari bursa terakhir yang selesai):</p>${list(p.daily)}
+      <p class="small muted" style="margin-bottom:0">Intraday (bar 15 menit terakhir):</p>${list(p.intraday)}</div>
+  </div>`;
 }
 
 function outcomeLabel(o) {
