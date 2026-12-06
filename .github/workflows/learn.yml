@@ -1,4 +1,4 @@
-name: Mesin belajar JTRADING (harian)
+name: Mesin belajar JTRADING (4x sehari)
 # Melatih ulang bobot faktor tiap saham setiap hari setelah bursa tutup, tanpa perlu membuka aplikasi.
 # Hasil disimpan di branch `data` (learning/latest.json); Worker JTRADING mengambilnya otomatis.
 on:
@@ -6,6 +6,8 @@ on:
   schedule:
     - cron: '30 10 * * 1-5' # 17:30 WIB / 18:30 WITA, setelah BEI tutup
     - cron: '30 21 * * 1-5' # setelah bursa AS tutup
+    - cron: '15 5 * * 1-5' # istirahat siang BEI (12:15 WIB / 13:15 WITA): belajar dari sesi pagi
+    - cron: '0 17 * * 1-5' # tengah sesi bursa AS (±12:00–13:00 New York)
 
 permissions:
   contents: write

@@ -349,12 +349,29 @@ async function renderLearnCard(d) {
           .map((x) => `<tr><td class="small">${esc(ago(x.trained_at))}</td><td>${fmt(x.base_win)}% · ${sgn(x.base_pnl)}</td><td>${fmt(x.new_win)}% · ${sgn(x.new_pnl)}</td><td>${x.accepted ? '✅' : '–'}</td></tr>`)
           .join('')}</tbody></table></div></details>`;
     }
+    html += renderOnline(r.online || {}, d.symbol, d.market);
     if (l && l.stats.daily) html += renderLongHistory(l.stats.daily);
     html += '<p class="muted small">Data uji hanya ±24 hari bursa terakhir, jadi hasilnya masih bisa berubah banyak. Bobot dilatih ulang tiap hari dengan data terbaru.</p>';
     el.innerHTML = html;
   } catch (e) {
     el.innerHTML = `<h2>🧠 Pembelajaran</h2><p class="muted">${esc(e.message)}</p>`;
   }
+}
+
+/** Pembelajaran langsung: penyesuaian bobot dari setiap sinyal live yang selesai. */
+function renderOnline(on, symbol, market) {
+  const row = (st, name, minN) => {
+    if (!st || !st.n) return `<li class="muted">${esc(name)}: belum ada sinyal live yang selesai.</li>`;
+    const adj = Object.entries(st.adj || {}).filter(([, v]) => Math.abs(v - 1) >= 0.03).sort((a, b) => b[1] - a[1]);
+    const lbl = (k) => (JT.FACTOR_CATS[k] || k);
+    const up = adj.filter(([, v]) => v > 1).slice(0, 3), dn = adj.filter(([, v]) => v < 1).slice(-3).reverse();
+    return `<li><b>${esc(name)}</b>: ${st.n} hasil (menang ${Math.round((st.wins / st.n) * 100)}%, total ${sgn(st.pnl)}).${st.n < minN ? ` <span class="muted">Mulai dipakai setelah ${minN} hasil.</span>` : ' <span class="up">Sudah dipakai.</span>'}
+      ${up.length ? `<br>Makin dipercaya: ${up.map(([k, v]) => `${esc(lbl(k))} ×${fmt(v)}`).join(', ')}.` : ''}${dn.length ? `<br>Dikurangi: ${dn.map(([k, v]) => `${esc(lbl(k))} ×${fmt(v)}`).join(', ')}.` : ''}
+      ${st.last ? `<br><span class="muted">Terakhir: ${esc(st.last)}</span>` : ''}</li>`;
+  };
+  return `<h3 style="margin-top:14px">⚡ Belajar langsung dari sinyal live</h3>
+    <p class="small muted" style="margin:0">Setiap sinyal yang selesai (kena target, kena stop, atau kedaluwarsa) langsung mengubah bobot faktor saat itu juga, tanpa menunggu pelatihan harian. Faktor yang benar naik ±4%, yang salah turun ±4% (batas ×0,5–×1,5).</p>
+    <ul class="reasons small">${symbol ? row(on[symbol], symbol.replace('.JK', ''), 3) : ''}${row(on[market], market === 'IDX' ? 'Seluruh saham IDX' : 'Seluruh saham AS', 10)}${!symbol ? row(on[market === 'IDX' ? 'US' : 'IDX'], market === 'IDX' ? 'Seluruh saham AS' : 'Seluruh saham IDX', 10) : ''}</ul>`;
 }
 
 const REGIME_TEXT = { krisis: '🔴 Krisis / panik', volatil: '🟠 Bergejolak', turun: '🟡 Tren turun', normal: '🟢 Normal' };
@@ -400,6 +417,7 @@ async function viewAccuracy() {
       <div class="stat"><span class="muted small">Total hasil (setelah biaya)</span><b class="${L.all.totalPnl >= 0 ? 'up' : 'down'}">${sgn(L.all.totalPnl)}</b></div>
       <div class="stat"><span class="muted small">Masih berjalan</span><b>${L.open}</b></div>
     </div>
+    <div class="card">${renderOnline(r.online || {}, null, 'IDX')}</div>
     ${L.all.n < 30 ? `<p class="small muted">Baru ${L.all.n} sinyal selesai. Butuh minimal ±30–50 sinyal sebelum angka menang bisa dipercaya; sampai saat itu, anggap angka ini masih sangat kasar.</p>` : ''}
     <div class="grid g2">
       <div class="card"><h2>Per minggu (tren)</h2>${L.byWeek.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Minggu mulai</th>')}<tbody>${L.byWeek.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>

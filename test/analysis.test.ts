@@ -298,3 +298,18 @@ test('backtest dengan data tertunda: antrian beli tidak mengejar harga', async (
   const d = backtest(bars as any, daily as any, 'IDX', PROFILES.day, undefined, { delayBars: 1, fillBars: 2 });
   assert.ok(d.trades <= a.trades + 1);
 });
+
+test('belajar langsung: faktor yang benar naik, yang salah turun', async () => {
+  const { applyOutcome, emptyOnline, combineWeights } = await import('../src/analysis/online.ts');
+  let st = emptyOnline();
+  st = applyOutcome(st, 'BUY', { vwap: 10, rsi: -8 }, 1.2, 'menang'); // VWAP mendukung & menang, RSI menentang
+  assert.ok(st.adj.vwap! > 1 && st.adj.rsi! < 1);
+  st = applyOutcome(st, 'BUY', { macd: 10 }, -1, 'kalah');
+  assert.ok(st.adj.macd! < 1);
+  assert.equal(st.n, 2); assert.equal(st.wins, 1);
+  assert.equal(combineWeights(null, st, null), null); // < 3 hasil belum dipakai
+  for (let i = 0; i < 200; i++) st = applyOutcome(st, 'BUY', { vwap: 10 }, 1, 'x');
+  assert.ok(st.adj.vwap! <= 1.5);
+  const w = combineWeights({ vwap: 1.6 }, st, null)!;
+  assert.ok(w.vwap! <= 2);
+});

@@ -9,6 +9,8 @@ import { marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { archiveIntraday } from './archive.ts';
+import { applyOutcome, combineWeights, emptyOnline, type OnlineState } from './analysis/online.ts';
+import { ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { detectEventRisk, type Regime } from './analysis/regime.ts';
 import type { MarketContext } from './analysis/context.ts';
 import { fetchMacroNews, fetchNews } from './data/news.ts';
@@ -275,15 +277,27 @@ export function liveRegime(stored: Regime | undefined, ctx: MarketContext | null
  * lalu faktor harian ditimpa bobot per kondisi pasar dari riwayat 10–20 tahun bila lolos uji.
  */
 export async function loadWeights(env: Env, symbol: string, ctx: MarketContext | null = null): Promise<Weights | null> {
-  const r = await env.DB.prepare('SELECT weights, accepted, stats FROM learned_weights WHERE symbol = ?').bind(symbol).first<{ weights: string; accepted: number; stats: string }>();
-  if (!r) return null;
-  const w: Weights = r.accepted ? (JSON.parse(r.weights) as Weights) : {};
-  try {
+  const market = symbol.endsWith('.JK') ? 'IDX' : 'US';
+  const [r, on] = await Promise.all([
+    env.DB.prepare('SELECT weights, accepted, stats FROM learned_weights WHERE symbol = ?').bind(symbol).first<{ weights: string; accepted: number; stats: string }>(),
+    loadOnline(env, [symbol, market]),
+  ]);
+  const w: Weights = r?.accepted ? (JSON.parse(r.weights) as Weights) : {};
+  if (r) try {
     const d = JSON.parse(r.stats || '{}').daily;
     const reg = d?.accepted ? liveRegime(d.currentRegime, ctx) : null;
     if (reg && d.weightsByRegime?.[reg]) Object.assign(w, d.weightsByRegime[reg]);
   } catch { /* stats lama */ }
-  return Object.keys(w).length ? w : null;
+  // Penyesuaian langsung dari hasil sinyal live (benar/salah) di atas bobot pelatihan harian.
+  return combineWeights(Object.keys(w).length ? w : null, on.get(symbol) ?? null, on.get(market) ?? null);
+}
+
+export async function loadOnline(env: Env, scopes: string[]): Promise<Map<string, OnlineState>> {
+  const m = new Map<string, OnlineState>();
+  if (!scopes.length) return m;
+  const r = await env.DB.prepare(`SELECT scope, adj, n, wins, pnl, last FROM online_weights WHERE scope IN (${scopes.map(() => '?').join(',')})`).bind(...scopes).all<any>();
+  for (const x of r.results) m.set(x.scope, { adj: JSON.parse(x.adj), n: x.n, wins: x.wins, pnl: x.pnl, last: x.last });
+  return m;
 }
 
 export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'market'>, ctx?: MarketContext | null) {
@@ -314,12 +328,35 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     );
   }
   const open = await env.DB.prepare(
-    'SELECT id, generated_at, action, target, stop_loss FROM signal_history WHERE symbol = ? AND outcome IS NULL AND target IS NOT NULL',
+    'SELECT id, generated_at, action, entry, target, stop_loss, factors FROM signal_history WHERE symbol = ? AND outcome IS NULL AND target IS NOT NULL',
   )
     .bind(s.symbol)
-    .all<{ id: number; generated_at: number; action: string; target: number; stop_loss: number }>();
-  for (const u of resolveOutcomes(open.results, intraday)) {
+    .all<{ id: number; generated_at: number; action: string; entry: number; target: number; stop_loss: number; factors: string }>();
+  const resolved = resolveOutcomes(open.results, intraday);
+  for (const u of resolved) {
     stmts.push(env.DB.prepare('UPDATE signal_history SET outcome = ?, exit_price = ?, closed_at = ? WHERE id = ?').bind(u.outcome, u.exit, u.at, u.id));
+  }
+  if (resolved.length) {
+    // Belajar langsung dari hasil ini: bobot faktor saham ini & pasarnya disesuaikan saat itu juga.
+    const on = await loadOnline(env, [s.symbol, s.market]);
+    let st = on.get(s.symbol) ?? emptyOnline(), mk = on.get(s.market) ?? emptyOnline();
+    for (const u of resolved) {
+      const h = open.results.find((x) => x.id === u.id)!;
+      if (!h.entry) continue;
+      const pts = (() => { try { return JSON.parse(h.factors || '{}').pts ?? {}; } catch { return {}; } })();
+      const gross = ((h.action === 'BUY' ? u.exit - h.entry : h.entry - u.exit) / h.entry) * 100;
+      const pnl = gross - ROUND_TRIP_FEE_PCT[s.market];
+      const label = `${s.symbol} ${h.action === 'BUY' ? 'BELI' : 'JUAL'} ${u.outcome} ${pnl > 0 ? '+' : ''}${pnl.toFixed(2)}%`;
+      st = applyOutcome(st, h.action as 'BUY' | 'SELL', pts, pnl, label);
+      mk = applyOutcome(mk, h.action as 'BUY' | 'SELL', pts, pnl, label);
+    }
+    for (const [scope, v] of [[s.symbol, st], [s.market, mk]] as const)
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO online_weights (scope, adj, n, wins, pnl, last, updated_at) VALUES (?,?,?,?,?,?, datetime('now'))
+           ON CONFLICT(scope) DO UPDATE SET adj = excluded.adj, n = excluded.n, wins = excluded.wins, pnl = excluded.pnl, last = excluded.last, updated_at = excluded.updated_at`,
+        ).bind(scope, JSON.stringify(v.adj), v.n, v.wins, v.pnl, v.last),
+      );
   }
   await env.DB.batch(stmts);
   return sig;

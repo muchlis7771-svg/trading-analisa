@@ -3,7 +3,7 @@ import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached } from './data/yahoo.ts';
 import { archiveStats } from './archive.ts';
-import { analyzeSymbol, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
+import { analyzeSymbol, loadOnline, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
 import { runScanner } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
@@ -247,6 +247,7 @@ route('GET', '/api/learning', async (req, env, ctx) => {
       return { ...r, weights: JSON.parse(r.weights), stats };
     }),
     runs: runs.results,
+    online: Object.fromEntries(await loadOnline(env, sym ? [sym, sym.endsWith('.JK') ? 'IDX' : 'US'] : ['IDX', 'US'])),
   });
 });
 
