@@ -1,0 +1,75 @@
+name: Build APK JTRADING
+# Setiap ada pembaruan JTRADING di branch main, APK Android dibangun ulang dan dirilis di
+# GitHub Releases (gratis untuk repo publik). Website JTRADING (/download/jtrading.apk) dan
+# kartu JTRADING di promo HomeTech selalu menunjuk ke rilis terbaru; aplikasi yang sudah
+# terpasang mengecek /api/public/apps lalu meminta pengguna memperbarui.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['android/**', 'src/**', 'public/**', '.github/workflows/android-apk.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      JTRADING_SERVER_URL: https://trading-analisa.muchlis7771.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Android SDK bawaan runner
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Siapkan kunci tanda tangan tetap (GitHub Secret JTRADING_KEYSTORE_B64)
+        id: key
+        env:
+          JTRADING_KEYSTORE_B64: ${{ secrets.JTRADING_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$JTRADING_KEYSTORE_B64" ]; then
+            printf '%s' "$JTRADING_KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/jtrading.p12"
+            echo "signed=1" >> "$GITHUB_OUTPUT"
+            echo "Kunci tetap aktif — pembaruan APK bisa dipasang di atas versi lama"
+          else
+            echo "signed=0" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secret JTRADING_KEYSTORE_B64 belum diisi — APK hanya dibangun untuk uji (tidak dirilis), karena tanpa kunci tetap pembaruan akan gagal dipasang."
+          fi
+      - name: Build APK
+        working-directory: android
+        env:
+          JTRADING_KEYSTORE: ${{ steps.key.outputs.signed == '1' && format('{0}/jtrading.p12', runner.temp) || '' }}
+          JTRADING_KEYSTORE_PASSWORD: ${{ secrets.JTRADING_KEYSTORE_PASSWORD || 'jtrading-apk' }}
+          JTRADING_KEY_ALIAS: jtrading
+        run: gradle --no-daemon assembleRelease
+      - name: Kumpulkan APK + version.json
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/*.apk out/jtrading.apk
+          printf '{"version":"1.0.%s","versionCode":%s,"built_at":"%s","commit":"%s"}\n' \
+            "${{ github.run_number }}" "${{ github.run_number }}" "$(date -u +%FT%TZ)" "${GITHUB_SHA::7}" > out/version.json
+          ls -la out; cat out/version.json
+      - uses: actions/upload-artifact@v4
+        with: { name: JTRADING-APK, path: out/* }
+      - name: Rilis ke GitHub Releases (hanya branch main & bila kunci tetap ada)
+        if: github.ref == 'refs/heads/main' && steps.key.outputs.signed == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="apk-v1.0.${{ github.run_number }}"
+          gh release create "$TAG" out/jtrading.apk out/version.json \
+            --target "$GITHUB_SHA" --latest \
+            --title "JTRADING Android v1.0.${{ github.run_number }}" \
+            --notes "APK otomatis dari commit ${GITHUB_SHA::7}: $(git log -1 --pretty=%s)"
+      - name: Tes unduhan rilis terbaru
+        if: github.ref == 'refs/heads/main' && steps.key.outputs.signed == '1'
+        run: |
+          sleep 5
+          curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/version.json
