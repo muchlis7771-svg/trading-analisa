@@ -149,13 +149,14 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   requireFeature(ctx, featureForMarket(s.market));
   const interval = new URL(req.url).searchParams.get('interval') === '15m' ? '15m' : '5m';
+  const ctxP = getContext(env);
   const [q, daily, sent, context, foreign, weights] = await Promise.all([
     fetchChartCached(s.symbol, interval, '60d', 600),
     loadBars(env, s.symbol, '1d', 1300),
     newsSentiment(env, s.symbol),
-    getContext(env),
+    ctxP,
     loadForeign(env, s.symbol),
-    loadWeights(env, s.symbol),
+    ctxP.then((c) => loadWeights(env, s.symbol, c)),
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
@@ -230,7 +231,12 @@ route('GET', '/api/learning', async (req, env, ctx) => {
       byLearned: group((r) => (r.learned ? 'Dengan bobot belajar' : 'Bobot standar')),
       recent: closed.slice(-30).reverse(),
     },
-    learning: lw.results.map((r) => ({ ...r, weights: JSON.parse(r.weights), stats: JSON.parse(r.stats) })),
+    learning: lw.results.map((r) => {
+      const stats = JSON.parse(r.stats);
+      // Daftar semua saham: ringkas (tabel peristiwa hanya dikirim saat 1 saham diminta).
+      if (!sym && stats.daily) stats.daily = { ...stats.daily, events: undefined, kinds: undefined, regimes: undefined };
+      return { ...r, weights: JSON.parse(r.weights), stats };
+    }),
     runs: runs.results,
   });
 });
@@ -260,7 +266,7 @@ route('GET', '/api/context', async (_req, env, ctx) => {
   requireAuth(ctx);
   const [context, news] = await Promise.all([
     getContext(env),
-    env.DB.prepare("SELECT symbol, title, url, source, published_at, sentiment FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL') ORDER BY published_at DESC LIMIT 30").all(),
+    env.DB.prepare("SELECT symbol, title, url, source, published_at, sentiment FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL','MACRO_POLITIK') ORDER BY published_at DESC LIMIT 30").all(),
   ]);
   return json({ context, news: news.results });
 });

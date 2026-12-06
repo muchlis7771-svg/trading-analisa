@@ -8,6 +8,7 @@ import { analyze } from './analysis/signal.ts';
 import { marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
+import { detectEventRisk, type Regime } from './analysis/regime.ts';
 import type { MarketContext } from './analysis/context.ts';
 import { fetchMacroNews, fetchNews } from './data/news.ts';
 import { fetchChart } from './data/yahoo.ts';
@@ -146,7 +147,7 @@ export async function updateContext(env: Env, force = false): Promise<number> {
   }
   const news = await getStored(env, 'macro_news_at');
   if (force || !news || nowSec() - news.updated_at > MACRO_NEWS_EVERY_MIN * 60) {
-    for (const key of ['MACRO_ID', 'MACRO_GLOBAL'] as const) {
+    for (const key of ['MACRO_ID', 'MACRO_GLOBAL', 'MACRO_POLITIK'] as const) {
       try {
         const items = await fetchMacroNews(key);
         fetches++;
@@ -175,6 +176,13 @@ export async function getContext(env: Env): Promise<MarketContext | null> {
     .all<{ symbol: string; s: number }>();
   const get = (k: string) => sent.results.find((r) => r.symbol === k)?.s ?? 0;
   if (!m) return null;
+  // Risiko peristiwa (krisis, demo, perang, pemilu, sanksi...) dari judul berita 24 jam terakhir.
+  const titles = await env.DB.prepare(
+    "SELECT title FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL','MACRO_POLITIK') AND published_at > ? ORDER BY published_at DESC LIMIT 60",
+  )
+    .bind(nowSec() - 24 * 3600)
+    .all<{ title: string }>();
+  const eventRisk = detectEventRisk(titles.results.map((t) => t.title));
   return {
     updatedAt: m.updated_at,
     ihsg: m.data.ihsg ?? null,
@@ -183,6 +191,7 @@ export async function getContext(env: Env): Promise<MarketContext | null> {
     vix: m.data.vix ?? null,
     macroId: Math.round(get('MACRO_ID') * 100) / 100,
     macroGlobal: Math.round(get('MACRO_GLOBAL') * 100) / 100,
+    eventRisk,
   };
 }
 
@@ -253,10 +262,26 @@ export async function loadForeign(env: Env, symbol: string): Promise<ForeignStat
 }
 
 /** Bobot hasil belajar yang lolos uji untuk saham ini (null = bobot standar). */
-export async function loadWeights(env: Env, symbol: string): Promise<Weights | null> {
-  const r = await env.DB.prepare('SELECT weights FROM learned_weights WHERE symbol = ? AND accepted = 1').bind(symbol).first<{ weights: string }>();
+/** Kondisi pasar sekarang: dari pelatihan 20 tahun, dinaikkan ke "krisis" bila berita/VIX menunjukkan kepanikan. */
+export function liveRegime(stored: Regime | undefined, ctx: MarketContext | null): Regime | null {
+  if (ctx?.eventRisk?.level === 'tinggi' || (ctx?.vix?.price ?? 0) > 30) return 'krisis';
+  if ((ctx?.vix?.price ?? 0) > 22 && stored !== 'krisis') return 'volatil';
+  return stored ?? null;
+}
+
+/**
+ * Bobot hasil belajar: bobot jangka pendek (60 hari, 15 menit) bila lolos uji,
+ * lalu faktor harian ditimpa bobot per kondisi pasar dari riwayat 10–20 tahun bila lolos uji.
+ */
+export async function loadWeights(env: Env, symbol: string, ctx: MarketContext | null = null): Promise<Weights | null> {
+  const r = await env.DB.prepare('SELECT weights, accepted, stats FROM learned_weights WHERE symbol = ?').bind(symbol).first<{ weights: string; accepted: number; stats: string }>();
   if (!r) return null;
-  const w = JSON.parse(r.weights) as Weights;
+  const w: Weights = r.accepted ? (JSON.parse(r.weights) as Weights) : {};
+  try {
+    const d = JSON.parse(r.stats || '{}').daily;
+    const reg = d?.accepted ? liveRegime(d.currentRegime, ctx) : null;
+    if (reg && d.weightsByRegime?.[reg]) Object.assign(w, d.weightsByRegime[reg]);
+  } catch { /* stats lama */ }
   return Object.keys(w).length ? w : null;
 }
 
@@ -267,7 +292,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     loadBars(env, s.symbol, '1d', 300),
     newsSentiment(env, s.symbol),
     loadForeign(env, s.symbol),
-    loadWeights(env, s.symbol),
+    loadWeights(env, s.symbol, context),
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);

@@ -4,6 +4,29 @@ import { Env, HttpError, nowSec } from './lib/http.ts';
 
 const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+const REGIMES = ['krisis', 'volatil', 'turun', 'normal'];
+/** Ringkasan belajar 10–20 tahun (riwayat harian + kondisi pasar + peristiwa), divalidasi sebelum disimpan. */
+function cleanDaily(d: any) {
+  if (!d || typeof d !== 'object') return null;
+  const wbr: Record<string, Record<string, number>> = {};
+  for (const reg of REGIMES) {
+    const w = d.weightsByRegime?.[reg];
+    if (!w) continue;
+    wbr[reg] = {};
+    for (const [k, v] of Object.entries<any>(w)) if (k in FACTOR_CATS && typeof v === 'number' && v >= 0 && v <= 2) wbr[reg][k] = Math.round(v * 100) / 100;
+  }
+  const rs = (x: any) => ({ key: String(x?.key ?? '').slice(0, 20), label: String(x?.label ?? '').slice(0, 60), days: num(x?.days), avgRetPct: num(x?.avgRetPct), upPct: num(x?.upPct), volPct: num(x?.volPct), signalAcc: num(x?.signalAcc) });
+  return {
+    years: num(d.years), from: String(d.from ?? '').slice(0, 10), days: num(d.days),
+    currentRegime: REGIMES.includes(d.currentRegime) ? d.currentRegime : 'normal',
+    accepted: !!d.accepted, weightsByRegime: d.accepted ? wbr : {},
+    test: { from: String(d.test?.from ?? '').slice(0, 10), calls: num(d.test?.calls), baseAcc: num(d.test?.baseAcc), newAcc: num(d.test?.newAcc), baseExpPct: num(d.test?.baseExpPct), newExpPct: num(d.test?.newExpPct) },
+    regimes: (d.regimes ?? []).slice(0, 6).map(rs),
+    kinds: (d.kinds ?? []).slice(0, 10).map(rs),
+    events: (d.events ?? []).slice(-40).map((e: any) => ({ name: String(e?.name ?? '').slice(0, 80), kind: String(e?.kind ?? '').slice(0, 20), start: String(e?.start ?? '').slice(0, 10), end: String(e?.end ?? '').slice(0, 10), changePct: num(e?.changePct), maxDrawdownPct: num(e?.maxDrawdownPct) })),
+  };
+}
+
 /** Statement untuk menyimpan 1 hasil pelatihan; dijalankan dalam batch oleh pemanggil. */
 export function learningStatements(env: Env, symbol: string, b: any): D1PreparedStatement[] {
   const weights: Record<string, number> = {};
@@ -13,11 +36,12 @@ export function learningStatements(env: Env, symbol: string, b: any): D1Prepared
   }
   const t = b?.test ?? {};
   const accepted = b?.accepted ? 1 : 0;
+  const daily = cleanDaily(b?.daily);
   return [
     env.DB.prepare(
       `INSERT INTO learned_weights (symbol, weights, accepted, stats, trained_at) VALUES (?,?,?,?, datetime('now'))
        ON CONFLICT(symbol) DO UPDATE SET weights = excluded.weights, accepted = excluded.accepted, stats = excluded.stats, trained_at = excluded.trained_at`,
-    ).bind(symbol, JSON.stringify(weights), accepted, JSON.stringify({ cats: (b?.cats ?? []).slice(0, 30), test: t, samples: num(b?.samples), note: String(b?.note ?? '').slice(0, 300) })),
+    ).bind(symbol, JSON.stringify(weights), accepted, JSON.stringify({ cats: (b?.cats ?? []).slice(0, 30), test: t, samples: num(b?.samples), note: String(b?.note ?? '').slice(0, 300), daily })),
     env.DB.prepare(
       `INSERT INTO learning_runs (symbol, samples, test_from, test_to, base_trades, base_win, base_pnl, new_trades, new_win, new_pnl, accepted)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,

@@ -6,12 +6,15 @@ import { writeFileSync } from 'node:fs';
 import type { Bar } from '../src/analysis/indicators.ts';
 import { learnWeights } from '../src/analysis/learn.ts';
 import { PROFILES } from '../src/analysis/signal.ts';
+import { learnDaily } from '../src/analysis/dailylearn.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
 const out = process.argv[2] ?? 'latest.json';
 
 async function chart(symbol: string, interval: string, range: string): Promise<Bar[]> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}`;
+  // range "max" via period1 supaya tetap bar HARIAN (range=max dari Yahoo memberi bar bulanan).
+  const span = range === 'max' ? `period1=946684800&period2=${Math.floor(Date.now() / 1000)}` : `range=${range}`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&${span}`;
   const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; jtrading-learn/1.0)' } });
   if (!res.ok) throw new Error(`${symbol} ${interval}: HTTP ${res.status}`);
   const r = (await res.json() as any).chart.result[0];
@@ -24,13 +27,20 @@ async function chart(symbol: string, interval: string, range: string): Promise<B
 const symbols: { symbol: string; market: 'IDX' | 'US' }[] = await (await fetch(SERVER + '/api/public/symbols')).json() as any;
 const results: Record<string, unknown> = {};
 let failed = 0;
+// Indeks & VIX riwayat penuh untuk menandai kondisi pasar (krisis, bergejolak, tren turun, normal).
+const [jkse, gspc, vix] = await Promise.all([chart('^JKSE', '1d', 'max'), chart('^GSPC', '1d', 'max'), chart('^VIX', '1d', 'max')]);
+console.log(`indeks: JKSE ${jkse.length} hari, S&P ${gspc.length} hari, VIX ${vix.length} hari`);
 for (const s of symbols) {
   try {
-    const [intraday, daily] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', '2y')]);
-    const r = learnWeights(intraday, daily, s.market, PROFILES.day);
+    const [intraday, full] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', 'max')]);
+    const daily = full.slice(-520);
+    const r: any = learnWeights(intraday, daily, s.market, PROFILES.day);
+    const d = learnDaily(full, s.market === 'IDX' ? jkse : gspc, vix, s.market);
     if (r) {
+      if (d) r.daily = d;
       results[s.symbol] = r;
-      console.log(s.symbol, r.accepted ? 'DIPAKAI' : 'standar', JSON.stringify(r.test.base), '->', JSON.stringify(r.test.learned));
+      console.log(s.symbol, r.accepted ? 'DIPAKAI' : 'standar', JSON.stringify(r.test.base), '->', JSON.stringify(r.test.learned),
+        d ? `| ${d.years} th, kondisi ${d.currentRegime}, harian ${d.accepted ? 'DIPAKAI' : 'standar'} ${d.test.baseAcc}% -> ${d.test.newAcc}%` : '');
     }
   } catch (e) {
     failed++;

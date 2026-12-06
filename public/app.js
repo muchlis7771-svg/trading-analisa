@@ -333,7 +333,7 @@ async function renderLearnCard(d) {
       ? `<p>Hasil sinyal <b>live</b> saham ini: menang ${winCell(live)}, total ${sgn(live.totalPnl)} setelah biaya (${live.target} kena target, ${live.stop} kena stop, ${live.expired} kedaluwarsa; ${r.live.open} masih berjalan).</p>`
       : `<p class="muted">Belum ada sinyal live yang selesai untuk saham ini${r.live.open ? ` (${r.live.open} masih berjalan)` : ''}. Angka menang live akan terkumpul otomatis.</p>`;
     if (!l) {
-      html += '<p class="muted">Saham ini belum dilatih. Mesin belajar berjalan otomatis sekali sehari saat headadmin membuka dashboard.</p>';
+      html += '<p class="muted">Saham ini belum dilatih. Mesin belajar berjalan otomatis di server tiap hari bursa (setelah sesi BEI dan setelah sesi AS), tanpa perlu membuka aplikasi.</p>';
     } else {
       const t = l.stats.test || {};
       const cats = (l.stats.cats || []).filter((c) => c.n >= 20).sort((a, b) => b.weight - a.weight);
@@ -349,11 +349,33 @@ async function renderLearnCard(d) {
           .map((x) => `<tr><td class="small">${esc(ago(x.trained_at))}</td><td>${fmt(x.base_win)}% · ${sgn(x.base_pnl)}</td><td>${fmt(x.new_win)}% · ${sgn(x.new_pnl)}</td><td>${x.accepted ? '✅' : '–'}</td></tr>`)
           .join('')}</tbody></table></div></details>`;
     }
+    if (l && l.stats.daily) html += renderLongHistory(l.stats.daily);
     html += '<p class="muted small">Data uji hanya ±24 hari bursa terakhir, jadi hasilnya masih bisa berubah banyak. Bobot dilatih ulang tiap hari dengan data terbaru.</p>';
     el.innerHTML = html;
   } catch (e) {
     el.innerHTML = `<h2>🧠 Pembelajaran</h2><p class="muted">${esc(e.message)}</p>`;
   }
+}
+
+const REGIME_TEXT = { krisis: '🔴 Krisis / panik', volatil: '🟠 Bergejolak', turun: '🟡 Tren turun', normal: '🟢 Normal' };
+function renderLongHistory(d) {
+  const t = d.test || {};
+  const pct = (v) => (v === null || v === undefined ? '–' : fmt(v) + '%');
+  let h = `<h3 style="margin-top:14px">📚 Pelajaran ${fmt(d.years)} tahun (sejak ${esc(d.from)}, ${d.days} hari bursa)</h3>
+    <p class="small">Kondisi pasar terakhir menurut pelatihan: <b>${REGIME_TEXT[d.currentRegime] || esc(d.currentRegime)}</b>. Uji arah harian pada ${t.calls ?? '–'} hari sejak ${esc(t.from || '–')}: bobot standar benar ${pct(t.baseAcc)} → bobot per kondisi pasar ${pct(t.newAcc)}.
+    <b class="${d.accepted ? 'up' : 'muted'}">${d.accepted ? 'Bobot per kondisi pasar DIPAKAI untuk faktor harian saham ini.' : 'Tidak lebih baik, jadi tidak dipakai (jujur: riwayat panjang belum tentu menambah akurasi).'}</b></p>`;
+  const row = (r) => `<tr><td>${esc(r.label)}</td><td>${r.days}</td><td class="${r.avgRetPct > 0 ? 'up' : r.avgRetPct < 0 ? 'down' : ''}">${sgn(r.avgRetPct)}</td><td>${r.upPct}%</td><td>${fmt(r.volPct)}%</td><td>${pct(r.signalAcc)}</td></tr>`;
+  const head = '<thead><tr><th>Kondisi</th><th>Hari</th><th>Rata²/hari</th><th>Hari naik</th><th>Gejolak</th><th>Sinyal benar</th></tr></thead>';
+  if (d.regimes && d.regimes.length) h += `<div class="table-wrap"><table>${head}<tbody>${d.regimes.map(row).join('')}</tbody></table></div>`;
+  if (d.kinds && d.kinds.length) h += `<p class="small" style="margin-top:8px"><b>Saat ada peristiwa</b> (pemilu Indonesia & AS, krisis, perang, demo besar, keputusan bunga):</p><div class="table-wrap"><table>${head.replace('Kondisi', 'Peristiwa')}<tbody>${d.kinds.map(row).join('')}</tbody></table></div>`;
+  if (d.events && d.events.length)
+    h += `<details><summary class="small">Dampak tiap peristiwa (${d.events.length})</summary><div class="table-wrap"><table><thead><tr><th>Peristiwa</th><th>Mulai</th><th>Perubahan</th><th>Turun terdalam</th></tr></thead><tbody>${d.events
+      .slice()
+      .reverse()
+      .map((e) => `<tr><td class="small">${esc(e.name)}</td><td class="small">${esc(e.start)}</td><td class="${e.changePct >= 0 ? 'up' : 'down'}">${sgn(e.changePct)}</td><td class="down">${fmt(e.maxDrawdownPct)}%</td></tr>`)
+      .join('')}</tbody></table></div></details>`;
+  h += '<p class="muted small">Kalender peristiwa (krisis, pemilu, perang, demo besar) disusun manual; peristiwa baru dideteksi dari kata kunci berita. Data harian gratis dari Yahoo, panjangnya beda tiap saham.</p>';
+  return h;
 }
 
 async function viewAccuracy() {
@@ -526,7 +548,21 @@ function contextStrip(cx) {
     ${c.usdidr ? item('USD/IDR', c.usdidr.price, c.usdidr.changePct) : ''}
     ${c.vix ? item('VIX', c.vix.price) : ''}
     <span class="pill">Sentimen makro ID: ${fmt(c.macroId)}</span><span class="pill">Global: ${fmt(c.macroGlobal)}</span>
-  </div><p class="muted small" style="margin:6px 0 0">Konteks pasar ini ikut dihitung dalam skor setiap saham. Update ${timeStr(c.updatedAt)}.</p></div>`;
+  </div>${eventRiskBox(c)}<p class="muted small" style="margin:6px 0 0">Konteks pasar ini ikut dihitung dalam skor setiap saham. Update ${timeStr(c.updatedAt)}.</p></div>`;
+}
+
+const RISK_ICON = { rendah: '🟢', sedang: '🟠', tinggi: '🔴' };
+function eventRiskBox(c) {
+  const er = c.eventRisk;
+  const vixPanic = c.vix && c.vix.price > 30;
+  if (!er && !vixPanic) return '';
+  const lvl = vixPanic && (!er || er.level !== 'tinggi') ? 'tinggi' : er.level;
+  const why = [er && er.topics.length ? 'berita: ' + er.topics.slice(0, 4).join(', ') : '', vixPanic ? `VIX ${fmt(c.vix.price)} (panik global)` : ''].filter(Boolean).join(' · ');
+  const advice = lvl === 'tinggi'
+    ? 'JTRADING memakai pola "masa krisis" dari riwayat 20 tahun: sinyal lebih hati-hati. Perkecil modal per transaksi, stop-loss wajib.'
+    : lvl === 'sedang' ? 'Ada isu yang bisa menggoyang pasar. Sinyal beli dikurangi sedikit skornya.' : 'Tidak ada isu besar (krisis, demo, perang, pemilu) di berita 24 jam terakhir.';
+  return `<p class="small" style="margin:8px 0 0">${RISK_ICON[lvl]} <b>Risiko peristiwa: ${lvl}</b>${why ? ' (' + esc(why) + ')' : ''}. ${advice}</p>${
+    er && er.headlines.length && lvl !== 'rendah' ? `<details><summary class="small">Judul berita pemicu</summary><ul class="small">${er.headlines.map((h) => `<li>${esc(h)}</li>`).join('')}</ul></details>` : ''}`;
 }
 
 function flowClass(f) {

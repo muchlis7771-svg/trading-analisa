@@ -239,3 +239,27 @@ test('mesin belajar: bobot 0..2, uji walk-forward, bobot memengaruhi skor', () =
   assert.notEqual(a.score, b.score);
   assert.ok(Object.keys(a.factorPts).length > 3);
 });
+
+test('regime & event risk: krisis, pemilu, deteksi berita', async () => {
+  const { regimeOf, eventsOn, detectEventRisk } = await import('../src/analysis/regime.ts');
+  assert.equal(regimeOf('IDX', '2020-03-20', 60, true, 2), 'krisis');
+  assert.equal(regimeOf('IDX', '2023-06-01', 14, false, 1), 'normal');
+  assert.ok(eventsOn('IDX', '2024-02-14').some((e) => e.kind === 'pemilu_id'));
+  const r = detectEventRisk(['Demo besar ricuh di depan DPR', 'Kerusuhan meluas, toko dijarah', 'Rupiah anjlok tajam', 'Perang memanas', 'Sanksi baru', 'Krisis politik', 'Laba bank naik']);
+  assert.equal(r.level, 'tinggi');
+  assert.equal(detectEventRisk(['Laba bank naik', 'IHSG ditutup menguat']).level, 'rendah');
+});
+
+test('learnDaily: riwayat panjang sintetis menghasilkan ringkasan kondisi pasar', async () => {
+  const { learnDaily } = await import('../src/analysis/dailylearn.ts');
+  const bars = [];
+  let p = 1000;
+  const t0 = Date.UTC(2005, 0, 3) / 1000;
+  for (let i = 0; i < 4000; i++) {
+    p *= 1 + Math.sin(i / 7) * 0.01 + (i % 13 === 0 ? -0.02 : 0.002);
+    bars.push({ ts: t0 + i * 86400 * 1.4, open: p, high: p * 1.01, low: p * 0.99, close: p, volume: 1e6 + (i % 5) * 1e5 });
+  }
+  const vix = bars.map((b, i) => ({ ...b, close: 15 + (i % 200 === 0 ? 20 : 0) }));
+  const d = learnDaily(bars as any, bars as any, vix as any, 'IDX');
+  assert.ok(d && d.years > 10 && d.regimes.length >= 1 && d.events.length > 0);
+});

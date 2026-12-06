@@ -1,5 +1,6 @@
 // Konteks pasar: IHSG, S&P 500, kurs USD/IDR, VIX, dan sentimen berita makro.
 import type { ExtraScore, Market } from './signal.ts';
+import type { EventRisk } from './regime.ts';
 
 export interface MarketContext {
   updatedAt: number;
@@ -9,6 +10,7 @@ export interface MarketContext {
   vix: { price: number } | null;
   macroId: number; // sentimen berita makro Indonesia -1..1
   macroGlobal: number; // sentimen berita makro global -1..1
+  eventRisk?: EventRisk; // risiko peristiwa dari berita 24 jam (krisis, demo, perang, pemilu...)
 }
 
 const f = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
@@ -43,6 +45,11 @@ export function contextScore(market: Market, c: MarketContext | null): ExtraScor
     }
     if (c.vix && c.vix.price > 25) add(-4, `VIX tinggi (${c.vix.price.toFixed(1)}): pasar sedang takut`);
     if (Math.abs(c.macroGlobal) > 0.15) add(Math.round(c.macroGlobal * 5), `Berita ekonomi global cenderung ${c.macroGlobal > 0 ? 'positif' : 'negatif'}`);
+  }
+  const er = c.eventRisk;
+  if (er && er.level !== 'rendah') {
+    const t = er.topics.slice(0, 3).join(', ');
+    add(er.level === 'tinggi' ? -6 : -3, `Risiko peristiwa ${er.level} di berita 24 jam (${t}): pasar bisa bergejolak, perkecil posisi`);
   }
   return out;
 }
