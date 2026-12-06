@@ -285,3 +285,16 @@ test('Mode Ketat: syarat & ukuran posisi', async () => {
   assert.equal(p.lots, 40); // risiko Rp100rb / Rp25 per lembar = 4000 lembar
   assert.ok(p.maxLoss <= 100_000);
 });
+
+test('backtest dengan data tertunda: antrian beli tidak mengejar harga', async () => {
+  const { backtest, PROFILES, cancelAbove } = await import('../src/analysis/signal.ts');
+  assert.equal(cancelAbove({ action: 'BUY', entry: 1000, target: 1040 }), 1010);
+  const bars = [];
+  let p = 1000;
+  const t0 = Date.UTC(2026, 9, 1, 2, 0) / 1000;
+  for (let i = 0; i < 1200; i++) { p *= 1 + Math.sin(i / 9) * 0.004; bars.push({ ts: t0 + i * 900, open: p, high: p * 1.003, low: p * 0.997, close: p, volume: 1e6 }); }
+  const daily = bars.filter((_, i) => i % 24 === 23).map((b, i) => ({ ...b, ts: b.ts - 86400 * 400 + i * 86400 }));
+  const a = backtest(bars as any, daily as any, 'IDX', PROFILES.day);
+  const d = backtest(bars as any, daily as any, 'IDX', PROFILES.day, undefined, { delayBars: 1, fillBars: 2 });
+  assert.ok(d.trades <= a.trades + 1);
+});

@@ -31,7 +31,7 @@ function cleanStrict(x: any) {
   if (!x || typeof x !== 'object') return null;
   const one = (r: any) => (r ? { trades: num(r.trades), wins: num(r.wins), winRate: num(r.winRate), totalPnlPct: num(r.totalPnlPct), maxDrawdownPct: num(r.maxDrawdownPct) } : null);
   const out: any = {};
-  for (const h of ['day', 'hour']) if (x[h]) out[h] = { normal: one(x[h].normal), strict: one(x[h].strict) };
+  for (const h of ['day', 'hour']) if (x[h]) out[h] = { normal: one(x[h].normal), strict: one(x[h].strict), delayed: one(x[h].delayed), normalDelayed: one(x[h].normalDelayed) };
   return out;
 }
 

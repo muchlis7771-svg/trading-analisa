@@ -540,6 +540,12 @@ export interface BacktestResult {
  * tersentuh atau setelah ~1 hari bursa. Tanpa biaya broker dan slippage, sehingga
  * hasil nyata biasanya lebih buruk. Pasar IDX hanya long (ritel tidak bisa short).
  */
+/** Batas batal antrian beli: bila harga sudah naik melewati 1/4 jalan ke target, peluang dianggap lewat. */
+export function cancelAbove(sig: Pick<Signal, 'action' | 'entry' | 'target'>): number {
+  if (sig.entry === null || sig.target === null) return NaN;
+  return sig.entry + (sig.target - sig.entry) * 0.25;
+}
+
 import { avgDailyValue, strictChecks, strictPass, type StrictRules } from './strict.ts';
 
 export function backtest(
@@ -548,7 +554,13 @@ export function backtest(
   market: Market,
   profile: Profile = PROFILES.day,
   feePct = ROUND_TRIP_FEE_PCT[market],
-  opts: { weights?: Weights; fromTs?: number; toTs?: number; series?: Series; strict?: StrictRules | null } = {},
+  opts: {
+    weights?: Weights; fromTs?: number; toTs?: number; series?: Series; strict?: StrictRules | null;
+    /** Simulasi data tertunda: sinyal baru diketahui `delayBars` bar kemudian, lalu dipasang antrian beli (limit) di harga entry. */
+    delayBars?: number;
+    /** Lama antrian beli berlaku (bar); batal bila tidak terisi atau harga sudah lari di atas batas. */
+    fillBars?: number;
+  } = {},
 ): BacktestResult {
   const s = opts.series ?? buildSeries(intraday, daily, market);
   const maxHold = profile.maxHold[market];
@@ -570,8 +582,24 @@ export function backtest(
     const long = sig.action === 'BUY';
     let exit = NaN;
     let outcome: Trade['outcome'] = 'expired';
-    let j = i + 1;
-    for (; j < intraday.length && j <= i + maxHold; j++) {
+    let start = i; // bar tempat posisi terisi
+    let entryPx = sig.entry;
+    if (opts.delayBars) {
+      // Data terlambat: pesanan baru bisa dipasang setelah delayBars bar, berupa limit di harga entry.
+      const cancel = cancelAbove(sig);
+      const from = i + opts.delayBars, to = from + (opts.fillBars ?? 2);
+      let filled = -1;
+      for (let k = from; k < Math.min(to, intraday.length); k++) {
+        const b = intraday[k];
+        if (long ? b.open > cancel : b.open < cancel) break; // harga sudah lari: batal
+        // Antrian di BEI: menyentuh harga belum tentu terisi, jadi syaratnya harga menembus di bawah entry (atau buka di bawahnya).
+        if (long ? b.low < sig.entry || b.open <= sig.entry : b.high > sig.entry || b.open >= sig.entry) { filled = k; entryPx = long ? Math.min(sig.entry, b.open) : Math.max(sig.entry, b.open); break; }
+      }
+      if (filled < 0) { i = from; continue; }
+      start = filled - 1; // pemeriksaan stop/target mulai dari bar terisi (konservatif)
+    }
+    let j = start + 1;
+    for (; j < intraday.length && j <= start + maxHold; j++) {
       const b = intraday[j];
       // Konservatif: jika stop dan target tersentuh di bar yang sama, anggap stop.
       if (long ? b.low <= sig.stopLoss : b.high >= sig.stopLoss) {
@@ -579,6 +607,8 @@ export function backtest(
         outcome = 'stop';
         break;
       }
+      // Di bar tempat antrian terisi, urutan harga dalam bar tidak diketahui: target tidak dihitung (konservatif).
+      if (opts.delayBars && j === start + 1) continue;
       if (long ? b.high >= sig.target : b.low <= sig.target) {
         exit = sig.target;
         outcome = 'target';
@@ -589,8 +619,8 @@ export function backtest(
       j = Math.min(j, intraday.length - 1);
       exit = intraday[j].close;
     }
-    const gross = long ? (exit - sig.entry) / sig.entry : (sig.entry - exit) / sig.entry;
-    trades.push({ ts: intraday[i].ts, action: sig.action, entry: sig.entry, exit, outcome, pnlPct: gross * 100 - feePct });
+    const gross = long ? (exit - entryPx) / entryPx : (entryPx - exit) / entryPx;
+    trades.push({ ts: intraday[i].ts, action: sig.action, entry: entryPx, exit, outcome, pnlPct: gross * 100 - feePct });
     i = j + 1;
   }
   const wins = trades.filter((t) => t.pnlPct > 0).length;

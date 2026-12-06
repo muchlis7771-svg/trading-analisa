@@ -503,11 +503,15 @@ async function strictEval(symbol, market, profile = 'day') {
   const P = JT.PROFILES[profile];
   const sig = JT.analyze(b.bars, b.daily, market, b.newsSentiment || 0, P, b.extra || undefined, b.weights || undefined);
   const w = b.weights || undefined;
-  const bt = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w });
-  const bs = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, strict: JT.STRICT });
+  // Uji dengan data tertunda 15 menit + antrian beli 30 menit (seperti kondisi nyata data gratis).
+  const dly = profile === 'day' ? { delayBars: 1, fillBars: 2 } : { delayBars: 3, fillBars: 6 };
+  const bt = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, ...dly });
+  const bs = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, strict: JT.STRICT, ...dly });
+  const ivMin = profile === 'day' ? 15 : 5;
+  const delayMin = dataDelay(market, b.bars.length ? b.bars[b.bars.length - 1].ts : null, ivMin);
   const perDay = (market === 'IDX' ? 24 : 26) * (profile === 'day' ? 1 : 3);
   const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
-  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades }) : [];
+  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }) : [];
   const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
   const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, interval: profile === 'day' ? 15 : 5 };
   evalCache[k] = { at: Date.now(), v };
@@ -519,7 +523,7 @@ function strictBox(ev, short) {
   const head = ev.pass
     ? '<p class="up" style="margin:6px 0 0"><b>✅ Lolos Mode Ketat</b> (semua syarat terpenuhi)</p>'
     : `<p class="muted" style="margin:6px 0 0"><b>⏸️ TUNGGU</b>: ${bad.slice(0, short ? 2 : 9).map((c) => esc(c.label.toLowerCase()) + ' (' + esc(c.detail) + ')').join('; ')}${short && bad.length > 2 ? ` +${bad.length - 2} lagi` : ''}</p>`;
-  const cmp = `<p class="small muted" style="margin:4px 0 0">Uji 60 hari: biasa ${ev.bt.trades} transaksi, menang ${fmt(ev.bt.winRate)}%, ${sgn(ev.bt.totalPnlPct)} · Mode Ketat ${ev.bs.trades} transaksi, menang ${fmt(ev.bs.winRate)}%, ${sgn(ev.bs.totalPnlPct)}</p>`;
+  const cmp = `<p class="small muted" style="margin:4px 0 0">Uji 60 hari dengan data tertunda 15 menit & antrian beli: biasa ${ev.bt.trades} transaksi, menang ${fmt(ev.bt.winRate)}%, ${sgn(ev.bt.totalPnlPct)} · Mode Ketat ${ev.bs.trades} transaksi, menang ${fmt(ev.bs.winRate)}%, ${sgn(ev.bs.totalPnlPct)}</p>`;
   return head + freshLine(ev) + cmp;
 }
 
@@ -536,6 +540,15 @@ function freshLine(ev) {
   return `<p class="small muted" style="margin:4px 0 0">${live}</p>`;
 }
 
+/** Cara masuk yang aman dengan data tertunda: antrian beli (limit) berbatas waktu + harga batal. */
+function orderLine(market, entry, target, windowMin = 30) {
+  const st = mStatus(market);
+  const cancel = JT.roundPrice(JT.cancelAbove({ action: 'BUY', entry, target }), market, 'up');
+  const from = st.open ? Math.floor(Date.now() / 1000) : st.nextOpenTs;
+  const until = tsAfter(market, windowMin / 60, from);
+  return `<li>📝 <b>Pasang antrian beli (limit) di ${fmt(entry)} atau lebih rendah</b>, berlaku ${st.open ? 'sekarang' : 'mulai bursa buka ' + esc(devTime(from))} sampai <b>${esc(devTime(until))}</b>. <b>Batal jika harga sudah di atas ${fmt(cancel)}</b> atau antrian belum terisi sampai jam itu. Jangan beli di harga pasar (jangan kejar harga).</li>`;
+}
+
 async function renderStrictCard(d) {
   const el = document.getElementById('strict');
   if (!el) return;
@@ -546,7 +559,7 @@ async function renderStrictCard(d) {
       const ev = await strictEval(d.symbol, d.market, p);
       const s = ev.sig;
       parts.push(`<h3 style="margin:12px 0 4px">${label}</h3>${strictBox(ev)}
-        ${ev.pass && s ? `<ul class="reasons small" style="margin:6px 0 0"><li>Beli ${fmt(s.entry)} · target <span class="up">${fmt(s.target)}</span> · stop <span class="down">${fmt(s.stopLoss)}</span></li>${sizeLine(s.entry, s.stopLoss, d.market)}</ul>` : ''}
+        ${ev.pass && s ? `<ul class="reasons small" style="margin:6px 0 0"><li>Beli ${fmt(s.entry)} · target <span class="up">${fmt(s.target)}</span> · stop <span class="down">${fmt(s.stopLoss)}</span></li>${orderLine(d.market, s.entry, s.target)}${sizeLine(s.entry, s.stopLoss, d.market)}</ul>` : ''}
         <details><summary class="small">Semua syarat (${ev.checks.filter((c) => c.ok).length}/${ev.checks.length} terpenuhi)</summary><ul class="reasons small">${ev.checks.map((c) => `<li>${c.ok ? '✅' : '❌'} ${esc(c.label)}: ${esc(c.detail)}</li>`).join('')}</ul></details>`);
     }
     el.innerHTML = `<h2>🛡️ Mode Ketat</h2>${lossLimitHit() ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini.</b></p>' : ''}${parts.join('')}
@@ -614,7 +627,7 @@ async function renderBuyPlan(d) {
       const [b5, b15] = await Promise.all([getBars(r.symbol, '5m'), has('backtest') ? getBars(r.symbol, '15m') : Promise.resolve(null)]);
       const nd = JT.projectNextDay(b5.daily, d.market);
       const prof = JT.intradayProfile(b5.bars, d.market);
-      const bt = r._ev ? r._ev.bs : b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day, undefined, { weights: b15.weights || undefined }) : null;
+      const bt = r._ev ? r._ev.bs : b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day, undefined, { weights: b15.weights || undefined, delayBars: 1, fillBars: 2 }) : null;
       const lo = nd ? JT.roundPrice(Math.max(r.entry - (r.entry - r.stop_loss) / 2, Math.min(nd.expLow, r.entry)), d.market, 'up') : r.entry;
       const zone = lo < r.entry ? `${fmt(lo)} – ${fmt(r.entry)}` : fmt(r.entry);
       const netGain = ((r.target - r.entry) / r.entry) * 100 - fee;
@@ -625,10 +638,11 @@ async function renderBuyPlan(d) {
         <ul class="reasons small" style="margin:8px 0 0">
           ${timingLine(d.market, prof)}
           <li>Bila kena target: ${sgn(netGain)} bersih · bila kena stop: ${sgn(netLoss)} bersih (setelah biaya)</li>
+          ${orderLine(d.market, r.entry, r.target)}
           ${sizeLine(r.entry, r.stop_loss, d.market)}
           ${nd ? `<li>Peluang ditutup naik ${esc(JT.dateLabel(target).split(',')[0])}: ${nd.probUp ?? '–'}% <span class="muted">(uji arah: benar ${nd.test.hitRate ?? '–'}% vs dasar ${nd.test.baseUpRate}%)</span></li>` : ''}
           ${r._ev ? `<li>${freshLine(r._ev).replace(/<\/?p[^>]*>/g, '')}</li>` : ''}
-          ${bt ? `<li>Uji 60 hari ${r._ev ? '<b>Mode Ketat</b>' : 'sinyal ini'} di ${esc(r.symbol.replace('.JK', ''))}: menang <b class="${bt.winRate >= 50 ? 'up' : 'down'}">${fmt(bt.winRate)}%</b> dari ${bt.trades} transaksi, hasil total <b class="${bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(bt.totalPnlPct)}</b></li>` : ''}
+          ${bt ? `<li>Uji 60 hari (data tertunda 15 mnt, antrian beli) ${r._ev ? '<b>Mode Ketat</b>' : 'sinyal ini'} di ${esc(r.symbol.replace('.JK', ''))}: menang <b class="${bt.winRate >= 50 ? 'up' : 'down'}">${fmt(bt.winRate)}%</b> dari ${bt.trades} transaksi, hasil total <b class="${bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(bt.totalPnlPct)}</b></li>` : ''}
         </ul>
         ${bt && bt.totalPnlPct < 0 ? '<p class="small down" style="margin:6px 0 0">⚠️ Sinyal ini merugi di saham ini selama 60 hari terakhir. Pertimbangkan untuk dilewati.</p>' : ''}`;
     } catch (e) {
@@ -668,7 +682,7 @@ async function renderLivePlan(market) {
       }
       el.innerHTML = `<h2>⚡ Peluang 1–2 jam (live, ${esc(devTime(r.generatedAt))}) <span class="pill">🛡️ Mode Ketat</span></h2>${
         ok.length
-          ? ok.map(({ x, ev }) => `<div class="card click" style="margin:6px 0" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"><b>${esc(x.symbol.replace('.JK', ''))}</b> beli ${fmt(ev.sig.entry)} · target <span class="up">${fmt(ev.sig.target)}</span> · stop <span class="down">${fmt(ev.sig.stopLoss)}</span>${strictBox(ev, true)}<ul class="reasons small">${sizeLine(ev.sig.entry, ev.sig.stopLoss, market)}</ul></div>`).join('')
+          ? ok.map(({ x, ev }) => `<div class="card click" style="margin:6px 0" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"><b>${esc(x.symbol.replace('.JK', ''))}</b> beli ${fmt(ev.sig.entry)} · target <span class="up">${fmt(ev.sig.target)}</span> · stop <span class="down">${fmt(ev.sig.stopLoss)}</span>${strictBox(ev, true)}<ul class="reasons small">${orderLine(market, ev.sig.entry, ev.sig.target)}${sizeLine(ev.sig.entry, ev.sig.stopLoss, market)}</ul></div>`).join('')
           : `<p class="muted">⏸️ <b>TUNGGU.</b> ${cand.length ? `${cand.length} saham sedang naik, tetapi belum ada yang lolos semua syarat Mode Ketat untuk ±1 jam.` : 'Belum ada saham yang naik kuat saat ini.'} Diperiksa ulang tiap 2 menit.</p>`
       }${no.length ? `<details><summary class="small">Naik tapi tidak lolos (${no.length})</summary><ul class="reasons small">${no.map(({ x, ev }) => `<li><b>${esc(x.symbol.replace('.JK', ''))}</b> ${sgn(x.mom30)}: ${esc(ev.checks.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', '))}</li>`).join('')}</ul></details>` : ''}`;
       return;
@@ -1012,6 +1026,27 @@ let projTimer = null;
 const sgn = (v) => (v > 0 ? '+' : '') + fmt(v) + '%';
 
 /** Waktu (jam HP pengguna) setelah `hours` jam perdagangan dari sekarang: melewati istirahat, malam, akhir pekan & libur bursa. */
+/** Waktu bursa yang dihitung maju dari `fromTs` (default: sekarang). Mengembalikan detik unix. */
+function tsAfter(market, hours, fromTs) {
+  let ts = Math.floor((fromTs || Date.now() / 1000) / 60) * 60;
+  let left = Math.round(hours * 60);
+  const inSes = (t) => {
+    const l = JT.exchangeLocal(market, t);
+    return JT.isTradingDay(market, l.ymd) && JT.sessions(market, l.dow).some(([a, b]) => l.min >= a && l.min < b);
+  };
+  for (let guard = 0; guard < 60 * 24 * 12 && left > 0; guard++) {
+    if (inSes(ts)) left--;
+    ts += 60;
+  }
+  return ts;
+}
+
+/** Keterlambatan data (menit) saat bursa buka: jam HP dikurangi akhir bar terakhir. null bila bursa tutup. */
+function dataDelay(market, lastTs, intervalMin) {
+  if (!lastTs || !mStatus(market).open) return null;
+  return Math.max(0, (Date.now() / 1000 - (lastTs + intervalMin * 60)) / 60);
+}
+
 function clockAfter(market, hours) {
   let ts = Math.floor(Date.now() / 60000) * 60;
   let left = Math.round(hours * 60);
@@ -1047,11 +1082,21 @@ function startProjection(d) {
         const dirCls = (x) => (x === 'naik' ? 'up' : x === 'turun' ? 'down' : 'muted');
         const pc = (v) => sgn(((v - p.price) / p.price) * 100);
         const hl = (h) => (h < 1 ? h * 60 + ' menit' : h + ' jam');
+        // Data tertunda: hitungan jam dimulai dari data terakhir, bukan dari jam HP.
+        const lastTs = raw.bars.length ? raw.bars[raw.bars.length - 1].ts + 300 : null;
+        const delay = dataDelay(d.market, lastTs - 300, 5);
+        const endOf = (h) => (delay !== null ? tsAfter(d.market, h.hours, lastTs) : null);
+        const timeCell = (h) => {
+          if (delay === null) return clockAfter(d.market, h.hours);
+          const end = endOf(h), leftMin = (end - Date.now() / 1000) / 60;
+          return leftMin < 20 ? `<span class="muted">${esc(devTime(end))}<br><span class="small">terlalu dekat (sisa ${Math.max(0, Math.round(leftMin))} mnt), jangan dipakai untuk beli</span></span>` : esc(devTime(end));
+        };
         el.innerHTML = `<h2>🔮 Prediksi detail: untung vs rugi per jam</h2>
+        ${delay !== null ? `<p class="small" style="margin-top:0">⏱️ Data terakhir ${esc(devTime(lastTs - 300))} (terlambat ±${Math.round(delay)} menit). Waktu di tabel dihitung dari data terakhir itu, jadi sebagian sudah berjalan. Untuk keputusan beli, pakai hanya perkiraan yang masih ≥20 menit ke depan.</p>` : ''}
         <p class="small muted" style="margin-top:0">Harga acuan ${fmt(p.price)} · kondisi analisa: <b>${esc(p.bucket)}</b> (skor ${p.score}) · volatilitas ${fmt(p.sigmaPerBarPct)}% per 5 menit${d.marketOpen ? '' : ` · <b>bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}</b>: hitungan jam dimulai saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))}`}</p>
         <div class="table-wrap"><table><thead><tr><th>Dalam (jam bursa)</th><th>Sekitar (jam HP Anda)</th><th>Arah</th><th>Peluang naik</th><th>Skenario untung</th><th>Perkiraan tengah</th><th>Skenario rugi</th></tr></thead><tbody>${p.horizons
           .map(
-            (h) => `<tr><td><b>${hl(h.hours)}</b></td><td>${clockAfter(d.market, h.hours)}</td><td class="${dirCls(h.direction)}"><b>${h.direction.toUpperCase()}</b></td>
+            (h) => `<tr><td><b>${hl(h.hours)}</b></td><td>${timeCell(h)}</td><td class="${dirCls(h.direction)}"><b>${h.direction.toUpperCase()}</b></td>
             <td>${h.probUp === null ? '–' : h.probUp + '%'}</td>
             <td class="up">${fmt(h.high68)} <span class="small">(${pc(h.high68)})</span></td>
             <td>${fmt(h.medianPrice)}</td>

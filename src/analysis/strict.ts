@@ -40,6 +40,8 @@ export interface StrictLive {
   eventRisk?: 'rendah' | 'sedang' | 'tinggi' | null;
   backtestPnlPct?: number | null; // hasil uji historis saham ini (walk-forward) dengan Mode Ketat
   backtestTrades?: number | null;
+  dataDelayMin?: number | null; // keterlambatan data nyata (menit) saat bursa buka
+  maxDelayMin?: number; // batas keterlambatan yang masih boleh (default 20)
 }
 
 /** Cek satu sinyal terhadap aturan Mode Ketat. */
@@ -58,8 +60,12 @@ export function strictChecks(sig: Signal, market: Market, dailyValue: number | n
   out.push({ label: 'Untung jauh di atas biaya', ok: reward >= R.minRewardFee * fee, detail: `potensi ${reward.toFixed(2)}% vs biaya ${fee}%` });
   if (dailyValue !== null) out.push({ label: 'Cukup likuid', ok: dailyValue >= R.minDailyValue[market], detail: `transaksi ±${market === 'IDX' ? 'Rp ' + (dailyValue / 1e9).toFixed(1) + ' M' : 'US$ ' + (dailyValue / 1e6).toFixed(0) + ' jt'}/hari` });
   if (live.eventRisk !== undefined) out.push({ label: 'Tidak ada isu besar', ok: live.eventRisk !== 'tinggi', detail: live.eventRisk ? `risiko peristiwa ${live.eventRisk}` : 'tidak terdeteksi' });
+  if (live.dataDelayMin !== undefined && live.dataDelayMin !== null) {
+    const max = live.maxDelayMin ?? 20;
+    out.push({ label: 'Data cukup segar', ok: live.dataDelayMin <= max, detail: `data terlambat ±${Math.round(live.dataDelayMin)} menit (maks ${max})` });
+  }
   if (live.backtestPnlPct !== undefined && live.backtestPnlPct !== null)
-    out.push({ label: 'Terbukti di saham ini', ok: live.backtestPnlPct > 0 && (live.backtestTrades ?? 0) >= 3, detail: `uji Mode Ketat ${live.backtestTrades ?? 0} transaksi, ${live.backtestPnlPct > 0 ? '+' : ''}${live.backtestPnlPct.toFixed(1)}%` });
+    out.push({ label: 'Terbukti di saham ini', ok: live.backtestPnlPct > 0 && (live.backtestTrades ?? 0) >= 3, detail: `uji Mode Ketat dengan data tertunda ${live.backtestTrades ?? 0} transaksi, ${live.backtestPnlPct > 0 ? '+' : ''}${live.backtestPnlPct.toFixed(1)}%` });
   return out;
 }
 
