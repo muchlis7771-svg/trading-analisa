@@ -45,21 +45,26 @@ dibulatkan ke fraksi harga BEI. Logika ini ada di `src/analysis/signal.ts`, dan 
 - Sentimen berita memakai kata kunci, bukan AI, jadi hasilnya kasar.
 - Pembayaran lisensi masih dicatat manual oleh headadmin (belum ada payment gateway).
 
-## Deploy (sekali saja)
+## Deploy dari HP (tanpa komputer)
 
-Butuh Node.js 20+ dan akun Cloudflare gratis.
+1. Buka **dash.cloudflare.com** → **Storage & Databases** → **D1 SQL Database** → **Create**. Beri nama `trading`, lalu **Create**.
+2. Salin **Database ID** yang muncul, lalu isi `database_id` di `wrangler.toml` (bisa diedit lewat aplikasi/website GitHub).
+3. Di Cloudflare: **Workers & Pages** → **Create** → **Import a repository** → hubungkan GitHub → pilih repo ini → **Deploy**
+   (biarkan pengaturan bawaan: deploy command `npx wrangler deploy`).
+4. Buka alamat `https://trading-analisa.<akun>.workers.dev` dan **langsung daftar**. Orang pertama yang mendaftar menjadi headadmin
+   (atau isi `ADMIN_EMAIL` di `wrangler.toml`). Tabel database dibuat otomatis saat aplikasi pertama dibuka.
+5. Di menu Headadmin, tekan **Ambil data sekarang** untuk mengisi data awal.
+
+Setiap perubahan yang di-push ke GitHub akan otomatis di-deploy ulang oleh Cloudflare.
+
+## Deploy dari komputer
 
 ```bash
 npm install
-npx wrangler login                       # login Cloudflare di browser Anda
+npx wrangler login
 npx wrangler d1 create trading           # salin database_id ke wrangler.toml
-# ubah ADMIN_EMAIL di wrangler.toml menjadi email Anda
-npm run db:init:remote                   # membuat semua tabel di D1
-npm run deploy                           # aplikasi online di https://trading-analisa.<akun>.workers.dev
+npm run deploy
 ```
-
-Lalu buka alamat aplikasi, **daftar dengan email yang sama dengan ADMIN_EMAIL** (otomatis jadi headadmin),
-buka menu Headadmin, dan tekan **Ambil data sekarang** untuk mengisi data awal.
 
 ## Pengembangan lokal
 

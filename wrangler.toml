@@ -1,6 +1,7 @@
 name = "trading-analisa"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
+rules = [{ type = "Text", globs = ["**/*.sql"], fallthrough = true }]
 
 [assets]
 directory = "./public"
@@ -11,7 +12,7 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "trading"
-# Isi dengan database_id dari: npx wrangler d1 create trading
+# Database ID dari dashboard Cloudflare (D1 > trading)
 database_id = "GANTI_DENGAN_DATABASE_ID"
 migrations_dir = "migrations"
 
@@ -20,5 +21,6 @@ migrations_dir = "migrations"
 crons = ["*/10 * * * 1-5"]
 
 [vars]
-# Email yang otomatis menjadi headadmin saat mendaftar pertama kali.
-ADMIN_EMAIL = "ganti@email-anda.com"
+# Email yang otomatis menjadi headadmin. Jika dikosongkan, orang PERTAMA yang
+# mendaftar menjadi headadmin, jadi segera daftar setelah deploy.
+ADMIN_EMAIL = ""

@@ -123,7 +123,10 @@ export async function register(req: Request, env: Env): Promise<Response> {
   if (!password || String(password).length < 8) throw new HttpError(400, 'Password minimal 8 karakter');
   const exists = await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(em).first();
   if (exists) throw new HttpError(409, 'Email sudah terdaftar');
-  const isAdmin = em === String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  // Headadmin: email = ADMIN_EMAIL, atau (jika ADMIN_EMAIL kosong) orang pertama yang mendaftar.
+  const adminEmail = String(env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  const hasAdmin = await env.DB.prepare("SELECT 1 FROM users WHERE role = 'headadmin' LIMIT 1").first();
+  const isAdmin = adminEmail ? em === adminEmail : !hasAdmin;
   const res = await env.DB.prepare('INSERT INTO users (email, name, password_hash, role, status) VALUES (?, ?, ?, ?, ?)')
     .bind(em, String(name).trim(), await hashPassword(String(password)), isAdmin ? 'headadmin' : 'user', isAdmin ? 'active' : 'pending')
     .run();

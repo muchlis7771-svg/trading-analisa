@@ -3,6 +3,7 @@ import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAu
 import { fetchChart } from './data/yahoo.ts';
 import { analyzeSymbol, loadBars, runIngest } from './ingest.ts';
 import { audit, body, Env, HttpError, json } from './lib/http.ts';
+import { ensureSchema } from './migrate.ts';
 
 type Handler = (req: Request, env: Env, ctx: AuthContext | null, params: Record<string, string>, ec: ExecutionContext) => Promise<Response>;
 const routes: { method: string; pattern: RegExp; keys: string[]; handler: Handler }[] = [];
@@ -275,6 +276,7 @@ export default {
       if (origin && origin !== url.origin) return json({ error: 'Origin tidak diizinkan' }, 403);
     }
     try {
+      await ensureSchema(env);
       for (const r of routes) {
         if (r.method !== req.method) continue;
         const m = url.pathname.match(r.pattern);
@@ -294,7 +296,7 @@ export default {
 
   async scheduled(_ev: ScheduledController, env: Env, ec: ExecutionContext) {
     ec.waitUntil(
-      runIngest(env).then((r) => console.log('ingest', JSON.stringify(r))),
+      ensureSchema(env).then(() => runIngest(env)).then((r) => console.log('ingest', JSON.stringify(r))),
     );
   },
 };
