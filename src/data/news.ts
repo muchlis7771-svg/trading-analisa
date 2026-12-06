@@ -32,15 +32,18 @@ export function parseRss(xml: string, limit = 15): NewsItem[] {
   while ((m = re.exec(xml)) && items.length < limit) {
     const b = m[1];
     const title = tag(b, 'title');
-    const url = tag(b, 'link');
+    let url = tag(b, 'link');
+    // Tautan Bing berupa redirect; ambil URL artikel aslinya.
+    const real = url.match(/[?&]url=([^&]+)/);
+    if (real) url = decodeURIComponent(real[1]);
     if (!title || !url) continue;
     const pub = Date.parse(tag(b, 'pubDate'));
     items.push({
       title,
       url,
-      source: tag(b, 'source'),
+      source: tag(b, 'source') || tag(b, 'News:Source'),
       publishedAt: Number.isFinite(pub) ? Math.floor(pub / 1000) : Math.floor(Date.now() / 1000),
-      sentiment: sentimentScore(title),
+      sentiment: sentimentScore(`${title}. ${tag(b, 'description')}`),
     });
   }
   return items;
@@ -53,8 +56,24 @@ export function newsQuery(symbol: string, name: string, market: 'IDX' | 'US'): s
     : `https://news.google.com/rss/search?q=${encodeURIComponent(`${code} ${name} stock when:3d`)}&hl=en-US&gl=US&ceid=US:en`;
 }
 
+export function bingQuery(symbol: string, name: string, market: 'IDX' | 'US'): string {
+  const code = symbol.replace('.JK', '');
+  const q = market === 'IDX' ? `saham ${code}` : `${code} ${name} stock`;
+  return `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&setlang=${market === 'IDX' ? 'id' : 'en'}`;
+}
+
+/** Bing News RSS lebih dulu (Google News sering menolak IP server Cloudflare), Google sebagai cadangan. */
 export async function fetchNews(symbol: string, name: string, market: 'IDX' | 'US'): Promise<NewsItem[]> {
-  const res = await fetch(newsQuery(symbol, name, market), { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; trading-analisa/0.1)' } });
-  if (!res.ok) throw new Error(`Gagal ambil berita ${symbol}: HTTP ${res.status}`);
-  return parseRss(await res.text());
+  const errors: string[] = [];
+  for (const url of [bingQuery(symbol, name, market), newsQuery(symbol, name, market)]) {
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; trading-analisa/0.1)', Accept: 'application/rss+xml, text/xml' } });
+    if (!res.ok) {
+      errors.push(`HTTP ${res.status}`);
+      continue;
+    }
+    const items = parseRss(await res.text()).filter((n) => Date.now() / 1000 - n.publishedAt < 7 * 86400);
+    if (items.length) return items;
+    errors.push('kosong');
+  }
+  throw new Error(`Gagal ambil berita ${symbol}: ${errors.join(', ')}`);
 }

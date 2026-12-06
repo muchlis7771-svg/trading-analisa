@@ -4,7 +4,11 @@
 // Ini membuat analisa live dan backtest memakai logika yang sama persis,
 // dan tetap ringan untuk batas CPU Cloudflare Workers paket gratis.
 
-import { atr, ema, macd, rsi, sma, vwap } from './indicators.ts';
+import { adx, atr, bollinger, ema, macd, rsi, sma, stochastic, vwap } from './indicators.ts';
+import { buildFlow, flowAt } from './flow.ts';
+import type { FlowResult } from './flow.ts';
+import { detectPatterns, patternScore } from './patterns.ts';
+import type { Pattern } from './patterns.ts';
 import type { Bar } from './indicators.ts';
 
 export type Market = 'IDX' | 'US';
@@ -20,6 +24,8 @@ export interface Signal {
   stopLoss: number | null;
   reasons: string[];
   indicators: Record<string, number | null>;
+  patterns: { daily: string[]; intraday: string[] };
+  flow: FlowResult | null;
 }
 
 export const MARKET_UTC_OFFSET: Record<Market, number> = { IDX: 7, US: -5 };
@@ -37,14 +43,14 @@ export interface Profile {
   riskAtr: number;
   dailyAtrFrac: number;
   maxHold: Record<Market, number>;
+  /** Skor minimal untuk BELI / JUAL. */
+  threshold: number;
 }
 export const PROFILES: Record<'day' | 'hour', Profile> = {
-  day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY },
-  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12 } },
+  day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY, threshold: 35 },
+  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12 }, threshold: 50 },
 };
 
-const BUY_THRESHOLD = 35;
-const SELL_THRESHOLD = -35;
 const REWARD_RISK = 1.5;
 /** Perkiraan biaya beli+jual (%) termasuk pajak; IDX ±0,35-0,45% di kebanyakan sekuritas. */
 export const ROUND_TRIP_FEE_PCT: Record<Market, number> = { IDX: 0.4, US: 0.05 };
@@ -80,12 +86,24 @@ export interface Series {
   volSma20: number[];
   /** Untuk setiap bar intraday: indeks bar harian terakhir yang SUDAH selesai sebelum hari bar itu. */
   dailyIdx: number[];
+  adx14: number[];
+  pdi: number[];
+  mdi: number[];
+  stochK: number[];
+  stochD: number[];
+  bbUpper: number[];
+  bbLower: number[];
   daily: {
     bars: Bar[];
     ema20: number[];
     ema50: number[];
     rsi14: number[];
     atr14: number[];
+    /** Dihitung saat dibutuhkan (dan disimpan) supaya analisa live tetap ringan. */
+    flow: (di: number) => FlowResult | null;
+    patterns: (di: number) => Pattern[];
+    high20: (di: number) => number;
+    low20: (di: number) => number;
   };
 }
 
@@ -116,17 +134,40 @@ export function buildSeries(intraday: Bar[], daily: Bar[], market: Market): Seri
     vwap: vwap(intraday, off),
     volSma20: sma(intraday.map((b) => b.volume), 20),
     dailyIdx,
-    daily: {
-      bars: daily,
-      ema20: ema(dCloses, 20),
-      ema50: ema(dCloses, 50),
-      rsi14: rsi(dCloses, 14),
-      atr14: atr(daily, 14),
-    },
+    ...(() => {
+      const a = adx(intraday, 14);
+      const st = stochastic(intraday);
+      const bb = bollinger(closes, 20, 2);
+      return { adx14: a.adx, pdi: a.pdi, mdi: a.mdi, stochK: st.k, stochD: st.d, bbUpper: bb.upper, bbLower: bb.lower };
+    })(),
+    daily: (() => {
+      const f = buildFlow(daily);
+      const memo = <T>(fn: (i: number) => T) => {
+        const cache = new Map<number, T>();
+        return (i: number) => {
+          if (!cache.has(i)) cache.set(i, fn(i));
+          return cache.get(i)!;
+        };
+      };
+      const high20 = memo((i) => (i < 20 ? NaN : Math.max(...daily.slice(i - 19, i + 1).map((b) => b.high))));
+      const low20 = memo((i) => (i < 20 ? NaN : Math.min(...daily.slice(i - 19, i + 1).map((b) => b.low))));
+      return {
+        bars: daily,
+        ema20: ema(dCloses, 20),
+        ema50: ema(dCloses, 50),
+        rsi14: rsi(dCloses, 14),
+        atr14: atr(daily, 14),
+        flow: memo((i) => flowAt(daily, f, i)),
+        patterns: memo((i) => detectPatterns(daily, i)),
+        high20,
+        low20,
+      };
+    })(),
   };
 }
 
 const ok = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v);
+const fmtN = (v: number) => (Math.round(v * 100) / 100).toLocaleString('en-US');
 const r2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
 
 /**
@@ -237,7 +278,53 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
     }
   }
 
-  // 7. Sentimen berita
+  // 7. Kekuatan tren (ADX) dan arah (+DI/-DI)
+  const ax = s.adx14[i];
+  if (ok(ax)) {
+    if (ax >= 25) {
+      const dir = s.pdi[i] > s.mdi[i] ? 1 : -1;
+      score += 6 * dir;
+      reasons.push(`ADX ${ax.toFixed(0)}: tren intraday kuat ${dir > 0 ? 'naik' : 'turun'}`);
+    } else if (ax < 15) {
+      reasons.push(`ADX ${ax.toFixed(0)}: pasar tanpa tren jelas (sinyal tren kurang andal)`);
+    }
+  }
+
+  // 8. Stochastic: persilangan di area jenuh
+  const k = s.stochK[i], kd = s.stochD[i], kp = s.stochK[i - 1], kdp = s.stochD[i - 1];
+  if (ok(k) && ok(kd) && ok(kp) && ok(kdp)) {
+    if (kp < kdp && k > kd && k < 30) { score += 6; reasons.push(`Stochastic golden cross di area jenuh jual (${k.toFixed(0)})`); }
+    else if (kp > kdp && k < kd && k > 70) { score -= 6; reasons.push(`Stochastic dead cross di area jenuh beli (${k.toFixed(0)})`); }
+  }
+
+  // 9. Bollinger Band
+  if (ok(s.bbUpper[i]) && ok(s.bbLower[i])) {
+    if (price > s.bbUpper[i]) { score -= 4; reasons.push('Harga keluar di atas Bollinger atas (rawan pullback)'); }
+    else if (price < s.bbLower[i]) { score += 4; reasons.push('Harga di bawah Bollinger bawah (rawan pantulan)'); }
+  }
+
+  // 10. Breakout support/resistance 20 hari
+  const h20 = di >= 0 ? d.high20(di) : NaN;
+  const l20 = di >= 0 ? d.low20(di) : NaN;
+  if (ok(h20) && price > h20) { score += 8; reasons.push(`Breakout di atas resistance 20 hari (${fmtN(h20)})`); }
+  else if (ok(l20) && price < l20) { score -= 8; reasons.push(`Jebol support 20 hari (${fmtN(l20)})`); }
+
+  // 11. Pola candlestick harian (hari bursa terakhir yang sudah selesai) dan intraday
+  const dPats = di >= 0 ? d.patterns(di) : [];
+  const iPats = detectPatterns(s.bars, i);
+  const ps = patternScore(dPats, 10) + patternScore(iPats, 6);
+  if (ps) score += ps;
+  for (const p of dPats) if (p.bias) reasons.push(`Candle harian: ${p.name}`);
+  for (const p of iPats) if (p.bias) reasons.push(`Candle intraday: ${p.name}`);
+
+  // 12. Akumulasi / distribusi (proksi bandar dari volume harian)
+  const flow = di >= 0 ? d.flow(di) : null;
+  if (flow) {
+    score += flow.score;
+    reasons.push(`Aliran dana harian: ${flow.status}`);
+  }
+
+  // 13. Sentimen berita
   if (newsSentiment !== 0) {
     const ns = Math.max(-1, Math.min(1, newsSentiment));
     score += ns * 15;
@@ -245,7 +332,7 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
   }
 
   score = Math.max(-100, Math.min(100, Math.round(score)));
-  let action: Action = score >= BUY_THRESHOLD ? 'BUY' : score <= SELL_THRESHOLD ? 'SELL' : 'HOLD';
+  let action: Action = score >= profile.threshold ? 'BUY' : score <= -profile.threshold ? 'SELL' : 'HOLD';
   const abs = Math.abs(score);
   const confidence = abs >= 60 ? 'tinggi' : abs >= 45 ? 'sedang' : 'rendah';
 
@@ -292,7 +379,15 @@ export function evaluateAt(s: Series, i: number, newsSentiment = 0, profile: Pro
       dailyEma50: r2(dE50),
       dailyRsi: r2(dRsi),
       news: r2(newsSentiment),
+      adx: r2(ax),
+      stochK: r2(k),
+      cmf: flow?.cmf ?? null,
+      mfi: flow?.mfi ?? null,
+      res20: r2(h20),
+      sup20: r2(l20),
     },
+    patterns: { daily: dPats.map((p) => p.name), intraday: iPats.map((p) => p.name) },
+    flow,
   };
 }
 

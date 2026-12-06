@@ -16,6 +16,7 @@ interface SymbolRow {
   last_intraday_at: string | null;
   last_daily_at: string | null;
   last_news_at: string | null;
+  history_backfilled: number;
 }
 
 const FETCH_BUDGET = 40;
@@ -91,7 +92,7 @@ function resolveOutcomes(history: { id: number; generated_at: number; action: st
 export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'market'>) {
   const [intraday, daily, sent] = await Promise.all([
     loadBars(env, s.symbol, '15m', 400),
-    loadBars(env, s.symbol, '1d', 260),
+    loadBars(env, s.symbol, '1d', 300),
     newsSentiment(env, s.symbol),
   ]);
   const sig = analyze(intraday, daily, s.market, sent);
@@ -100,9 +101,9 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
   const stmts = [
     env.DB.prepare(
-      `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators)),
+      `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ patterns: sig.patterns, flow: sig.flow })),
   ];
   if (sig.action !== 'HOLD' && prev?.action !== sig.action) {
     stmts.push(
@@ -135,20 +136,21 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
   const report: IngestReport = { processed: [], errors: [], fetches: 0 };
   const markets = (['IDX', 'US'] as Market[]).filter((m) => force || marketOpen(m));
   const rows = await env.DB.prepare(
-    `SELECT symbol, name, market, last_intraday_at, last_daily_at, last_news_at FROM symbols
+    `SELECT symbol, name, market, last_intraday_at, last_daily_at, last_news_at, history_backfilled FROM symbols
      WHERE active = 1 ORDER BY COALESCE(last_intraday_at, '1970-01-01') ASC`,
   ).all<SymbolRow>();
-  const batch = Number(env.BATCH_SIZE ?? 12);
+  const batch = Number(env.BATCH_SIZE ?? 6);
 
   let cost = 0;
   for (const s of rows.results) {
     if (cost >= batch || report.fetches >= FETCH_BUDGET - 3) break;
     const needIntraday = markets.includes(s.market) || s.last_intraday_at === null;
-    const needDaily = ageMin(s.last_daily_at) > DAILY_EVERY_HOURS * 60;
+    const needBackfill = !s.history_backfilled;
+    const needDaily = needBackfill || ageMin(s.last_daily_at) > DAILY_EVERY_HOURS * 60;
     const needNews = ageMin(s.last_news_at) > NEWS_EVERY_MIN;
     if (!needIntraday && !needDaily && !needNews) continue;
     // Pengisian awal (60 hari data) jauh lebih berat, dihitung 3x.
-    cost += s.last_intraday_at === null ? 3 : 1;
+    cost += s.last_intraday_at === null || needBackfill ? 3 : 1;
     try {
       const sets: string[] = [];
       if (needIntraday) {
@@ -160,11 +162,13 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
         sets.push("last_intraday_at = datetime('now')");
       }
       if (needDaily) {
-        const last = await maxTs(env, s.symbol, '1d');
-        const q = await fetchChart(s.symbol, '1d', last ? '1mo' : '2y');
+        const last = needBackfill ? 0 : await maxTs(env, s.symbol, '1d');
+        // Riwayat harian 5 tahun diambil sekali, setelah itu cukup 1 bulan terakhir.
+        const q = await fetchChart(s.symbol, '1d', needBackfill ? '5y' : '1mo');
         report.fetches++;
         await insertBars(env, s.symbol, '1d', q.bars.filter((b) => b.ts >= last));
         sets.push("last_daily_at = datetime('now')");
+        if (needBackfill) sets.push('history_backfilled = 1');
       }
       if (needNews) {
         try {

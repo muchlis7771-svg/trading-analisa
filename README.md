@@ -34,9 +34,16 @@ lalu menghitung skor −100…100 dari:
 | RSI 15 menit | −12…+10 |
 | MACD histogram | ±15 |
 | Lonjakan volume searah harga | ±10 |
+| ADX (kekuatan tren) | ±6 |
+| Stochastic cross di area jenuh | ±6 |
+| Posisi terhadap Bollinger Band | ±4 |
+| Breakout / jebol support-resistance 20 hari | ±8 |
+| Pola candlestick harian + intraday (engulfing, hammer, morning/evening star, dll.) | ±16 |
+| Akumulasi/distribusi harian (OBV, A/D, CMF, MFI, volume spike) | ±15 |
 | Sentimen berita 48 jam | ±15 |
 
-Skor ≥ 35 = BELI, ≤ −35 = JUAL. Stop-loss = maks(2× ATR 15m, 0,4× ATR harian), target = 1,5× risiko,
+Skor ≥ 35 = BELI, ≤ −35 = JUAL (mode per jam: ±50). Riwayat harian 5 tahun diambil otomatis sekali per saham.
+Akumulasi/distribusi adalah **proksi dari volume**, bukan data broker summary BEI (tidak tersedia gratis). Stop-loss = maks(2× ATR 15m, 0,4× ATR harian), target = 1,5× risiko,
 dibulatkan ke fraksi harga BEI. Logika ini ada di `src/analysis/signal.ts`, dan backtest memakai fungsi yang sama.
 
 ## Batasan versi gratis
@@ -89,3 +96,8 @@ src/analysis/              indikator, mesin sinyal & backtest, sentimen
 src/data/                  sumber harga (Yahoo) dan berita (RSS)
 public/                    tampilan web (HTML/CSS/JS, grafik lightweight-charts)
 ```
+
+## Catatan lisensi data
+
+Sumber gratis yang dipakai (Yahoo Finance, Bing/Google News RSS) pada umumnya hanya untuk **penggunaan pribadi**.
+Jika JTRADING dijual ke pengguna lain, gunakan penyedia data dan berita berlisensi (cukup ganti `src/data/yahoo.ts` dan `src/data/news.ts`).

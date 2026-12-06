@@ -55,6 +55,7 @@ route('GET', '/api/signals', async (req, env, ctx) => {
   requireFeature(ctx, featureForMarket(market));
   const rows = await env.DB.prepare(
     `SELECT s.symbol, s.name, s.market, g.generated_at, g.price, g.action, g.score, g.confidence, g.entry, g.target, g.stop_loss,
+            json_extract(g.details, '$.flow.status') AS flow,
             (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
      FROM symbols s LEFT JOIN signals g ON g.symbol = s.symbol
      WHERE s.active = 1 AND s.market = ? ORDER BY ABS(COALESCE(g.score, 0)) DESC`,
@@ -80,7 +81,7 @@ route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
   const [sig, intraday, daily, news, history] = await Promise.all([
     env.DB.prepare('SELECT * FROM signals WHERE symbol = ?').bind(s.symbol).first<any>(),
     loadBars(env, s.symbol, '15m', 300),
-    loadBars(env, s.symbol, '1d', 250),
+    loadBars(env, s.symbol, '1d', 1300),
     c.features.has('news')
       ? env.DB.prepare('SELECT title, url, source, published_at, sentiment FROM news_items WHERE symbol = ? ORDER BY published_at DESC LIMIT 20')
           .bind(s.symbol)
@@ -93,6 +94,7 @@ route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
   if (sig) {
     sig.reasons = JSON.parse(sig.reasons);
     sig.indicators = JSON.parse(sig.indicators);
+    sig.details = JSON.parse(sig.details || '{}');
   }
   return json({ ...s, signal: sig, intraday, daily, news: news ? news.results : null, history: history.results });
 });
