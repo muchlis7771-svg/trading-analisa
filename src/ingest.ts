@@ -195,7 +195,8 @@ const prevWeekday = (d: Date) => {
 /** Ambil 1 hari ringkasan BEI per eksekusi: hari ini setelah 17:00 WIB, lalu isi mundur sampai 25 hari bursa. */
 export async function updateForeign(env: Env, force = false): Promise<{ fetched: boolean; error?: string }> {
   const meta = (await getStored(env, 'foreign_meta'))?.data ?? { lastTry: 0, empty: [] as string[], error: null };
-  const wait = meta.error ? 60 * 60 : 10 * 60;
+  // BEI menolak akses otomatis (403) -> jangan terus mencoba; cek ulang sekali sehari saja.
+  const wait = meta.error ? (String(meta.error).includes('403') ? 24 * 3600 : 60 * 60) : 10 * 60;
   if (!force && nowSec() - meta.lastTry < wait) return { fetched: false };
   const jkt = new Date(Date.now() + 7 * 3600_000);
   const stored = await env.DB.prepare('SELECT COUNT(DISTINCT date) AS n, MIN(date) AS lo, MAX(date) AS hi FROM foreign_flow').first<{ n: number; lo: string | null; hi: string | null }>();

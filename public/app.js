@@ -447,7 +447,7 @@ async function viewScanner() {
           <div class="card"><h2 class="up">🚀 Berpotensi naik tinggi</h2>${table(r.up, 'up')}</div>
           <div class="card"><h2 class="down">📉 Berpotensi turun tinggi</h2>${table(r.down, 'down')}</div>
         </div>
-        ${r.foreignTop ? `<div class="grid g2"><div class="card"><h2>🌏 Asing paling banyak beli (${esc(r.foreignTop.date)})</h2>${ft(r.foreignTop.buy, true)}</div><div class="card"><h2>🌏 Asing paling banyak jual (${esc(r.foreignTop.date)})</h2>${ft(r.foreignTop.sell, false)}</div></div>` : scanMarket === 'IDX' ? '<p class="muted small">Data beli/jual asing BEI belum tersedia.</p>' : ''}
+        ${r.foreignTop ? `<div class="grid g2"><div class="card"><h2>🌏 Asing paling banyak beli (${esc(r.foreignTop.date)})</h2>${ft(r.foreignTop.buy, true)}</div><div class="card"><h2>🌏 Asing paling banyak jual (${esc(r.foreignTop.date)})</h2>${ft(r.foreignTop.sell, false)}</div></div>` : scanMarket === 'IDX' ? '<p class="muted small">Daftar beli/jual asing belum tersedia: situs BEI menolak pengambilan data otomatis dari server JTRADING.</p>' : ''}
         <div class="card"><h2>🎢 Paling liar (gerak terbesar)</h2><p class="small muted">Saham dengan perkiraan gerak 1 jam paling lebar: peluang untung besar, risiko rugi juga besar.</p>${table(r.volatile, 'vol')}</div>
         <p class="warn small">Pemindai mencari saham yang sedang bergerak kuat (momentum, dekat harga tertinggi/terendah, aliran asing, sinyal JTRADING). Momentum sering berbalik; ini daftar untuk dipantau, bukan perintah beli/jual. "Gerak wajar 1 jam" = 1 deviasi standar (±2 dari 3 kali harga tetap dalam rentang ini). Saham tanpa tautan belum dianalisa penuh; headadmin bisa menambahkannya.</p>`;
     } catch (e) {
@@ -661,7 +661,7 @@ function renderForeign(d) {
   if (!el) return;
   const f = d.foreign;
   if (!f) {
-    el.innerHTML = `<h2>🌏 Aliran dana asing & pemain besar</h2><p class="muted">Data beli/jual asing dari BEI untuk saham ini belum tersedia. Sistem mengambil 1 hari per 10 menit sampai ±25 hari bursa terkumpul.</p>`;
+    el.innerHTML = `<h2>🌏 Aliran dana asing & pemain besar</h2><p class="muted">Data beli/jual asing per saham belum tersedia. Situs BEI saat ini menolak pengambilan data otomatis dari server JTRADING; data resmi per saham perlu berlangganan data BEI. Bagian ini akan terisi otomatis begitu sumber datanya tersedia. Sementara itu, gunakan panel akumulasi/distribusi (dari harga & volume).</p>`;
     return;
   }
   el.innerHTML = `<h2>🌏 Aliran dana asing & pemain besar</h2>
