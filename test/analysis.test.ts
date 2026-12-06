@@ -121,3 +121,11 @@ test('aliran dana: volume besar di candle naik = akumulasi', async () => {
   assert.ok(r.score > 0, JSON.stringify(r));
   assert.match(r.status, /Akumulasi/);
 });
+
+test('parse RSS Bing: URL asli & sumber', () => {
+  const xml = `<rss><channel><item><title>Saham BBCA melonjak</title><link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3a%2f%2fx.test%2fberita&amp;c=1</link><description>Laba naik</description><pubDate>Fri, 04 Dec 2026 08:16:00 GMT</pubDate><News:Source>Katadata</News:Source></item></channel></rss>`;
+  const [n] = parseRss(xml);
+  assert.equal(n.url, 'https://x.test/berita');
+  assert.equal(n.source, 'Katadata');
+  assert.ok(n.sentiment > 0);
+});

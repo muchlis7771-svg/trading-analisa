@@ -96,3 +96,8 @@ src/analysis/              indikator, mesin sinyal & backtest, sentimen
 src/data/                  sumber harga (Yahoo) dan berita (RSS)
 public/                    tampilan web (HTML/CSS/JS, grafik lightweight-charts)
 ```
+
+## Catatan lisensi data
+
+Sumber gratis yang dipakai (Yahoo Finance, Bing/Google News RSS) pada umumnya hanya untuk **penggunaan pribadi**.
+Jika JTRADING dijual ke pengguna lain, gunakan penyedia data dan berita berlisensi (cukup ganti `src/data/yahoo.ts` dan `src/data/news.ts`).
