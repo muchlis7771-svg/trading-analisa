@@ -64,3 +64,36 @@ export async function fetchChartCached(symbol: string, interval: '1m' | '5m' | '
   if (memo.size > 200) memo.delete(memo.keys().next().value!);
   return data;
 }
+
+// ---------- Spark: harga ringkas banyak saham dalam 1 request (untuk pemindai) ----------
+export interface SparkSeries {
+  symbol: string;
+  ts: number[];
+  close: number[];
+  previousClose: number | null;
+}
+
+/** Maks ±20 simbol per request. Hanya harga penutupan (tanpa volume). */
+export async function fetchSpark(symbols: string[], range = '1d', interval = '5m'): Promise<SparkSeries[]> {
+  let lastErr = '';
+  for (const host of HOSTS) {
+    const url = `${host}/v8/finance/spark?symbols=${symbols.map(encodeURIComponent).join(',')}&range=${range}&interval=${interval}`;
+    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; trading-analisa/0.1)', Accept: 'application/json' } });
+    if (!res.ok) {
+      lastErr = `HTTP ${res.status}`;
+      continue;
+    }
+    const j: any = await res.json();
+    const out: SparkSeries[] = [];
+    for (const [sym, v] of Object.entries<any>(j ?? {})) {
+      if (!v || !Array.isArray(v.close)) continue;
+      const ts: number[] = [], close: number[] = [];
+      v.close.forEach((c: number | null, i: number) => {
+        if (c != null && v.timestamp?.[i] != null) { ts.push(v.timestamp[i]); close.push(c); }
+      });
+      out.push({ symbol: sym, ts, close, previousClose: v.chartPreviousClose ?? v.previousClose ?? null });
+    }
+    return out;
+  }
+  throw new Error(`Gagal ambil spark: ${lastErr}`);
+}

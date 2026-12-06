@@ -16,6 +16,13 @@ Semuanya berjalan di **Cloudflare paket gratis**: Workers (backend + tampilan), 
 - **Headadmin**: aktivasi user, pemberian dan pencabutan lisensi (paket, durasi, pembayaran), pengaturan paket dan fitur
   per paket, daftar saham yang dipantau, tombol ambil data manual, akurasi sinyal live, dan log aktivitas.
 - **Proyeksi 1 · 2 · 5 jam**: arah, peluang naik, perkiraan harga tengah, rentang 68% & 90%, dikalibrasi dan diuji pada data 60 hari tiap saham (dihitung di browser).
+- **Pemindai saham**: ±50 saham IDX (likuid) + 20 saham AS + semua saham yang dipantau, dipindai tiap menit lewat 3–4 request
+  (endpoint spark Yahoo). Daftar "berpotensi naik tinggi", "berpotensi turun tinggi", "paling liar", dan asing paling banyak beli/jual.
+- **Prediksi detail per saham**: skenario untung/rugi untuk 30 menit, 1, 2, 3, 5 jam lengkap dengan perkiraan pukul berapa;
+  jam yang historis cenderung naik/turun dan kapan harga tertinggi/terendah harian biasanya terjadi; perkiraan sesi besok
+  (peluang naik, kisaran tertinggi/terendah) yang diuji pada 30% data terakhir.
+- **Aliran dana asing (BEI)**: beli/jual investor asing harian per saham dari ringkasan saham BEI, disimpan ±25 hari bursa,
+  ikut masuk skor sinyal. Indikasi pemain besar dari nilai rata-rata per transaksi.
 - **Konteks pasar & isu makro**: IHSG, S&P 500, USD/IDR, VIX, berita ekonomi dalam negeri & global ikut masuk skor.
 - **Mode per jam**: di halaman saham, harga terbaru dan sinyal dari bar 5 menit diperbarui otomatis tiap 1 menit selama halaman dibuka.
 - **Headadmin hanya satu**: dikunci di aplikasi dan di database (unique index).
@@ -102,4 +109,5 @@ public/                    tampilan web (HTML/CSS/JS, grafik lightweight-charts)
 ## Catatan lisensi data
 
 Sumber gratis yang dipakai (Yahoo Finance, Bing/Google News RSS) pada umumnya hanya untuk **penggunaan pribadi**.
+Data ringkasan saham BEI (idx.co.id) adalah milik BEI; untuk penggunaan komersial perlu izin/berlangganan data resmi BEI.
 Jika JTRADING dijual ke pengguna lain, gunakan penyedia data dan berita berlisensi (cukup ganti `src/data/yahoo.ts` dan `src/data/news.ts`).

@@ -153,3 +153,46 @@ test('faktor bertentangan menurunkan keyakinan dan ditandai', () => {
   assert.ok(mixed.reasons.some((r) => r.startsWith('⚠️') && r.includes('IHSG anjlok')));
   assert.ok(clean.reasons.some((r) => r.startsWith('✅')));
 });
+
+// ---------- Aliran asing, pemindai, perkiraan besok, pola jam ----------
+import { foreignStats } from '../src/analysis/foreign.ts';
+import { scoreSeries } from '../src/scanner.ts';
+import { intradayProfile, projectNextDay } from '../src/analysis/forecast.ts';
+
+test('foreignStats: net beli asing beruntun -> akumulasi + faktor positif', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    date: `2026-11-${String(20 + i).padStart(2, '0')}`, close: 1000 + i * 10, prev: 1000 + (i - 1) * 10,
+    volume: 1_000_000, value: 1e9, freq: 1000, fbuy: 300_000, fsell: 100_000,
+  }));
+  const f = foreignStats(rows, new Date('2026-11-30T12:00:00Z'))!;
+  assert.equal(f.status, 'Asing akumulasi kuat');
+  assert.ok(f.streak >= 3);
+  assert.ok(f.factors.some((x) => x.pts > 0));
+});
+
+test('scanner: momentum naik di dekat harga tertinggi -> skor positif', () => {
+  const close = Array.from({ length: 40 }, (_, i) => 1000 + i * 3 + (i % 2 ? 2 : 0));
+  const r = scoreSeries({ symbol: 'X.JK', ts: close.map((_, i) => i * 300), close, previousClose: 990 }, { foreignPct5: 5, signal: null })!;
+  assert.ok(r.score > 0.5, 'skor ' + r.score);
+  assert.ok(r.upTo > r.price && r.downTo < r.price);
+});
+
+test('projectNextDay & intradayProfile menghasilkan angka yang konsisten', () => {
+  let p = 1000;
+  const daily = Array.from({ length: 400 }, (_, i) => {
+    const o = p; p = p * (1 + Math.sin(i * 1.7) * 0.01);
+    return { ts: 1.6e9 + i * 86400, open: o, high: Math.max(o, p) * 1.005, low: Math.min(o, p) * 0.995, close: p, volume: 1e6 };
+  });
+  const f = projectNextDay(daily, 'IDX')!;
+  assert.ok(f.low68 <= f.medianPrice && f.medianPrice <= f.high68);
+  assert.ok(f.expLowWeak <= f.expLow && f.expHigh <= f.expHighStrong);
+  const bars = [];
+  for (let d = 0; d < 20; d++) for (let k = 0; k < 60; k++) {
+    const ts = Date.UTC(2026, 10, 2 + d, 2, 0) / 1000 + k * 300; // 09:00 WIB
+    const c = 1000 + k;
+    bars.push({ ts, open: c - 0.5, high: c + 1, low: c - 1, close: c, volume: 1 });
+  }
+  const prof = intradayProfile(bars, 'IDX')!;
+  assert.ok(prof.buckets.length >= 4);
+  assert.equal(prof.usualLow!.label, '09:00–09:30');
+});

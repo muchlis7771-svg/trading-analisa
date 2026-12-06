@@ -2,7 +2,8 @@ import { analyze, PROFILES } from './analysis/signal.ts';
 import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached } from './data/yahoo.ts';
-import { analyzeSymbol, getContext, loadBars, marketOpen, newsSentiment, runIngest } from './ingest.ts';
+import { analyzeSymbol, getContext, loadBars, loadForeign, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
+import { runScanner } from './scanner.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
@@ -44,11 +45,19 @@ route('GET', '/api/plans', async (_req, env) => {
 
 // Status publik sederhana (tanpa data pribadi) untuk memantau apakah update data berjalan.
 route('GET', '/api/health', async (_req, env) => {
-  const [sym, err] = await Promise.all([
+  const [sym, err, ff, fm] = await Promise.all([
     env.DB.prepare('SELECT COUNT(*) AS total, SUM(last_intraday_at IS NOT NULL) AS withData, MAX(last_intraday_at) AS lastUpdate FROM symbols WHERE active = 1').first(),
     env.DB.prepare("SELECT created_at, detail FROM audit_log WHERE action = 'ingest.error' ORDER BY id DESC LIMIT 1").first<{ created_at: string; detail: string }>(),
+    env.DB.prepare('SELECT COUNT(DISTINCT date) AS days, MAX(date) AS latest FROM foreign_flow').first<{ days: number; latest: string | null }>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'foreign_meta'").first<{ data: string }>(),
   ]);
-  return json({ ok: true, symbols: sym, lastError: err ? { at: err.created_at, detail: String(err.detail).slice(0, 300) } : null });
+  const meta = fm ? JSON.parse(fm.data) : null;
+  return json({
+    ok: true,
+    symbols: sym,
+    foreign: { days: ff?.days ?? 0, latest: ff?.latest ?? null, error: meta?.error ?? null },
+    lastError: err ? { at: err.created_at, detail: String(err.detail).slice(0, 300) } : null,
+  });
 });
 
 // Halaman awal publik: saham dengan skor tertinggi (tanpa entry/target/stop agar pengunjung mendaftar).
@@ -91,10 +100,17 @@ route('GET', '/api/signals', async (req, env, ctx) => {
   });
 });
 
+route('GET', '/api/scanner', async (req, env, ctx) => {
+  const market = (new URL(req.url).searchParams.get('market') ?? 'IDX').toUpperCase() === 'US' ? 'US' : 'IDX';
+  requireFeature(ctx, featureForMarket(market));
+  const data: any = await runScanner(env, market);
+  return json({ ...data, marketOpen: marketOpen(market) });
+});
+
 route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   const c = requireFeature(ctx, featureForMarket(s.market));
-  const [sig, intraday, daily, news, history] = await Promise.all([
+  const [sig, intraday, daily, news, history, foreign] = await Promise.all([
     env.DB.prepare('SELECT * FROM signals WHERE symbol = ?').bind(s.symbol).first<any>(),
     loadBars(env, s.symbol, '15m', 300),
     loadBars(env, s.symbol, '1d', 1300),
@@ -106,13 +122,14 @@ route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
     env.DB.prepare('SELECT generated_at, action, score, entry, target, stop_loss, outcome FROM signal_history WHERE symbol = ? ORDER BY generated_at DESC LIMIT 15')
       .bind(s.symbol)
       .all(),
+    loadForeign(env, s.symbol),
   ]);
   if (sig) {
     sig.reasons = JSON.parse(sig.reasons);
     sig.indicators = JSON.parse(sig.indicators);
     sig.details = JSON.parse(sig.details || '{}');
   }
-  return json({ ...s, marketOpen: marketOpen(s.market), signal: sig, intraday, daily, news: news ? news.results : null, history: history.results });
+  return json({ ...s, marketOpen: marketOpen(s.market), signal: sig, intraday, daily, news: news ? news.results : null, history: history.results, foreign });
 });
 
 // Data mentah untuk backtest & proyeksi. Perhitungannya dijalankan di browser pengguna
@@ -121,13 +138,16 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   requireFeature(ctx, featureForMarket(s.market));
   const interval = new URL(req.url).searchParams.get('interval') === '15m' ? '15m' : '5m';
-  const [q, daily, sent, context] = await Promise.all([
+  const [q, daily, sent, context, foreign] = await Promise.all([
     fetchChartCached(s.symbol, interval, '60d', 600),
-    loadBars(env, s.symbol, '1d', 300),
+    loadBars(env, s.symbol, '1d', 1300),
     newsSentiment(env, s.symbol),
     getContext(env),
+    loadForeign(env, s.symbol),
   ]);
-  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra: contextScore(s.market, context) });
+  const extra = contextScore(s.market, context);
+  if (foreign) extra.factors.push(...foreign.factors);
+  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra });
 });
 
 route('GET', '/api/context', async (_req, env, ctx) => {
@@ -337,6 +357,10 @@ route('PATCH', '/api/admin/symbols/:symbol', async (req, env, ctx, p) => {
 route('POST', '/api/admin/refresh', async (_req, env, ctx) => {
   requireAdmin(ctx);
   return json(await runIngest(env, true));
+});
+route('POST', '/api/admin/foreign/refresh', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  return json(await updateForeign(env, true));
 });
 route('POST', '/api/admin/analyze/:symbol', async (_req, env, ctx, p) => {
   requireAdmin(ctx);

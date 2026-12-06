@@ -6,6 +6,7 @@ import m0002 from '../migrations/0002_single_headadmin.sql';
 import m0003 from '../migrations/0003_history_details.sql';
 import m0004 from '../migrations/0004_market_context.sql';
 import m0005 from '../migrations/0005_activity_settings.sql';
+import m0006 from '../migrations/0006_foreign_flow.sql';
 import type { Env } from './lib/http.ts';
 
 const MIGRATIONS: [string, string][] = [
@@ -14,6 +15,7 @@ const MIGRATIONS: [string, string][] = [
   ['0003_history_details.sql', m0003],
   ['0004_market_context.sql', m0004],
   ['0005_activity_settings.sql', m0005],
+  ['0006_foreign_flow.sql', m0006],
 ];
 
 let ready: Promise<void> | null = null;

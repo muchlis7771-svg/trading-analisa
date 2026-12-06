@@ -79,7 +79,14 @@ const median = (a: number[]) => {
  * @param bars5m bar 5 menit (idealnya ±60 hari) — bar terakhir = kondisi sekarang
  * @param extra skor tambahan saat ini (konteks pasar & isu makro) yang tidak tersedia historis
  */
-export function project(bars5m: Bar[], daily: Bar[], market: Market, newsSentiment = 0, extra?: ExtraScore): ProjectionResult | null {
+export function project(
+  bars5m: Bar[],
+  daily: Bar[],
+  market: Market,
+  newsSentiment = 0,
+  extra?: ExtraScore,
+  horizonsH: readonly number[] = HORIZONS_H,
+): ProjectionResult | null {
   const n = bars5m.length;
   if (n < 200) return null;
   const s = buildSeries(bars5m, daily, market);
@@ -98,15 +105,15 @@ export function project(bars5m: Bar[], daily: Bar[], market: Market, newsSentime
     const ev = evaluateAt(s, i, 0, PROFILES.hour);
     const sig = sigma[i];
     if (!ev || !Number.isFinite(sig)) continue;
-    const fwd = HORIZONS_H.map((h) => {
-      const j = i + h * BARS_PER_HOUR;
+    const fwd = horizonsH.map((h) => {
+      const j = i + Math.round(h * BARS_PER_HOUR);
       return j < n ? Math.log(bars5m[j].close / bars5m[i].close) : NaN;
     });
     samples.push({ b: bucketOf(ev.score), sig, fwd });
   }
 
-  const horizons: HorizonProjection[] = HORIZONS_H.map((h, k) => {
-    const nb = h * BARS_PER_HOUR;
+  const horizons: HorizonProjection[] = horizonsH.map((h, k) => {
+    const nb = Math.round(h * BARS_PER_HOUR);
     const valid = samples.filter((x) => Number.isFinite(x.fwd[k]));
     const same = valid.filter((x) => x.b === bucket);
     // Rentang dikalibrasi: kelipatan sigma*sqrt(n) yang historis memuat 68% dan 90% hasil.

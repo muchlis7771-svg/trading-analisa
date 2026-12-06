@@ -10,6 +10,9 @@ import { contextScore } from './analysis/context.ts';
 import type { MarketContext } from './analysis/context.ts';
 import { fetchMacroNews, fetchNews } from './data/news.ts';
 import { fetchChart } from './data/yahoo.ts';
+import { fetchIdxSummary } from './data/idx.ts';
+import { foreignStats } from './analysis/foreign.ts';
+import type { ForeignRow, ForeignStats } from './analysis/foreign.ts';
 import { Env, nowSec } from './lib/http.ts';
 
 interface SymbolRow {
@@ -180,14 +183,82 @@ export async function getContext(env: Env): Promise<MarketContext | null> {
   };
 }
 
+// ---------- Aliran asing (ringkasan saham BEI, harian) ----------
+const FOREIGN_DAYS = 25;
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+const prevWeekday = (d: Date) => {
+  const x = new Date(d.getTime() - 86400000);
+  while (x.getUTCDay() === 0 || x.getUTCDay() === 6) x.setTime(x.getTime() - 86400000);
+  return x;
+};
+
+/** Ambil 1 hari ringkasan BEI per eksekusi: hari ini setelah 17:00 WIB, lalu isi mundur sampai 25 hari bursa. */
+export async function updateForeign(env: Env, force = false): Promise<{ fetched: boolean; error?: string }> {
+  const meta = (await getStored(env, 'foreign_meta'))?.data ?? { lastTry: 0, empty: [] as string[], error: null };
+  const wait = meta.error ? 60 * 60 : 10 * 60;
+  if (!force && nowSec() - meta.lastTry < wait) return { fetched: false };
+  const jkt = new Date(Date.now() + 7 * 3600_000);
+  const stored = await env.DB.prepare('SELECT COUNT(DISTINCT date) AS n, MIN(date) AS lo, MAX(date) AS hi FROM foreign_flow').first<{ n: number; lo: string | null; hi: string | null }>();
+  const empty: string[] = meta.empty ?? [];
+  const isWeekday = jkt.getUTCDay() !== 0 && jkt.getUTCDay() !== 6;
+  let target: Date | null = null;
+  const today = ymd(jkt);
+  if (isWeekday && jkt.getUTCHours() >= 17 && stored?.hi !== today && !empty.includes(today)) target = jkt;
+  else if ((stored?.n ?? 0) < FOREIGN_DAYS) {
+    let d = stored?.lo ? prevWeekday(new Date(stored.lo + 'T12:00:00Z')) : isWeekday && jkt.getUTCHours() >= 17 ? jkt : prevWeekday(jkt);
+    while (empty.includes(ymd(d))) d = prevWeekday(d);
+    if ((jkt.getTime() - d.getTime()) / 86400000 < 45) target = d;
+  }
+  if (!target) return { fetched: false };
+  const date = ymd(target);
+  meta.lastTry = nowSec();
+  try {
+    const rows = await fetchIdxSummary(date.replace(/-/g, ''));
+    if (!rows.length) {
+      // Hari lalu tanpa data = libur bursa. Hari ini kosong = BEI belum mempublikasikan, coba lagi nanti.
+      if (date !== today) meta.empty = [...empty, date].slice(-30);
+    } else {
+      const stmts: D1PreparedStatement[] = [];
+      for (let i = 0; i < rows.length; i += 11) {
+        const chunk = rows.slice(i, i + 11);
+        stmts.push(
+          env.DB.prepare(
+            'INSERT OR REPLACE INTO foreign_flow (code, date, close, prev, volume, value, freq, fbuy, fsell) VALUES ' + chunk.map(() => '(?,?,?,?,?,?,?,?,?)').join(','),
+          ).bind(...chunk.flatMap((r) => [r.code, date, r.close, r.prev, r.volume, r.value, r.freq, r.fbuy, r.fsell])),
+        );
+      }
+      stmts.push(env.DB.prepare('DELETE FROM foreign_flow WHERE date < ?').bind(ymd(new Date(Date.now() - 60 * 86400000))));
+      await env.DB.batch(stmts);
+    }
+    meta.error = null;
+    await putStored(env, 'foreign_meta', meta);
+    return { fetched: true };
+  } catch (e) {
+    meta.error = String(e).slice(0, 200);
+    await putStored(env, 'foreign_meta', meta);
+    return { fetched: true, error: 'asing: ' + meta.error };
+  }
+}
+
+export async function loadForeign(env: Env, symbol: string): Promise<ForeignStats | null> {
+  if (!symbol.endsWith('.JK')) return null;
+  const r = await env.DB.prepare('SELECT date, close, prev, volume, value, freq, fbuy, fsell FROM foreign_flow WHERE code = ? ORDER BY date DESC LIMIT 25')
+    .bind(symbol.slice(0, -3))
+    .all<ForeignRow>();
+  return foreignStats(r.results.reverse());
+}
+
 export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'market'>, ctx?: MarketContext | null) {
   const context = ctx === undefined ? await getContext(env) : ctx;
-  const [intraday, daily, sent] = await Promise.all([
+  const [intraday, daily, sent, foreign] = await Promise.all([
     loadBars(env, s.symbol, '15m', 400),
     loadBars(env, s.symbol, '1d', 300),
     newsSentiment(env, s.symbol),
+    loadForeign(env, s.symbol),
   ]);
-  const sig = analyze(intraday, daily, s.market, sent, undefined, contextScore(s.market, context));
+  const extra = contextScore(s.market, context);
+  if (foreign) extra.factors.push(...foreign.factors);
+  const sig = analyze(intraday, daily, s.market, sent, undefined, extra);
   if (!sig) return null;
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
@@ -195,7 +266,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   if (sig.action !== 'HOLD' && prev?.action !== sig.action) {
     stmts.push(
@@ -231,7 +302,17 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
     `SELECT symbol, name, market, last_intraday_at, last_daily_at, last_news_at, history_backfilled FROM symbols
      WHERE active = 1 ORDER BY COALESCE(last_intraday_at, '1970-01-01') ASC`,
   ).all<SymbolRow>();
-  const batch = Number(env.BATCH_SIZE ?? 6);
+  let batch = Number(env.BATCH_SIZE ?? 6);
+  try {
+    const fw = await updateForeign(env);
+    if (fw.fetched) {
+      report.fetches++;
+      batch = Math.min(batch, 2); // ringkasan BEI cukup berat diproses; kurangi saham di eksekusi ini
+    }
+    if (fw.error) report.errors.push(fw.error);
+  } catch (e) {
+    report.errors.push('asing: ' + String(e));
+  }
   try {
     report.fetches += await updateContext(env, force);
   } catch (e) {
