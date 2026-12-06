@@ -235,7 +235,7 @@ async function viewDashboard() {
   d.items.forEach((r) => r.action && counts[r.action]++);
   document.getElementById('sig').innerHTML = `
     <div id="plan"></div>
-    ${contextStrip(cx)}
+    ${(lastCtx = cx && cx.context, '')}${contextStrip(cx)}
     <div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">Beli</span><b class="up">${counts.BUY}</b></div>
       <div class="stat"><span class="muted small">Jual / hindari</span><b class="down">${counts.SELL}</b></div>
@@ -448,6 +448,114 @@ function timingLine(market, prof) {
   return `<li>🕐 Waktu beli yang historis paling murah: <b>${esc(lo)}</b> (terendah harian ${prof.usualLow.lowPct}% hari). Paling mahal: <b>${esc(hi)}</b> (${prof.usualHigh.highPct}% hari), cocok untuk jual.</li>`;
 }
 
+// ---------- Mode Ketat & manajemen risiko (disimpan di HP ini) ----------
+let lastCtx = null;
+const todayKey = () => new Date().toLocaleDateString('sv');
+function riskCfg() {
+  const c = JSON.parse(localStorage.getItem('jt_risk') || '{}');
+  if (c.lossDate !== todayKey()) { c.lossToday = 0; c.lossDate = todayKey(); }
+  return { strict: c.strict !== false, capital: c.capital || 0, riskPct: c.riskPct || 1, limitPct: c.limitPct || 3, lossToday: c.lossToday || 0, lossDate: c.lossDate };
+}
+const saveRisk = (c) => localStorage.setItem('jt_risk', JSON.stringify(c));
+const lossLimitHit = (c = riskCfg()) => c.capital > 0 && c.lossToday >= (c.capital * c.limitPct) / 100;
+const rp = (v, m) => (m === 'US' ? 'US$ ' : 'Rp ') + Math.round(v).toLocaleString('id-ID');
+
+function riskPanel(market) {
+  const c = riskCfg();
+  return `<details class="card" id="riskpanel" style="padding:10px 12px" ${c.capital ? '' : 'open'}><summary><b>🛡️ Mode Ketat ${c.strict ? '<span class="up">AKTIF</span>' : '<span class="muted">mati</span>'}</b> · modal ${c.capital ? rp(c.capital, market) : 'belum diisi'} · risiko ${c.riskPct}%/transaksi</summary>
+    <p class="small">Mode Ketat hanya menampilkan BELI bila <b>semua</b> syarat terpenuhi: skor kuat, faktor kompak, tren harian naik, tidak ada jual besar, belum terlalu panas, untung jauh di atas biaya, cukup likuid, tidak ada isu besar, dan sinyal ini terbukti untung di saham itu 60 hari terakhir. Selain itu: <b>TUNGGU</b>.</p>
+    <div class="grid g2">
+      <label class="small">Mode Ketat<br><select id="rk_strict"><option value="1" ${c.strict ? 'selected' : ''}>Aktif (disarankan)</option><option value="0" ${c.strict ? '' : 'selected'}>Mati</option></select></label>
+      <label class="small">Modal trading (${market === 'US' ? 'US$' : 'Rp'})<br><input id="rk_cap" type="number" inputmode="numeric" min="0" value="${c.capital || ''}" placeholder="mis. 10000000"></label>
+      <label class="small">Risiko per transaksi (% modal)<br><select id="rk_risk">${[0.5, 1, 1.5, 2].map((v) => `<option ${v === c.riskPct ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="small">Batas rugi harian (% modal)<br><select id="rk_limit">${[1, 2, 3, 5].map((v) => `<option ${v === c.limitPct ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="small">Rugi yang sudah terjadi hari ini<br><input id="rk_loss" type="number" inputmode="numeric" min="0" value="${c.lossToday || ''}" placeholder="0"></label>
+    </div>
+    <button id="rk_save" style="margin-top:8px">Simpan</button>
+    ${lossLimitHit(c) ? `<p class="down"><b>⛔ Batas rugi harian tercapai (${rp(c.lossToday, market)}). Berhenti trading hari ini.</b> Semua saran beli disembunyikan sampai besok.</p>` : ''}
+  </details>`;
+}
+function bindRiskPanel(onChange) {
+  const b = document.getElementById('rk_save');
+  if (!b) return;
+  b.onclick = () => {
+    const v = (id) => document.getElementById(id).value;
+    saveRisk({ strict: v('rk_strict') === '1', capital: Number(v('rk_cap')) || 0, riskPct: Number(v('rk_risk')), limitPct: Number(v('rk_limit')), lossToday: Number(v('rk_loss')) || 0, lossDate: todayKey() });
+    onChange();
+  };
+}
+
+/** Ukuran posisi aman dari modal & risiko per transaksi. */
+function sizeLine(entry, stop, market) {
+  const c = riskCfg();
+  if (!c.capital) return '<li class="muted">Isi modal di panel 🛡️ Mode Ketat untuk melihat jumlah lot yang aman.</li>';
+  const p = JT.positionSize(c.capital, entry, stop, market, c.riskPct);
+  if (!p || !p.shares) return `<li class="down">Modal terlalu kecil untuk saham ini dengan risiko ${c.riskPct}% (1 lot sudah melebihi batas rugi). Lewati.</li>`;
+  return `<li>Ukuran aman: <b>${p.lots !== null ? p.lots + ' lot' : p.shares + ' saham'}</b> (${rp(p.cost, market)}). Bila kena stop, rugi ±${rp(p.maxLoss, market)} = ${c.riskPct}% modal. <b>Stop-loss wajib dipasang.</b></li>`;
+}
+
+const evalCache = {};
+/** Periksa satu saham terhadap Mode Ketat (dihitung di HP dari data 60 hari). profile: 'day' (5 jam–1 hari) atau 'hour' (±1 jam). */
+async function strictEval(symbol, market, profile = 'day') {
+  const k = symbol + profile;
+  if (evalCache[k] && Date.now() - evalCache[k].at < (profile === 'hour' ? 90000 : 4 * 60000)) return evalCache[k].v;
+  const b = await getBars(symbol, profile === 'day' ? '15m' : '5m');
+  const P = JT.PROFILES[profile];
+  const sig = JT.analyze(b.bars, b.daily, market, b.newsSentiment || 0, P, b.extra || undefined, b.weights || undefined);
+  const w = b.weights || undefined;
+  const bt = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w });
+  const bs = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, strict: JT.STRICT });
+  const perDay = (market === 'IDX' ? 24 : 26) * (profile === 'day' ? 1 : 3);
+  const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
+  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades }) : [];
+  const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
+  const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, interval: profile === 'day' ? 15 : 5 };
+  evalCache[k] = { at: Date.now(), v };
+  return v;
+}
+
+function strictBox(ev, short) {
+  const bad = ev.checks.filter((c) => !c.ok);
+  const head = ev.pass
+    ? '<p class="up" style="margin:6px 0 0"><b>✅ Lolos Mode Ketat</b> (semua syarat terpenuhi)</p>'
+    : `<p class="muted" style="margin:6px 0 0"><b>⏸️ TUNGGU</b>: ${bad.slice(0, short ? 2 : 9).map((c) => esc(c.label.toLowerCase()) + ' (' + esc(c.detail) + ')').join('; ')}${short && bad.length > 2 ? ` +${bad.length - 2} lagi` : ''}</p>`;
+  const cmp = `<p class="small muted" style="margin:4px 0 0">Uji 60 hari: biasa ${ev.bt.trades} transaksi, menang ${fmt(ev.bt.winRate)}%, ${sgn(ev.bt.totalPnlPct)} · Mode Ketat ${ev.bs.trades} transaksi, menang ${fmt(ev.bs.winRate)}%, ${sgn(ev.bs.totalPnlPct)}</p>`;
+  return head + freshLine(ev) + cmp;
+}
+
+/** Kesegaran data: kapan bar terakhir & berapa menit terlambat dibanding jam HP (sesi live hari ini). */
+function freshLine(ev) {
+  if (!ev.lastTs) return '';
+  const st = mStatus(ev.market);
+  const lagMin = Math.max(0, Math.round((Date.now() / 1000 - (ev.lastTs + ev.interval * 60)) / 60));
+  const live = st.open
+    ? lagMin <= 20
+      ? `<span class="up">● data sesi live hari ini</span>, bar ${ev.interval} menit terakhir ${esc(devTime(ev.lastTs))} (terlambat ±${lagMin} menit${ev.market === 'IDX' ? '; data gratis BEI memang tertunda ±10–15 menit' : ''})`
+      : `<span class="down">● data terlambat ${lagMin} menit</span> (bar terakhir ${esc(devTime(ev.lastTs))}); jangan masuk sebelum data segar`
+    : `bursa ${esc(PHASE_TEXT[st.phase] || st.phase)}; memakai sesi terakhir (bar terakhir ${esc(devTime(ev.lastTs))}), diperbarui otomatis saat bursa buka`;
+  return `<p class="small muted" style="margin:4px 0 0">${live}</p>`;
+}
+
+async function renderStrictCard(d) {
+  const el = document.getElementById('strict');
+  if (!el) return;
+  try {
+    if (!lastCtx) lastCtx = (await api('/context').catch(() => null))?.context || null;
+    const parts = [];
+    for (const [p, label] of [['day', 'Rencana 5 jam – 1 hari'], ['hour', 'Peluang ±1 jam (live)']]) {
+      const ev = await strictEval(d.symbol, d.market, p);
+      const s = ev.sig;
+      parts.push(`<h3 style="margin:12px 0 4px">${label}</h3>${strictBox(ev)}
+        ${ev.pass && s ? `<ul class="reasons small" style="margin:6px 0 0"><li>Beli ${fmt(s.entry)} · target <span class="up">${fmt(s.target)}</span> · stop <span class="down">${fmt(s.stopLoss)}</span></li>${sizeLine(s.entry, s.stopLoss, d.market)}</ul>` : ''}
+        <details><summary class="small">Semua syarat (${ev.checks.filter((c) => c.ok).length}/${ev.checks.length} terpenuhi)</summary><ul class="reasons small">${ev.checks.map((c) => `<li>${c.ok ? '✅' : '❌'} ${esc(c.label)}: ${esc(c.detail)}</li>`).join('')}</ul></details>`);
+    }
+    el.innerHTML = `<h2>🛡️ Mode Ketat</h2>${lossLimitHit() ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini.</b></p>' : ''}${parts.join('')}
+      <p class="warn small">Mode Ketat mengurangi jumlah transaksi dan kerugian, tetapi tetap bisa kalah. Tidak ada cara menang 100%. Risiko per transaksi maks. 1–2% modal.</p>`;
+  } catch (e) {
+    el.innerHTML = `<h2>🛡️ Mode Ketat</h2><p class="muted">${esc(e.message)}</p>`;
+  }
+}
+
 let planSeq = 0;
 let planTimer = null;
 async function renderBuyPlan(d) {
@@ -456,19 +564,24 @@ async function renderBuyPlan(d) {
   const seq = ++planSeq;
   const st = mStatus(d.market);
   const target = st.open ? st.today : st.nextSession;
-  const cands = d.items.filter((r) => r.action === 'BUY' && r.entry && r.target && r.stop_loss).sort((a, b) => b.score - a.score).slice(0, 4);
+  const rc = riskCfg();
+  const strictOn = rc.strict && has('backtest');
+  const stopDay = lossLimitHit(rc);
+  const cands = stopDay ? [] : d.items.filter((r) => r.action === 'BUY' && r.entry && r.target && r.stop_loss).sort((a, b) => b.score - a.score).slice(0, strictOn ? 8 : 4);
   const pctOf = (v, base) => sgn(((v - base) / base) * 100);
   const fee = d.market === 'IDX' ? 0.4 : 0.05;
   const liveBox = st.open
     ? '<div id="liveplan"><p class="muted small">Mencari peluang 1–2 jam…</p></div>'
     : `<p class="small muted">⚡ Peluang 1–2 jam saat live muncul di sini otomatis begitu bursa buka (${esc(JT.dateLabel(st.nextSession))}, ${esc(devTime(st.nextOpenTs))}). Biarkan halaman ini terbuka atau buka lagi saat itu.</p>`;
-  el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
-    <h2 style="margin-top:0">🛒 Rencana beli ${st.open ? 'hari ini' : esc(JT.dateLabel(target))}</h2>
-    ${cands.length ? '<p class="small muted" style="margin-top:0">Ketuk kartu untuk melihat analisa lengkap saham itu.</p><div class="grid g2" id="plancards"></div>' : '<p class="muted">Belum ada saham dengan sinyal beli yang cukup kuat. Lebih aman menunggu.</p>'}
-    ${liveBox}
+  el.innerHTML = `${riskPanel(d.market)}<div class="card" style="border:1px solid var(--accent, #3b82f6)">
+    <h2 style="margin-top:0">🛒 Rencana beli ${st.open ? 'hari ini' : esc(JT.dateLabel(target))}${strictOn ? ' <span class="pill">🛡️ Mode Ketat</span>' : ''}</h2>
+    ${stopDay ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini</b>, saran beli disembunyikan sampai sesi berikutnya.</p>' : cands.length ? `<p class="small muted" style="margin-top:0">${strictOn ? 'Hanya saham yang lolos semua syarat Mode Ketat yang ditampilkan sebagai BELI. ' : ''}Ketuk kartu untuk melihat analisa lengkap saham itu.</p><div class="grid g2" id="plancards"></div><p class="muted" id="planempty" style="display:none">⏸️ <b>TUNGGU.</b> Tidak ada saham yang lolos semua syarat Mode Ketat untuk sesi ini. Tidak membeli juga keputusan yang baik.</p><details id="planfail" style="display:none"><summary class="small">Sinyal beli yang tidak lolos Mode Ketat (<span id="planfailn">0</span>)</summary><ul class="reasons small" id="planfaillist"></ul></details>` : '<p class="muted">Belum ada saham dengan sinyal beli yang cukup kuat. Lebih aman menunggu.</p>'}
+    ${stopDay ? '' : liveBox}
     <p class="warn small" style="margin-bottom:0">Tidak ada analisa yang menang 100%. Angka "uji 60 hari" di tiap kartu adalah hasil nyata sinyal ini di masa lalu (setelah biaya ±${fee}%). Pasang stop-loss, dan batasi risiko per transaksi maks. 1–2% modal.</p>
   </div>`;
+  bindRiskPanel(() => viewDashboard());
   const box = document.getElementById('plancards');
+  let shown = 0, failed = 0;
   for (const r of cands) {
     if (seq !== planSeq || !document.getElementById('plancards')) return;
     const card = document.createElement('a');
@@ -478,13 +591,30 @@ async function renderBuyPlan(d) {
     const head = `<div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:18px">${esc(r.symbol.replace('.JK', ''))}</b><span class="badge BUY">BELI · skor ${fmt(r.score, 0)}</span></div>
       <div class="muted small">${[r.name, r.flow, r.confidence ? 'keyakinan ' + r.confidence : ''].filter(Boolean).map(esc).join(' · ')}</div>`;
     card.innerHTML = head + '<p class="muted small">Menghitung area beli & jam terbaik…</p>';
+    if (strictOn) {
+      // Mode Ketat: periksa dulu; yang tidak lolos tidak dijadikan kartu BELI.
+      let ev = null;
+      try { ev = await strictEval(r.symbol, d.market, 'day'); } catch { ev = null; }
+      r._ev = ev;
+      if (seq !== planSeq || !document.getElementById('plancards')) return;
+      if (!ev || !ev.pass) {
+        failed++;
+        const bad = ev ? ev.checks.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', ') : 'data tidak lengkap';
+        document.getElementById('planfaillist').insertAdjacentHTML('beforeend', `<li><a href="#/stock/${encodeURIComponent(r.symbol)}"><b>${esc(r.symbol.replace('.JK', ''))}</b></a> skor ${fmt(r.score, 0)}: ${esc(bad)}</li>`);
+        document.getElementById('planfailn').textContent = failed;
+        document.getElementById('planfail').style.display = '';
+        continue;
+      }
+      if (shown >= 4) continue;
+    }
+    shown++;
     box.appendChild(card);
     let html = '';
     try {
       const [b5, b15] = await Promise.all([getBars(r.symbol, '5m'), has('backtest') ? getBars(r.symbol, '15m') : Promise.resolve(null)]);
       const nd = JT.projectNextDay(b5.daily, d.market);
       const prof = JT.intradayProfile(b5.bars, d.market);
-      const bt = b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day, undefined, { weights: b15.weights || undefined }) : null;
+      const bt = r._ev ? r._ev.bs : b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day, undefined, { weights: b15.weights || undefined }) : null;
       const lo = nd ? JT.roundPrice(Math.max(r.entry - (r.entry - r.stop_loss) / 2, Math.min(nd.expLow, r.entry)), d.market, 'up') : r.entry;
       const zone = lo < r.entry ? `${fmt(lo)} – ${fmt(r.entry)}` : fmt(r.entry);
       const netGain = ((r.target - r.entry) / r.entry) * 100 - fee;
@@ -495,8 +625,10 @@ async function renderBuyPlan(d) {
         <ul class="reasons small" style="margin:8px 0 0">
           ${timingLine(d.market, prof)}
           <li>Bila kena target: ${sgn(netGain)} bersih · bila kena stop: ${sgn(netLoss)} bersih (setelah biaya)</li>
+          ${sizeLine(r.entry, r.stop_loss, d.market)}
           ${nd ? `<li>Peluang ditutup naik ${esc(JT.dateLabel(target).split(',')[0])}: ${nd.probUp ?? '–'}% <span class="muted">(uji arah: benar ${nd.test.hitRate ?? '–'}% vs dasar ${nd.test.baseUpRate}%)</span></li>` : ''}
-          ${bt ? `<li>Uji 60 hari sinyal ini di ${esc(r.symbol.replace('.JK', ''))}: menang <b class="${bt.winRate >= 50 ? 'up' : 'down'}">${fmt(bt.winRate)}%</b> dari ${bt.trades} transaksi, hasil total <b class="${bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(bt.totalPnlPct)}</b></li>` : ''}
+          ${r._ev ? `<li>${freshLine(r._ev).replace(/<\/?p[^>]*>/g, '')}</li>` : ''}
+          ${bt ? `<li>Uji 60 hari ${r._ev ? '<b>Mode Ketat</b>' : 'sinyal ini'} di ${esc(r.symbol.replace('.JK', ''))}: menang <b class="${bt.winRate >= 50 ? 'up' : 'down'}">${fmt(bt.winRate)}%</b> dari ${bt.trades} transaksi, hasil total <b class="${bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(bt.totalPnlPct)}</b></li>` : ''}
         </ul>
         ${bt && bt.totalPnlPct < 0 ? '<p class="small down" style="margin:6px 0 0">⚠️ Sinyal ini merugi di saham ini selama 60 hari terakhir. Pertimbangkan untuk dilewati.</p>' : ''}`;
     } catch (e) {
@@ -504,7 +636,9 @@ async function renderBuyPlan(d) {
     }
     card.innerHTML = head + html + '<p class="small" style="margin:8px 0 0;color:var(--accent,#3b82f6)">Lihat analisa lengkap →</p>';
   }
+  if (strictOn && box && !shown && document.getElementById('planempty')) document.getElementById('planempty').style.display = '';
   clearTimeout(planTimer);
+  if (stopDay) return;
   if (st.open) {
     renderLivePlan(d.market);
     planTimer = setInterval(() => (document.getElementById('liveplan') ? renderLivePlan(d.market) : clearInterval(planTimer)), 120000);
@@ -520,6 +654,25 @@ async function renderLivePlan(market) {
   if (!el) return;
   try {
     const r = await api('/scanner?market=' + market);
+    const rc = riskCfg();
+    if (rc.strict && has('backtest')) {
+      // Mode Ketat: momentum saja tidak cukup. Periksa saham yang dipantau dengan profil ±1 jam (bar 5 menit).
+      const cand = r.up.filter((x) => x.mom30 > 0 && x.tracked).slice(0, 5);
+      const ok = [], no = [];
+      for (const x of cand) {
+        try {
+          const ev = await strictEval(x.symbol, market, 'hour');
+          (ev.pass ? ok : no).push({ x, ev });
+        } catch { /* lewati */ }
+        if (!document.getElementById('liveplan')) return;
+      }
+      el.innerHTML = `<h2>⚡ Peluang 1–2 jam (live, ${esc(devTime(r.generatedAt))}) <span class="pill">🛡️ Mode Ketat</span></h2>${
+        ok.length
+          ? ok.map(({ x, ev }) => `<div class="card click" style="margin:6px 0" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"><b>${esc(x.symbol.replace('.JK', ''))}</b> beli ${fmt(ev.sig.entry)} · target <span class="up">${fmt(ev.sig.target)}</span> · stop <span class="down">${fmt(ev.sig.stopLoss)}</span>${strictBox(ev, true)}<ul class="reasons small">${sizeLine(ev.sig.entry, ev.sig.stopLoss, market)}</ul></div>`).join('')
+          : `<p class="muted">⏸️ <b>TUNGGU.</b> ${cand.length ? `${cand.length} saham sedang naik, tetapi belum ada yang lolos semua syarat Mode Ketat untuk ±1 jam.` : 'Belum ada saham yang naik kuat saat ini.'} Diperiksa ulang tiap 2 menit.</p>`
+      }${no.length ? `<details><summary class="small">Naik tapi tidak lolos (${no.length})</summary><ul class="reasons small">${no.map(({ x, ev }) => `<li><b>${esc(x.symbol.replace('.JK', ''))}</b> ${sgn(x.mom30)}: ${esc(ev.checks.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', '))}</li>`).join('')}</ul></details>` : ''}`;
+      return;
+    }
     const rows = r.up.filter((x) => x.mom30 > 0).slice(0, 5);
     el.innerHTML = `<h2>⚡ Peluang 1–2 jam (live, ${esc(devTime(r.generatedAt))})</h2>${
       rows.length
@@ -645,6 +798,7 @@ async function viewStock(symbol) {
       <div class="card" id="hours"><h2>🕐 Jam cenderung naik / turun</h2><p class="muted">Menghitung…</p></div>
     </div>
     ${d.market === 'IDX' ? '<div class="card" id="foreign"></div>' : ''}
+    <div class="card" id="strict"><h2>🛡️ Mode Ketat</h2><p class="muted">Memeriksa syarat…</p></div>
     <div class="card" id="learn"><h2>🧠 Yang dipelajari JTRADING untuk saham ini</h2><p class="muted">Memuat…</p></div>
     ${s && s.details ? detailPanels(s.details) : ''}
     <div class="grid g2">
@@ -692,6 +846,7 @@ async function viewStock(symbol) {
   startProjection(d);
   renderForeign(d);
   renderLearnCard(d);
+  renderStrictCard(d);
   ['bt', 'bth'].forEach((id) => {
   const bt = document.getElementById(id);
   if (bt)
@@ -847,7 +1002,7 @@ const barsCache = {};
 async function getBars(symbol, interval) {
   const k = symbol + interval;
   const c = barsCache[k];
-  if (c && Date.now() - c.at < 5 * 60000) return c.data;
+  if (c && Date.now() - c.at < (interval === '5m' ? 90000 : 5 * 60000)) return c.data;
   const data = await api('/stock/' + encodeURIComponent(symbol) + '/bars?interval=' + interval);
   barsCache[k] = { at: Date.now(), data };
   return data;

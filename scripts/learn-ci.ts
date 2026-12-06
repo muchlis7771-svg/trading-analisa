@@ -5,7 +5,8 @@
 import { writeFileSync } from 'node:fs';
 import type { Bar } from '../src/analysis/indicators.ts';
 import { learnWeights } from '../src/analysis/learn.ts';
-import { PROFILES } from '../src/analysis/signal.ts';
+import { PROFILES, backtest } from '../src/analysis/signal.ts';
+import { STRICT } from '../src/analysis/strict.ts';
 import { learnDaily } from '../src/analysis/dailylearn.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
@@ -49,6 +50,9 @@ async function archive15m(symbol: string): Promise<Bar[]> {
 const merge = (a: Bar[], b: Bar[]) => { const m = new Map<number, Bar>(); for (const x of a) m.set(x.ts, x); for (const x of b) m.set(x.ts, x); return [...m.values()].sort((x, y) => x.ts - y.ts); };
 
 const results: Record<string, unknown> = {};
+const tally = { day: { n: [0, 0, 0], k: [0, 0, 0] }, hour: { n: [0, 0, 0], k: [0, 0, 0] } }; // [transaksi, menang, total %]
+const add = (t: number[], r: { trades: number; wins: number; totalPnlPct: number }) => { t[0] += r.trades; t[1] += r.wins; t[2] += r.totalPnlPct; };
+const pick = (r: any) => ({ trades: r.trades, wins: r.wins, winRate: r.winRate, totalPnlPct: r.totalPnlPct, maxDrawdownPct: r.maxDrawdownPct });
 let failed = 0;
 // Indeks & VIX riwayat penuh untuk menandai kondisi pasar (krisis, bergejolak, tren turun, normal).
 const [jkse, gspc, vix] = await Promise.all([chart('^JKSE', '1d', 'max'), chart('^GSPC', '1d', 'max'), chart('^VIX', '1d', 'max')]);
@@ -62,6 +66,15 @@ for (const s of symbols) {
     const d = learnDaily(full, s.market === 'IDX' ? jkse : gspc, vix, s.market);
     if (r) {
       if (d) r.daily = d;
+      // Mode Ketat vs biasa (60 hari): 5 jam–1 hari (bar 15 menit) dan ±1 jam (bar 5 menit).
+      const w = r.accepted ? r.weights : undefined;
+      const y5 = await chart(s.symbol, '5m', '60d').catch(() => [] as Bar[]);
+      const st: any = { day: { normal: pick(backtest(yahoo15, daily, s.market, PROFILES.day, undefined, { weights: w })), strict: pick(backtest(yahoo15, daily, s.market, PROFILES.day, undefined, { weights: w, strict: STRICT })) } };
+      if (y5.length > 200) st.hour = { normal: pick(backtest(y5, daily, s.market, PROFILES.hour, undefined, { weights: w })), strict: pick(backtest(y5, daily, s.market, PROFILES.hour, undefined, { weights: w, strict: STRICT })) };
+      r.strict = st;
+      for (const h of ['day', 'hour'] as const) if (st[h]) { add(tally[h].n, st[h].normal); add(tally[h].k, st[h].strict); }
+      console.log(`  ketat ${s.symbol}: 1 hari biasa ${st.day.normal.trades}x ${st.day.normal.winRate}% ${st.day.normal.totalPnlPct}% | ketat ${st.day.strict.trades}x ${st.day.strict.winRate}% ${st.day.strict.totalPnlPct}%` +
+        (st.hour ? ` || 1 jam biasa ${st.hour.normal.trades}x ${st.hour.normal.winRate}% ${st.hour.normal.totalPnlPct}% | ketat ${st.hour.strict.trades}x ${st.hour.strict.winRate}% ${st.hour.strict.totalPnlPct}%` : ''));
       results[s.symbol] = r;
       console.log(s.symbol, r.accepted ? 'DIPAKAI' : 'standar', JSON.stringify(r.test.base), '->', JSON.stringify(r.test.learned),
         d ? `| ${d.years} th, kondisi ${d.currentRegime}, harian ${d.accepted ? 'DIPAKAI' : 'standar'} ${d.test.baseAcc}% -> ${d.test.newAcc}%` : '');
@@ -73,5 +86,9 @@ for (const s of symbols) {
   await new Promise((res) => setTimeout(res, 800));
 }
 writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results }));
+for (const h of ['day', 'hour'] as const) {
+  const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
+  console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)}`);
+}
 console.log(`selesai: ${Object.keys(results).length} saham, gagal ${failed}`);
 if (!Object.keys(results).length) process.exit(1);

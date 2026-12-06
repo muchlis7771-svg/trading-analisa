@@ -27,6 +27,14 @@ function cleanDaily(d: any) {
   };
 }
 
+function cleanStrict(x: any) {
+  if (!x || typeof x !== 'object') return null;
+  const one = (r: any) => (r ? { trades: num(r.trades), wins: num(r.wins), winRate: num(r.winRate), totalPnlPct: num(r.totalPnlPct), maxDrawdownPct: num(r.maxDrawdownPct) } : null);
+  const out: any = {};
+  for (const h of ['day', 'hour']) if (x[h]) out[h] = { normal: one(x[h].normal), strict: one(x[h].strict) };
+  return out;
+}
+
 /** Statement untuk menyimpan 1 hasil pelatihan; dijalankan dalam batch oleh pemanggil. */
 export function learningStatements(env: Env, symbol: string, b: any): D1PreparedStatement[] {
   const weights: Record<string, number> = {};
@@ -41,7 +49,7 @@ export function learningStatements(env: Env, symbol: string, b: any): D1Prepared
     env.DB.prepare(
       `INSERT INTO learned_weights (symbol, weights, accepted, stats, trained_at) VALUES (?,?,?,?, datetime('now'))
        ON CONFLICT(symbol) DO UPDATE SET weights = excluded.weights, accepted = excluded.accepted, stats = excluded.stats, trained_at = excluded.trained_at`,
-    ).bind(symbol, JSON.stringify(weights), accepted, JSON.stringify({ cats: (b?.cats ?? []).slice(0, 30), test: t, samples: num(b?.samples), note: String(b?.note ?? '').slice(0, 300), daily })),
+    ).bind(symbol, JSON.stringify(weights), accepted, JSON.stringify({ cats: (b?.cats ?? []).slice(0, 30), test: t, samples: num(b?.samples), note: String(b?.note ?? '').slice(0, 300), daily, strict: cleanStrict(b?.strict) })),
     env.DB.prepare(
       `INSERT INTO learning_runs (symbol, samples, test_from, test_to, base_trades, base_win, base_pnl, new_trades, new_win, new_pnl, accepted)
        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,

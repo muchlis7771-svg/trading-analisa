@@ -540,13 +540,15 @@ export interface BacktestResult {
  * tersentuh atau setelah ~1 hari bursa. Tanpa biaya broker dan slippage, sehingga
  * hasil nyata biasanya lebih buruk. Pasar IDX hanya long (ritel tidak bisa short).
  */
+import { avgDailyValue, strictChecks, strictPass, type StrictRules } from './strict.ts';
+
 export function backtest(
   intraday: Bar[],
   daily: Bar[],
   market: Market,
   profile: Profile = PROFILES.day,
   feePct = ROUND_TRIP_FEE_PCT[market],
-  opts: { weights?: Weights; fromTs?: number; toTs?: number; series?: Series } = {},
+  opts: { weights?: Weights; fromTs?: number; toTs?: number; series?: Series; strict?: StrictRules | null } = {},
 ): BacktestResult {
   const s = opts.series ?? buildSeries(intraday, daily, market);
   const maxHold = profile.maxHold[market];
@@ -556,7 +558,11 @@ export function backtest(
     if (opts.fromTs && intraday[i].ts < opts.fromTs) { i++; continue; }
     if (opts.toTs && intraday[i].ts >= opts.toTs) break;
     const sig = evaluateAt(s, i, 0, profile, undefined, opts.weights);
-    const allowed = sig && (sig.action === 'BUY' || (sig.action === 'SELL' && market === 'US'));
+    let allowed = sig && (sig.action === 'BUY' || (sig.action === 'SELL' && market === 'US'));
+    if (allowed && opts.strict) {
+      const dv = avgDailyValue(intraday.slice(Math.max(0, i - BARS_PER_DAY[market] * 10), i + 1), BARS_PER_DAY[market]);
+      allowed = strictPass(strictChecks(sig!, market, dv, {}, opts.strict));
+    }
     if (!sig || !allowed || sig.entry === null || sig.stopLoss === null || sig.target === null) {
       i++;
       continue;

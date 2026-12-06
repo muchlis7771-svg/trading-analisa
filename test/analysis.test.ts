@@ -273,3 +273,15 @@ test('arsip 5 menit: padat-buka bolak-balik & hanya hari yang sesinya selesai', 
   assert.equal(splitDays('IDX', bars, Date.UTC(2026, 11, 6, 3) / 1000).get('2026-12-04')?.length, 20); // Minggu: sudah selesai
   assert.equal(splitDays('IDX', bars, t0 + 3600).size, 0); // sesi masih berjalan
 });
+
+test('Mode Ketat: syarat & ukuran posisi', async () => {
+  const { strictChecks, strictPass, positionSize } = await import('../src/analysis/strict.ts');
+  const sig: any = { action: 'BUY', score: 70, agreement: 85, conflicts: [], entry: 1000, target: 1050, stopLoss: 975, indicators: { rsi: 60 }, factorPts: { trend_daily: 10, flow: 4 } };
+  assert.ok(strictPass(strictChecks(sig, 'IDX', 1e10, { eventRisk: 'rendah', backtestPnlPct: 2, backtestTrades: 4 })));
+  assert.ok(!strictPass(strictChecks(sig, 'IDX', 1e10, { eventRisk: 'tinggi' })));
+  assert.ok(!strictPass(strictChecks({ ...sig, factorPts: { trend_daily: -5 } }, 'IDX', 1e10)));
+  assert.ok(!strictPass(strictChecks(sig, 'IDX', 1e8))); // tidak likuid
+  const p = positionSize(10_000_000, 1000, 975, 'IDX', 1)!;
+  assert.equal(p.lots, 40); // risiko Rp100rb / Rp25 per lembar = 4000 lembar
+  assert.ok(p.maxLoss <= 100_000);
+});
