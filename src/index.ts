@@ -295,10 +295,46 @@ route('GET', '/api/admin/stats', async (_req, env, ctx) => {
   return json({ users: users.results, activeLicenses: lic?.n ?? 0, revenue30d: revenue?.total ?? 0, accuracy: acc.results, audit: audits.results });
 });
 
+// ---------- Aplikasi Android (versi & unduhan, dipakai APK & halaman promo HomeTech) ----------
+const GH_RELEASE = 'https://github.com/muchlis7771-svg/trading-analisa/releases/latest/download';
+const APK_URL = `${GH_RELEASE}/jtrading.apk`;
+
+async function publicApps(): Promise<Response> {
+  let info: { version?: string; versionCode?: number; built_at?: string } = {};
+  try {
+    const r = await fetch(`${GH_RELEASE}/version.json`, { cf: { cacheTtl: 300, cacheEverything: true } } as RequestInit);
+    if (r.ok) info = await r.json();
+  } catch {
+    // belum ada rilis APK / GitHub tidak terjangkau
+  }
+  return new Response(
+    JSON.stringify({
+      app: 'JTRADING',
+      version: info.version ?? null,
+      versionCode: info.versionCode ?? 0,
+      built_at: info.built_at ?? null,
+      web: 'https://trading-analisa.muchlis7771.workers.dev/',
+      register: 'https://trading-analisa.muchlis7771.workers.dev/#/register',
+      login: 'https://trading-analisa.muchlis7771.workers.dev/#/login',
+      downloads: { android: 'https://trading-analisa.muchlis7771.workers.dev/download/jtrading.apk' },
+    }),
+    {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'access-control-allow-origin': '*',
+        'cache-control': 'public, max-age=60',
+      },
+    },
+  );
+}
+
 // ---------- Entry ----------
 export default {
   async fetch(req: Request, env: Env, ec: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
+    // APK Android: file disimpan di GitHub Releases (gratis), dibangun otomatis oleh GitHub Actions.
+    if (url.pathname === '/download/jtrading.apk') return Response.redirect(APK_URL, 302);
+    if (url.pathname === '/api/public/apps') return publicApps();
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     // Perlindungan CSRF sederhana: request yang mengubah data harus dari origin yang sama.
     if (req.method !== 'GET') {
