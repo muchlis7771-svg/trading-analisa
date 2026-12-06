@@ -12,6 +12,7 @@ import type { MarketContext } from './analysis/context.ts';
 import { fetchMacroNews, fetchNews } from './data/news.ts';
 import { fetchChart } from './data/yahoo.ts';
 import { fetchIdxSummary } from './data/idx.ts';
+import { syncLearning } from './learning.ts';
 import { foreignStats } from './analysis/foreign.ts';
 import type { ForeignRow, ForeignStats } from './analysis/foreign.ts';
 import { Env, nowSec } from './lib/http.ts';
@@ -324,6 +325,16 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
     if (fw.error) report.errors.push(fw.error);
   } catch (e) {
     report.errors.push('asing: ' + String(e));
+  }
+  try {
+    const lr = await syncLearning(env);
+    if (lr.fetched) {
+      report.fetches++;
+      if (lr.stored) batch = Math.min(batch, 2);
+    }
+    if (lr.error) report.errors.push(lr.error);
+  } catch (e) {
+    report.errors.push('belajar: ' + String(e));
   }
   try {
     report.fetches += await updateContext(env, force);

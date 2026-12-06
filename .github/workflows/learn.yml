@@ -1,0 +1,35 @@
+name: Mesin belajar JTRADING (harian)
+# Melatih ulang bobot faktor tiap saham setiap hari setelah bursa tutup, tanpa perlu membuka aplikasi.
+# Hasil disimpan di branch `data` (learning/latest.json); Worker JTRADING mengambilnya otomatis.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 10 * * 1-5' # 17:30 WIB / 18:30 WITA, setelah BEI tutup
+    - cron: '30 21 * * 1-5' # setelah bursa AS tutup
+
+permissions:
+  contents: write
+
+concurrency:
+  group: learn
+  cancel-in-progress: false
+
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Latih bobot faktor semua saham
+        run: node --experimental-strip-types scripts/learn-ci.ts /tmp/latest.json
+      - name: Simpan hasil ke branch data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --depth 1 origin data && git worktree add /tmp/data origin/data -B data || (git worktree add --orphan -b data /tmp/data)
+          mkdir -p /tmp/data/learning && cp /tmp/latest.json /tmp/data/learning/latest.json
+          cd /tmp/data && git add learning/latest.json
+          git diff --cached --quiet && { echo "Tidak ada perubahan"; exit 0; }
+          git commit -q -m "Hasil mesin belajar $(date -u +%F)"
+          git push -q origin data

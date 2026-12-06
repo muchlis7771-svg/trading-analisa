@@ -28,3 +28,5 @@ crons = ["*/5 * * * *"]
 # Email yang otomatis menjadi headadmin. Jika dikosongkan, orang PERTAMA yang
 # mendaftar menjadi headadmin, jadi segera daftar setelah deploy.
 ADMIN_EMAIL = ""
+# Hasil mesin belajar harian dari GitHub Actions (.github/workflows/learn.yml)
+LEARNING_URL = "https://raw.githubusercontent.com/muchlis7771-svg/trading-analisa/data/learning/latest.json"

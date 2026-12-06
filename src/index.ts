@@ -4,6 +4,7 @@ import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAu
 import { fetchChart, fetchChartCached } from './data/yahoo.ts';
 import { analyzeSymbol, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
 import { runScanner } from './scanner.ts';
+import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json } from './lib/http.ts';
@@ -52,13 +53,22 @@ route('GET', '/api/health', async (_req, env) => {
     env.DB.prepare('SELECT COUNT(DISTINCT date) AS days, MAX(date) AS latest FROM foreign_flow').first<{ days: number; latest: string | null }>(),
     env.DB.prepare("SELECT data FROM market_context WHERE key = 'foreign_meta'").first<{ data: string }>(),
   ]);
+  const lm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'learning_meta'").first<{ data: string }>();
+  const lmeta = lm ? JSON.parse(lm.data) : null;
   const meta = fm ? JSON.parse(fm.data) : null;
   return json({
     ok: true,
     symbols: sym,
     foreign: { days: ff?.days ?? 0, latest: ff?.latest ?? null, error: meta?.error ?? null },
+    learning: { trainedAt: lmeta?.trainedAt || null, error: lmeta?.error ?? null },
     lastError: err ? { at: err.created_at, detail: String(err.detail).slice(0, 300) } : null,
   });
+});
+
+// Daftar saham yang dipantau (publik; dipakai pelatihan harian GitHub Actions).
+route('GET', '/api/public/symbols', async (_req, env) => {
+  const r = await env.DB.prepare('SELECT symbol, market FROM symbols WHERE active = 1').all();
+  return json(r.results);
 });
 
 // Halaman awal publik: saham dengan skor tertinggi (tanpa entry/target/stop agar pengunjung mendaftar).
@@ -238,25 +248,8 @@ route('POST', '/api/admin/learning/:symbol', async (req, env, ctx, p) => {
   const c = requireAdmin(ctx);
   const s = await symbolRow(env, p.symbol);
   const b = await body<any>(req);
-  const weights: Record<string, number> = {};
-  for (const [k, v] of Object.entries(b.weights ?? {})) {
-    if (!(k in FACTOR_CATS) || typeof v !== 'number' || !(v >= 0 && v <= 2)) throw new HttpError(400, 'Bobot tidak valid');
-    weights[k] = Math.round(v * 100) / 100;
-  }
-  const t = b.test ?? {};
-  const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   const accepted = b.accepted ? 1 : 0;
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO learned_weights (symbol, weights, accepted, stats, trained_at) VALUES (?,?,?,?, datetime('now'))
-       ON CONFLICT(symbol) DO UPDATE SET weights = excluded.weights, accepted = excluded.accepted, stats = excluded.stats, trained_at = excluded.trained_at`,
-    ).bind(s.symbol, JSON.stringify(weights), accepted, JSON.stringify({ cats: (b.cats ?? []).slice(0, 30), test: t, samples: num(b.samples), note: String(b.note ?? '').slice(0, 300) })),
-    env.DB.prepare(
-      `INSERT INTO learning_runs (symbol, samples, test_from, test_to, base_trades, base_win, base_pnl, new_trades, new_win, new_pnl, accepted)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, num(b.samples), num(t.fromTs), num(t.toTs), num(t.base?.trades), num(t.base?.winRate), num(t.base?.totalPnlPct), num(t.learned?.trades), num(t.learned?.winRate), num(t.learned?.totalPnlPct), accepted),
-    env.DB.prepare("DELETE FROM learning_runs WHERE trained_at < datetime('now', '-400 days')"),
-  ]);
+  await env.DB.batch(learningStatements(env, s.symbol, b));
   await audit(env, c.user.id, 'learning.update', { symbol: s.symbol, accepted });
   // Langsung hitung ulang sinyal dengan bobot baru.
   try { await analyzeSymbol(env, s); } catch { /* sinyal diperbarui pada jadwal berikutnya */ }

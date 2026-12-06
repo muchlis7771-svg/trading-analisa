@@ -3,6 +3,7 @@ export interface Env {
   ASSETS: Fetcher;
   ADMIN_EMAIL: string;
   BATCH_SIZE?: string;
+  LEARNING_URL?: string;
 }
 
 export class HttpError extends Error {
