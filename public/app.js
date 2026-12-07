@@ -165,8 +165,26 @@ function trackVisit() {
     refSent = true;
   } catch { /* monitoring opsional */ }
 }
-window.addEventListener('hashchange', router);
-window.addEventListener('DOMContentLoaded', router);
+// Setelah refresh: kembali ke halaman, tab, dan posisi gulir terakhir.
+const SCROLL_KEY = () => 'jt_scroll:' + (location.hash || '#/');
+let scrollSaveT = 0;
+window.addEventListener('scroll', () => {
+  clearTimeout(scrollSaveT);
+  scrollSaveT = setTimeout(() => sessionStorage.setItem(SCROLL_KEY(), String(Math.round(window.scrollY))), 200);
+}, { passive: true });
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+async function restoreScroll() {
+  const y = Number(sessionStorage.getItem(SCROLL_KEY()) || 0);
+  if (!y) return;
+  // Isi halaman dimuat bertahap: coba beberapa kali sampai halaman cukup tinggi.
+  for (let i = 0; i < 20; i++) {
+    if (document.documentElement.scrollHeight - window.innerHeight >= y - 5) return window.scrollTo(0, y);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  window.scrollTo(0, y);
+}
+window.addEventListener('hashchange', () => { window.scrollTo(0, 0); router(); });
+window.addEventListener('DOMContentLoaded', () => router().then(restoreScroll));
 
 // ===== Halaman awal publik =====
 async function viewLanding() {
@@ -327,7 +345,7 @@ function cryptoWords(root, keepDays) {
 }
 
 // ===== Dashboard =====
-let currentMarket = 'IDX';
+let currentMarket = localStorage.getItem('jt_m_dash') || 'IDX';
 
 async function viewDashboard() {
   const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
@@ -336,7 +354,7 @@ async function viewDashboard() {
   $app.innerHTML = `<h1>Sinyal terbaru</h1>
     <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
     <div id="sig"><p class="muted">Memuat sinyal…</p></div>`;
-  $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), viewDashboard())));
+  $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), localStorage.setItem('jt_m_dash', currentMarket), window.scrollTo(0, 0), viewDashboard())));
   const [d, cx] = await Promise.all([api('/signals?market=' + currentMarket), api('/context').catch(() => null)]);
   const acc = d.accuracy
     ? `Akurasi sinyal yang sudah selesai: <b>${d.accuracy.winRate}%</b> kena target (${d.accuracy.wins} dari ${d.accuracy.closed}).`
@@ -590,7 +608,7 @@ async function viewGuide() {
   $app.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
 }
 
-let accMarket = 'IDX';
+let accMarket = localStorage.getItem('jt_m_acc') || 'IDX';
 async function viewAccuracy() {
   $app.innerHTML = '<p class="muted">Memuat…</p>';
   const r = await api('/learning?market=' + accMarket);
@@ -664,7 +682,7 @@ async function viewAccuracy() {
     <div class="card"><h2>Sinyal live terakhir yang selesai</h2>${L.recent.length ? `<div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Saham</th><th>Sinyal</th><th>Entry</th><th>Keluar</th><th>Hasil</th></tr></thead><tbody>${L.recent
       .map((x) => `<tr><td class="small">${timeStr(x.generated_at)}</td><td>${esc(x.symbol.replace('.JK', ''))}</td><td><span class="badge ${x.action}">${labelAction(x.action, x.market)}</span></td><td>${fmt(x.entry)}</td><td>${fmt(x.exit_price)} <span class="small muted">${esc(outcomeLabel(x.outcome))}</span></td><td class="${x.pnl > 0 ? 'up' : 'down'}">${x.pnl === null ? '–' : sgn(x.pnl)}</td></tr>`)
       .join('')}</tbody></table></div>` : '<p class="muted">Belum ada.</p>'}</div>`;
-  $app.querySelectorAll('[data-am]').forEach((b) => (b.onclick = () => ((accMarket = b.dataset.am), viewAccuracy())));
+  $app.querySelectorAll('[data-am]').forEach((b) => (b.onclick = () => ((accMarket = b.dataset.am), localStorage.setItem('jt_m_acc', accMarket), viewAccuracy())));
   if (isC) { cryptoWords($app, true); $app.querySelectorAll('[data-am]').forEach((b) => (b.textContent = MARKET_TAB[b.dataset.am])); }
 }
 
@@ -1316,7 +1334,7 @@ async function viewStock(symbol) {
 
 // ===== Pemindai: saham yang sedang bergerak kuat =====
 let scanTimer = null;
-let scanMarket = 'IDX';
+let scanMarket = localStorage.getItem('jt_m_scan') || 'IDX';
 /** Strategi pemindai siap pakai + uji jujur 1–2 tahun (dihitung di HP dari harga penutupan harian). */
 async function renderStrategies(market) {
   const el = document.getElementById('strats');
@@ -1354,7 +1372,7 @@ async function viewScanner() {
     <div id="scan"><p class="muted">Memindai…</p></div>
     <div id="strats" class="card"><h2>🧭 Strategi siap pakai</h2><p class="muted">Menghitung dari riwayat harian semua saham…</p></div>`;
   renderStrategies(scanMarket);
-  $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { scanMarket = b.dataset.m; viewScanner(); }));
+  $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { scanMarket = b.dataset.m; localStorage.setItem('jt_m_scan', scanMarket); viewScanner(); }));
   let colDay = 'Hari ini', col30 = '30 mnt';
   const table = (rows, kind) =>
     rows.length
