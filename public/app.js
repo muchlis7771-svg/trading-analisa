@@ -196,7 +196,7 @@ async function viewLanding() {
       <h1 style="font-size:28px;margin-bottom:6px">Analisa saham IDX & AS, <span style="color:var(--accent)">dalam satu layar</span></h1>
       <p class="muted" style="margin-top:0">JTRADING memantau harga, pola candlestick, aliran dana (akumulasi/distribusi), berita, dan kondisi IHSG/Wall Street,
       lalu memberi rencana entry, target, dan stop-loss untuk horizon 1 jam sampai 1 hari.</p>
-      <p><a class="btn reg-cta" href="#/register">🚀 Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a></p>
+      <p><a class="btn reg-cta" href="#/register">🚀 Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a> <a class="btn ghost-link" href="/panduan.pdf" target="_blank" rel="noopener">📖 Panduan PDF</a></p>
     </section>
     <div class="card"><h2>🔥 Saham dengan skor beli tertinggi saat ini</h2><div id="top"><p class="muted">Memuat…</p></div>
       <p class="small muted">Entry, target, stop-loss, proyeksi 1–5 jam, dan uji akurasi tersedia setelah masuk.</p></div>
@@ -841,6 +841,7 @@ async function viewGuide() {
   const sec = (t, body) => `<div class="card"><h2>${t}</h2>${body}</div>`;
   $app.innerHTML = `<h1>📖 Panduan JTRADING</h1>
   <p class="muted">JTRADING membantu memilih saham Indonesia (IDX), saham AS, dan kripto untuk trading jangka pendek (1–2 jam sampai 1 hari). Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
+  <p><a class="btn" href="/panduan.pdf" target="_blank" rel="noopener">📥 Unduh panduan lengkap (PDF, 16 halaman)</a> <span class="small muted">Semua tombol dijelaskan dengan gambar.</span></p>
   ${sec('🎯 Seberapa sering JTRADING benar? (angka nyata)', `
     <div class="grid g4" style="margin-bottom:8px">
       <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${all.n}</b></div>
@@ -851,7 +852,7 @@ async function viewGuide() {
     <p class="small">${all.n ? `Dari <b>${all.n}</b> sinyal live yang sudah selesai, <b>${all.winRate ?? 0}%</b> berakhir untung, total <b class="${all.totalPnl >= 0 ? 'up' : 'down'}">${sgn(all.totalPnl)}</b> setelah biaya.` : 'Belum ada sinyal live yang selesai.'} ${tTr ? `Pada uji 60 hari terakhir (${tTr} transaksi di ${bt.length} saham, dengan tunda data 15 menit dan biaya), sinyal benar <b>${fmt((tWin / tTr) * 100, 1)}%</b>.` : ''}</p>
     <p class="small warn">Jujur: peluang benar JTRADING saat ini sekitar ${tTr ? fmt((tWin / tTr) * 100, 0) : '45–50'}%, mirip lempar koin, dan hasil live awal masih rugi. Tidak ada sistem yang menang 100%. Keuntungan hanya mungkin bila rugi dipotong cepat (stop-loss) dan untung dibiarkan berjalan.</p>`)}
   ${sec('✅ Contoh analisa yang benar', `
-    ${wins.length ? `<p class="small muted">Sinyal live nyata yang berakhir untung:</p><ul class="reasons small">${wins.map((w) => `<li><b>${esc(w.symbol.replace('.JK', ''))}</b> ${esc(new Date(w.generated_at * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }))}: beli ${fmt(w.entry)} → keluar ${fmt(w.exit_price ?? w.target)} (<span class="up">${sgn(w.pnl)}</span> setelah biaya)</li>`).join('')}</ul>` : '<p class="small">Belum ada sinyal live yang berakhir untung. Contoh di bawah berasal dari uji 60 hari (data nyata masa lalu, bukan live).</p>'}
+    ${wins.length ? `<p class="small muted">Sinyal live nyata yang berakhir untung:</p><ul class="reasons small">${wins.map((w) => `<li><b>${esc(w.symbol.replace('.JK', ''))}</b> ${esc(new Date(w.generated_at * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }))}: <span class="badge ${w.action}">${labelAction(w.action, w.market)}</span> ${fmt(w.entry)} → keluar ${fmt(w.exit_price ?? w.target)}${w.action === 'SELL' ? ' (arah turun benar)' : ''} (<span class="up">${sgn(w.pnl)}</span> setelah biaya)</li>`).join('')}</ul>` : '<p class="small">Belum ada sinyal live yang berakhir untung. Contoh di bawah berasal dari uji 60 hari (data nyata masa lalu, bukan live).</p>'}
     ${best.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Transaksi</th><th>Benar</th><th>Hasil 60 hari</th></tr></thead><tbody>${best.map((x) => `<tr class="click" data-s="${esc(x.s)}"><td><b>${esc(x.s.replace('.JK', ''))}</b><div class="muted small">${esc(x.n || '')}</div></td><td>${x.d.trades}</td><td>${fmt(x.d.winRate, 1)}%</td><td class="up">${sgn(x.d.totalPnlPct)}</td></tr>`).join('')}</tbody></table></div><p class="small muted">Ketuk saham untuk melihat analisa lengkapnya. Hasil masa lalu tidak menjamin hasil berikutnya.</p>` : '<p class="small muted">Belum ada saham dengan hasil uji positif.</p>'}`)}
   ${sec('🧭 Cara pakai harian (3 langkah)', `<ol class="small">
     <li>Buka <b>Dashboard</b>. Lihat kartu <b>📋 Layak trading hari ini</b>: ✅ Layak, 👀 Pantau, ⛔ Hindari, lengkap dengan alasan.</li>

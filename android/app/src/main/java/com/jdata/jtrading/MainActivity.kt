@@ -46,6 +46,8 @@ class MainActivity : AppCompatActivity() {
                 if (u.host == host && (u.scheme == "https" || u.scheme == "http")) {
                     // Unduhan APK dari dalam aplikasi -> pakai pemasang pembaruan
                     if (u.path?.endsWith(".apk") == true) { Updater.check(this@MainActivity, force = true); return true }
+                    // PDF (panduan) tidak bisa ditampilkan WebView -> buka di browser/penampil PDF HP
+                    if (u.path?.endsWith(".pdf") == true) { try { startActivity(Intent(Intent.ACTION_VIEW, u)) } catch (_: Exception) {}; return true }
                     return false
                 }
                 // Link luar (berita, dll.) dibuka di browser HP
