@@ -138,7 +138,8 @@ let riskParams: any = null;
   }
   const stdTest = evalP(0.4, 1.5, 'test'), bestTest = evalP(best.frac, best.rr, 'test', best.exit);
   for (const exit of ['fixed', 'partial', 'trail'] as const) console.log(`  cara keluar ${exit} (standar jarak): uji data baru ${JSON.stringify(evalP(0.4, 1.5, 'test', exit))}`);
-  const accepted = (best.frac !== 0.4 || best.rr !== 1.5 || best.exit !== 'fixed') && bestTest.trades >= 30 && bestTest.exp !== null && stdTest.exp !== null && bestTest.exp > stdTest.exp + 0.05 && bestTest.pnl > stdTest.pnl;
+  const accepted = (best.frac !== 0.4 || best.rr !== 1.5 || best.exit !== 'fixed') && bestTest.trades >= 30 && bestTest.exp !== null && stdTest.exp !== null && (bestTest.exp > stdTest.exp + 0.05 || bestTest.winRate >= stdTest.winRate + 2) && bestTest.exp >= stdTest.exp && bestTest.pnl >= stdTest.pnl;
+  // (dipakai juga bila hasil sama/lebih baik tetapi persentase menang naik ≥2 poin: lebih sering untung, risiko sama)
   riskParams = { accepted, dailyAtrFrac: accepted ? best.frac : 0.4, rewardRisk: accepted ? best.rr : 1.5, exitMode: accepted ? best.exit : 'fixed', test: { standard: stdTest, chosen: bestTest }, train: { standard: std, chosen: bestTrain }, candidate: best };
   console.log(`SETEL STOP/TARGET: ${accepted ? 'DIPAKAI' : 'tetap standar'} kandidat ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
 }
