@@ -7,6 +7,7 @@ import { analyzeSymbol, dayProfile, liveRegime, loadOnline, getContext, loadBars
 import { runScanner, UNIVERSE } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
+import { combineWeights } from './analysis/online.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
@@ -519,6 +520,70 @@ route('GET', '/api/learning', async (req, env, ctx) => {
       const ef = await env.DB.prepare("SELECT data, updated_at FROM market_context WHERE key = 'entry_filters'").first<{ data: string; updated_at: number }>();
       try { const t = ef ? JSON.parse(ef.data)?.[mk]?.test : null; return t ? { standard: t.standard ?? null, at: ef!.updated_at } : null; } catch { return null; }
     })() : null,
+  });
+});
+
+// Perkembangan algoritma (khusus headadmin): setiap perubahan parameter + linimasa + profil per saham/koin.
+route('GET', '/api/admin/evolution', async (req, env, ctx) => {
+  requireAdmin(ctx);
+  const q = new URL(req.url).searchParams;
+  const mk = ['IDX', 'US', 'CRYPTO'].includes(q.get('market') ?? '') ? q.get('market')! : '';
+  const scopeSql = mk ? `WHERE (scope IN (SELECT symbol FROM symbols WHERE market = ?) OR scope = ? OR scope = 'SEMUA' OR (scope = 'IDX+US' AND ? != 'CRYPTO'))` : '';
+  const sb = mk ? [mk, mk, mk] : [];
+  const bucket = async (fmt: string, since: string, n: number) => {
+    const [c, l, o] = await Promise.all([
+      env.DB.prepare(`SELECT strftime('${fmt}', at) AS k, kind, COUNT(*) AS n FROM algo_changes ${scopeSql ? scopeSql + ' AND' : 'WHERE'} at >= datetime('now', ?) GROUP BY k, kind`).bind(...sb, since).all<any>(),
+      env.DB.prepare(`SELECT strftime('${fmt}', r.trained_at) AS k, COUNT(*) AS n, SUM(r.accepted) AS acc FROM learning_runs r ${mk ? 'JOIN symbols s ON s.symbol = r.symbol AND s.market = ?' : ''} WHERE r.trained_at >= datetime('now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
+      env.DB.prepare(`SELECT strftime('${fmt}', h.closed_at, 'unixepoch') AS k, COUNT(*) AS n, SUM(CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END) AS up FROM signal_history h ${mk ? 'JOIN symbols s ON s.symbol = h.symbol AND s.market = ?' : ''} WHERE h.outcome IS NOT NULL AND h.closed_at >= strftime('%s', 'now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
+    ]);
+    const map = new Map<string, any>();
+    const get = (k: string) => map.get(k) ?? (map.set(k, { k, changes: 0, live: 0, runs: 0, accepted: 0, outcomes: 0, right: 0 }), map.get(k));
+    for (const r of c.results) { const e = get(r.k); e.changes += r.n; if (r.kind === 'live') e.live += r.n; }
+    for (const r of l.results) { const e = get(r.k); e.runs += r.n; e.accepted += r.acc ?? 0; }
+    for (const r of o.results) { const e = get(r.k); e.outcomes += r.n; e.right += r.up ?? 0; }
+    return [...map.values()].sort((a, b) => (a.k < b.k ? 1 : -1)).slice(0, n);
+  };
+  const [changes, minute, hour, day, week, month, lw, onl, syms, lastSig] = await Promise.all([
+    env.DB.prepare(`SELECT id, at, scope, kind, title, before, after, result FROM algo_changes ${scopeSql} ORDER BY at DESC, id DESC LIMIT 80`).bind(...sb).all<any>(),
+    bucket('%Y-%m-%d %H:%M', '-60 minutes', 60),
+    bucket('%Y-%m-%d %H:00', '-48 hours', 48),
+    bucket('%Y-%m-%d', '-30 days', 30),
+    bucket('%Y-W%W', '-84 days', 12),
+    bucket('%Y-%m', '-365 days', 12),
+    env.DB.prepare(`SELECT l.symbol, s.name, s.market, l.weights, l.accepted, l.stats, l.trained_at FROM learned_weights l JOIN symbols s ON s.symbol = l.symbol WHERE s.active = 1 ${mk ? 'AND s.market = ?' : ''}`).bind(...(mk ? [mk] : [])).all<any>(),
+    env.DB.prepare('SELECT scope, adj, n, wins, pnl, last, updated_at FROM online_weights').all<any>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE active = 1 ${mk ? 'AND market = ?' : ''}`).bind(...(mk ? [mk] : [])).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n, MAX(g.generated_at) AS last FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE g.generated_at > ? ${mk ? 'AND s.market = ?' : ''}`).bind(nowSec() - 3600, ...(mk ? [mk] : [])).first<{ n: number; last: number }>(),
+  ]);
+  const online = new Map(onl.results.map((r) => [r.scope, { adj: JSON.parse(r.adj || '{}'), n: r.n, wins: r.wins, pnl: r.pnl, last: r.last, at: r.updated_at }]));
+  const profiles = lw.results.map((r) => {
+    const st = (() => { try { return JSON.parse(r.stats || '{}'); } catch { return {}; } })();
+    const base = r.accepted ? JSON.parse(r.weights || '{}') : {};
+    const so = online.get(r.symbol), mo = online.get(r.market);
+    const w = combineWeights(base, (so as any) ?? null, (mo as any) ?? null) ?? {};
+    const facs = Object.keys(FACTOR_CATS).map((k) => {
+      const c = (st.cats ?? []).find((x: any) => x.cat === k);
+      return { k, label: (FACTOR_CATS as any)[k], w: (w as any)[k] ?? 1, ci: base[k] ?? 1, live: so && so.n >= 3 ? so.adj[k] ?? 1 : 1, hit: c?.hitRate ?? null, n: c?.n ?? 0 };
+    });
+    const moved = facs.filter((f) => Math.abs(f.w - 1) >= 0.05).sort((a, b) => Math.abs(b.w - 1) - Math.abs(a.w - 1));
+    return {
+      symbol: r.symbol, name: r.name, market: r.market, accepted: !!r.accepted, trainedAt: r.trained_at,
+      test: st.test ? { base: st.test.base ?? null, learned: st.test.learned ?? null } : null,
+      samples: st.samples ?? null, note: st.note ?? '',
+      up: moved.filter((f) => f.w > 1).slice(0, 4), down: moved.filter((f) => f.w < 1).slice(0, 4),
+      best: facs.filter((f) => f.hit != null && f.n >= 10 && f.hit > 50).sort((a, b) => b.hit - a.hit).slice(0, 2),
+      worst: facs.filter((f) => f.hit != null && f.n >= 10 && f.hit < 50).sort((a, b) => a.hit - b.hit).slice(0, 2),
+      live: so ? { n: so.n, wins: so.wins, pnl: so.pnl, last: so.last } : null,
+      unique: moved.length,
+    };
+  }).sort((a, b) => b.unique - a.unique);
+  return json({
+    market: mk || 'SEMUA',
+    now: { analysesLastHour: lastSig?.n ?? 0, lastAnalysis: lastSig?.last ?? null, symbols: syms?.n ?? 0, specialized: profiles.filter((p) => p.accepted || p.live?.n).length },
+    marketOnline: mk ? online.get(mk) ?? null : null,
+    timeline: { minute, hour, day, week, month },
+    changes: changes.results,
+    profiles,
   });
 });
 

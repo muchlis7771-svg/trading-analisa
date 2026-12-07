@@ -9,6 +9,7 @@ import { marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { archiveIntraday } from './archive.ts';
+import { changeStmt, describeDiff, weightDiff } from './evolution.ts';
 import { applyOutcome, combineWeights, emptyOnline, type OnlineState } from './analysis/online.ts';
 import { ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { detectEventRisk, type Regime } from './analysis/regime.ts';
@@ -447,13 +448,16 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       st = applyOutcome(st, h.action as 'BUY' | 'SELL', pts, pnl, label);
       mk = applyOutcome(mk, h.action as 'BUY' | 'SELL', pts, pnl, label);
     }
-    for (const [scope, v] of [[s.symbol, st], [s.market, mk]] as const)
+    for (const [scope, v] of [[s.symbol, st], [s.market, mk]] as const) {
+      const d = weightDiff(on.get(scope)?.adj ?? {}, v.adj, 0.005);
+      if (d.length) stmts.push(changeStmt(env, { scope, kind: 'live', title: `${scope === s.market ? 'Pasar ' + scope : scope}: belajar dari hasil live (${v.last})`, ...describeDiff(d), result: `${v.n} hasil live, menang ${v.n ? Math.round((v.wins / v.n) * 100) : 0}%, total ${v.pnl}%` }));
       stmts.push(
         env.DB.prepare(
           `INSERT INTO online_weights (scope, adj, n, wins, pnl, last, updated_at) VALUES (?,?,?,?,?,?, datetime('now'))
            ON CONFLICT(scope) DO UPDATE SET adj = excluded.adj, n = excluded.n, wins = excluded.wins, pnl = excluded.pnl, last = excluded.last, updated_at = excluded.updated_at`,
         ).bind(scope, JSON.stringify(v.adj), v.n, v.wins, v.pnl, v.last),
       );
+    }
   }
   await env.DB.batch(stmts);
   return sig;

@@ -419,3 +419,16 @@ test('target chances: +2% hit before -1% stop, break-even includes fee', async (
   assert.equal(breakEven(2, 'IDX'), 46.7);
   assert.ok(chanceNow(t, null, 2)!.p > 90);
 });
+
+import { marketChanges, symbolChange, weightDiff } from '../src/evolution.ts';
+test('evolusi: catat bobot & parameter yang berubah', () => {
+  assert.deepEqual(weightDiff({ rsi: 1 }, { rsi: 1.02 }), []);
+  assert.equal(weightDiff({ rsi: 1 }, { rsi: 1.2, macd: 0.8 }).length, 2);
+  const c = symbolChange('BBCA.JK', { weights: {}, accepted: 0 }, { weights: { rsi: 1.3 }, accepted: 1, test: { base: { trades: 10, winRate: 40, totalPnlPct: -2 }, learned: { trades: 9, winRate: 55, totalPnlPct: 3 } } });
+  assert.ok(c && c.title.includes('lolos uji') && c.after!.includes('▲') && c.result!.includes('55%'));
+  assert.equal(symbolChange('X', { weights: { rsi: 1.3 }, accepted: 1 }, { weights: { rsi: 1.31 }, accepted: 1 }), null);
+  const r = { accepted: true, dailyAtrFrac: 0.4, rewardRisk: 1.5, exitMode: 'fixed', test: {} };
+  assert.equal(marketChanges({ risk: r }, { risk: { ...r, test: { x: 1 } } }).length, 0);
+  const m = marketChanges({ risk: r }, { risk: { ...r, rewardRisk: 1.2 } });
+  assert.equal(m.length, 1); assert.ok(m[0].before!.includes('target (×risiko): 1.5') && m[0].after!.includes('1.2'));
+});
