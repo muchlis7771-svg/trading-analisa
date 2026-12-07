@@ -107,7 +107,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     stmts.push(env.DB.prepare("DELETE FROM learning_runs WHERE trained_at < datetime('now', '-400 days')"));
     const rp = j.riskParams;
     if (rp && typeof rp.dailyAtrFrac === 'number' && rp.dailyAtrFrac >= 0.2 && rp.dailyAtrFrac <= 1.5 && typeof rp.rewardRisk === 'number' && rp.rewardRisk >= 1 && rp.rewardRisk <= 3)
-      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('risk_params', ?, ?)").bind(JSON.stringify({ accepted: !!rp.accepted, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk, test: rp.test ?? null, trainedAt: j.trainedAt }), nowSec()));
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('risk_params', ?, ?)").bind(JSON.stringify({ accepted: !!rp.accepted, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk, exitMode: ['partial', 'trail'].includes(rp.exitMode) ? rp.exitMode : 'fixed', test: rp.test ?? null, trainedAt: j.trainedAt }), nowSec()));
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));
     await env.DB.batch(stmts);

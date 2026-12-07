@@ -120,25 +120,26 @@ for (const h of ['day', 'hour'] as const)
 let riskParams: any = null;
 {
   const items = [...pool.day.IDX.map((x) => ({ ...x, m: 'IDX' as const })), ...pool.day.US.map((x) => ({ ...x, m: 'US' as const }))];
-  const evalP = (frac: number, rr: number, part: 'train' | 'test') => {
+  const evalP = (frac: number, rr: number, part: 'train' | 'test', exitMode: 'fixed' | 'partial' | 'trail' = 'fixed') => {
     let t = 0, w = 0, p = 0;
     for (const it of items) {
       if (it.bars.length < 100) continue;
       const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
-      const r = backtest(it.bars, it.daily, it.m, { ...PROFILES.day, dailyAtrFrac: frac, rewardRisk: rr }, undefined, { weights: it.weights, delayBars: 1, fillBars: 2, ...(part === 'train' ? { toTs: cut } : { fromTs: cut }) });
+      const r = backtest(it.bars, it.daily, it.m, { ...PROFILES.day, dailyAtrFrac: frac, rewardRisk: rr }, undefined, { weights: it.weights, delayBars: 1, fillBars: 2, exitMode, ...(part === 'train' ? { toTs: cut } : { fromTs: cut }) });
       t += r.trades; w += r.wins; p += r.totalPnlPct;
     }
     return { trades: t, winRate: t ? Math.round((w / t) * 1000) / 10 : 0, pnl: Math.round(p * 100) / 100, exp: t ? Math.round((p / t) * 1000) / 1000 : null };
   };
-  let best = { frac: 0.4, rr: 1.5 }, bestTrain = evalP(0.4, 1.5, 'train');
+  let best = { frac: 0.4, rr: 1.5, exit: 'fixed' as 'fixed' | 'partial' | 'trail' }, bestTrain = evalP(0.4, 1.5, 'train');
   const std = bestTrain;
-  for (const frac of [0.4, 0.55, 0.7, 0.85, 1.0]) for (const rr of [1.2, 1.5, 2]) {
-    const r = evalP(frac, rr, 'train');
-    if (r.trades >= 50 && r.exp !== null && (bestTrain.exp === null || r.exp > bestTrain.exp)) { best = { frac, rr }; bestTrain = r; }
+  for (const frac of [0.4, 0.55, 0.7, 0.85, 1.0]) for (const rr of [1.2, 1.5, 2]) for (const exit of ['fixed', 'partial', 'trail'] as const) {
+    const r = evalP(frac, rr, 'train', exit);
+    if (r.trades >= 50 && r.exp !== null && (bestTrain.exp === null || r.exp > bestTrain.exp)) { best = { frac, rr, exit }; bestTrain = r; }
   }
-  const stdTest = evalP(0.4, 1.5, 'test'), bestTest = evalP(best.frac, best.rr, 'test');
-  const accepted = (best.frac !== 0.4 || best.rr !== 1.5) && bestTest.trades >= 30 && bestTest.exp !== null && stdTest.exp !== null && bestTest.exp > stdTest.exp + 0.05 && bestTest.pnl > stdTest.pnl;
-  riskParams = { accepted, dailyAtrFrac: accepted ? best.frac : 0.4, rewardRisk: accepted ? best.rr : 1.5, test: { standard: stdTest, chosen: bestTest }, train: { standard: std, chosen: bestTrain }, candidate: best };
+  const stdTest = evalP(0.4, 1.5, 'test'), bestTest = evalP(best.frac, best.rr, 'test', best.exit);
+  for (const exit of ['fixed', 'partial', 'trail'] as const) console.log(`  cara keluar ${exit} (standar jarak): uji data baru ${JSON.stringify(evalP(0.4, 1.5, 'test', exit))}`);
+  const accepted = (best.frac !== 0.4 || best.rr !== 1.5 || best.exit !== 'fixed') && bestTest.trades >= 30 && bestTest.exp !== null && stdTest.exp !== null && bestTest.exp > stdTest.exp + 0.05 && bestTest.pnl > stdTest.pnl;
+  riskParams = { accepted, dailyAtrFrac: accepted ? best.frac : 0.4, rewardRisk: accepted ? best.rr : 1.5, exitMode: accepted ? best.exit : 'fixed', test: { standard: stdTest, chosen: bestTest }, train: { standard: std, chosen: bestTrain }, candidate: best };
   console.log(`SETEL STOP/TARGET: ${accepted ? 'DIPAKAI' : 'tetap standar'} kandidat ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
 }
 writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams }));

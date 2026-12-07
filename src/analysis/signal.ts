@@ -562,6 +562,10 @@ export function backtest(
     delayBars?: number;
     /** Lama antrian beli berlaku (bar); batal bila tidak terisi atau harga sudah lari di atas batas. */
     fillBars?: number;
+    /** Cara keluar: fixed = target/stop tetap; partial = jual 50% di +1R lalu stop ke harga beli; trail = stop mengikuti harga tertinggi. */
+    exitMode?: 'fixed' | 'partial' | 'trail';
+    /** Bila diisi: catat gerak terbaik tiap transaksi (dalam R) untuk analisa. */
+    mfe?: number[];
   } = {},
 ): BacktestResult {
   const s = opts.series ?? buildSeries(intraday, daily, market);
@@ -600,27 +604,43 @@ export function backtest(
       if (filled < 0) { i = from; continue; }
       start = filled - 1; // pemeriksaan stop/target mulai dari bar terisi (konservatif)
     }
+    const mode = long ? opts.exitMode ?? 'fixed' : 'fixed';
+    const risk = Math.abs(entryPx - sig.stopLoss);
+    let stop = sig.stopLoss;
+    let banked = 0; // bagian yang sudah dijual (0 atau 0,5) & harganya
+    let bankedPx = 0;
+    let best = entryPx; // harga terbaik sejak masuk (untuk trailing & MFE)
     let j = start + 1;
     for (; j < intraday.length && j <= start + maxHold; j++) {
       const b = intraday[j];
       // Konservatif: jika stop dan target tersentuh di bar yang sama, anggap stop.
-      if (long ? b.low <= sig.stopLoss : b.high >= sig.stopLoss) {
-        exit = sig.stopLoss;
+      if (long ? b.low <= stop : b.high >= stop) {
+        exit = stop;
         outcome = 'stop';
         break;
       }
       // Di bar tempat antrian terisi, urutan harga dalam bar tidak diketahui: target tidak dihitung (konservatif).
       if (opts.delayBars && j === start + 1) continue;
+      best = long ? Math.max(best, b.high) : Math.min(best, b.low);
       if (long ? b.high >= sig.target : b.low <= sig.target) {
         exit = sig.target;
         outcome = 'target';
         break;
       }
+      if (mode === 'partial' && !banked && b.high >= entryPx + risk) {
+        // Ambil untung 50% di +1R, sisa: stop pindah ke harga beli (tidak bisa rugi lagi selain biaya).
+        banked = 0.5; bankedPx = entryPx + risk; stop = entryPx;
+      }
+      if (mode === 'trail' && best - risk > stop && best >= entryPx + risk) stop = best - risk; // stop mengikuti harga tertinggi
     }
     if (outcome === 'expired') {
       j = Math.min(j, intraday.length - 1);
       exit = intraday[j].close;
     }
+    opts.mfe?.push(risk > 0 ? (long ? best - entryPx : entryPx - best) / risk : 0);
+    const restPx = exit;
+    if (banked) exit = bankedPx * banked + restPx * (1 - banked);
+    if (banked && outcome === 'stop') outcome = 'expired'; // sebagian untung, sisanya impas
     const gross = long ? (exit - entryPx) / entryPx : (entryPx - exit) / entryPx;
     trades.push({ ts: intraday[i].ts, action: sig.action, entry: entryPx, exit, outcome, pnlPct: gross * 100 - feePct });
     i = j + 1;
