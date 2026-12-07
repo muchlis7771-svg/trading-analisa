@@ -1,14 +1,14 @@
 import { analyze, PROFILES } from './analysis/signal.ts';
 import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
-import { fetchChart, fetchChartCached } from './data/yahoo.ts';
+import { fetchChart, fetchChartCached, fetchSpark } from './data/yahoo.ts';
 import { archiveStats } from './archive.ts';
 import { analyzeSymbol, loadOnline, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
-import { runScanner } from './scanner.ts';
+import { runScanner, UNIVERSE } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
-import { audit, body, Env, HttpError, json } from './lib/http.ts';
+import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
 
 type Handler = (req: Request, env: Env, ctx: AuthContext | null, params: Record<string, string>, ec: ExecutionContext) => Promise<Response>;
@@ -125,6 +125,25 @@ route('GET', '/api/scanner', async (req, env, ctx) => {
   requireFeature(ctx, featureForMarket(market));
   const data: any = await runScanner(env, market);
   return json({ ...data, marketOpen: marketOpen(market) });
+});
+
+// Harga penutupan harian 2 tahun untuk semua saham pemindai (strategi siap pakai dihitung di HP).
+route('GET', '/api/strategies/data', async (req, env, ctx) => {
+  const market = (new URL(req.url).searchParams.get('market') ?? 'IDX').toUpperCase() === 'US' ? 'US' : 'IDX';
+  requireFeature(ctx, featureForMarket(market));
+  const key = 'strat_' + market;
+  const hit = await env.DB.prepare('SELECT data, updated_at FROM market_context WHERE key = ?').bind(key).first<{ data: string; updated_at: number }>();
+  const maxAge = marketOpen(market) ? 15 * 60 : 6 * 3600;
+  if (hit && nowSec() - hit.updated_at < maxAge) return new Response(hit.data, { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+  const syms = [...new Set([...(await env.DB.prepare('SELECT symbol FROM symbols WHERE active = 1 AND market = ?').bind(market).all<{ symbol: string }>()).results.map((r) => r.symbol), ...UNIVERSE[market]])];
+  const series: any[] = [];
+  for (let i = 0; i < syms.length; i += 20) {
+    try { series.push(...(await fetchSpark(syms.slice(i, i + 20), '2y', '1d')).map((s) => ({ symbol: s.symbol, last: s.ts[s.ts.length - 1] ?? null, close: s.close.map((c) => Math.round(c * 100) / 100) }))); } catch { /* sebagian gagal: pakai yang ada */ }
+  }
+  if (!series.length && hit) return new Response(hit.data, { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+  const body = JSON.stringify({ market, generatedAt: nowSec(), series });
+  await env.DB.prepare('INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES (?, ?, ?)').bind(key, body, nowSec()).run();
+  return new Response(body, { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
 });
 
 route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {

@@ -8,3 +8,4 @@ export { intradayProfile, projectNextDay } from '../analysis/forecast.ts';
 export { exchangeOffset, exchangeLocal, isTradingDay, nextTradingDay, marketStatus, sessions, dateLabel, CALENDAR_UNTIL } from '../analysis/calendar.ts';
 export { foreignStats } from '../analysis/foreign.ts';
 export { learnWeights } from '../analysis/learn.ts';
+export { runStrategies, STRATEGIES, HOLD_DAYS } from '../analysis/strategies.ts';

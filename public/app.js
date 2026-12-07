@@ -940,12 +940,43 @@ async function viewStock(symbol) {
 // ===== Pemindai: saham yang sedang bergerak kuat =====
 let scanTimer = null;
 let scanMarket = 'IDX';
+/** Strategi pemindai siap pakai + uji jujur 1–2 tahun (dihitung di HP dari harga penutupan harian). */
+async function renderStrategies(market) {
+  const el = document.getElementById('strats');
+  if (!el) return;
+  try {
+    const d = await api('/strategies/data?market=' + market);
+    const res = JT.runStrategies(d.series, market);
+    const tracked = new Set((await api('/public/symbols').catch(() => [])).map((x) => x.symbol));
+    const card = (x) => {
+      const t = x.test;
+      const verdict = t.n < 30 ? '<span class="muted">sampel uji masih sedikit</span>' : t.better ? '<span class="up">✅ lebih baik dari rata-rata pasar</span>' : '<span class="down">⚠️ tidak lebih baik dari rata-rata pasar</span>';
+      return `<details class="card" style="margin:8px 0"><summary><b>${x.icon} ${esc(x.name)}</b> · ${x.matches.length} saham cocok hari ini · ${verdict}</summary>
+        <p class="small">${esc(x.desc)}</p>
+        <p class="small">Uji ${d.series.length} saham, ±2 tahun: ${t.n} kali muncul. Naik ${JT.HOLD_DAYS} hari bursa kemudian (setelah biaya): <b>${t.winRate === null ? '–' : fmt(t.winRate) + '%'}</b>, rata² <b class="${t.avgRetPct > 0 ? 'up' : 'down'}">${t.avgRetPct === null ? '–' : sgn(t.avgRetPct)}</b>. Dasar (semua hari): ${t.baseWinRate === null ? '–' : fmt(t.baseWinRate) + '%'}, rata² ${t.baseAvgPct === null ? '–' : sgn(t.baseAvgPct)}.</p>
+        ${x.matches.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>20 hari</th><th>RSI</th></tr></thead><tbody>${x.matches
+          .map((m) => `<tr ${tracked.has(m.symbol) ? `class="click" onclick="location.hash='#/stock/${encodeURIComponent(m.symbol)}'"` : ''}><td><b>${esc(m.symbol.replace('.JK', ''))}</b>${tracked.has(m.symbol) ? ' →' : ''}</td><td>${fmt(m.price)}</td><td class="${m.chg20 >= 0 ? 'up' : 'down'}">${sgn(m.chg20)}</td><td>${m.rsi}</td></tr>`)
+          .join('')}</tbody></table></div>` : '<p class="muted small">Tidak ada saham yang cocok di penutupan terakhir.</p>'}
+      </details>`;
+    };
+    const sorted = res.slice().sort((a, b) => (b.test.better - a.test.better) || ((b.test.avgRetPct ?? -99) - (a.test.avgRetPct ?? -99)));
+    el.innerHTML = `<h2>🧭 Strategi siap pakai</h2>
+      <p class="small muted" style="margin-top:0">Berdasarkan harga penutupan harian (data per ${esc(devTime(d.generatedAt))}). Setiap strategi diuji jujur: diurutkan dari yang hasil ujinya paling baik. Ini untuk menyaring kandidat, bukan perintah beli; cek halaman saham & Mode Ketat sebelum masuk.</p>
+      ${sorted.map(card).join('')}
+      <p class="small muted">Belum tersedia karena butuh data berbayar: orderbook (antrian beli/jual), ringkasan broker, dan done detail. Valuasi (PE, dividen) belum ada sumber gratis yang stabil.</p>`;
+  } catch (e) {
+    el.innerHTML = `<h2>🧭 Strategi siap pakai</h2><p class="muted">Gagal memuat: ${esc(e.message)}</p>`;
+  }
+}
+
 async function viewScanner() {
   clearInterval(scanTimer);
   if (!has('signals_idx')) scanMarket = 'US';
   $app.innerHTML = `<h1>📡 Pemindai saham</h1>
     <div class="tabs">${has('signals_idx') ? `<button data-m="IDX" class="${scanMarket === 'IDX' ? '' : 'ghost'}">IDX</button>` : ''}${has('signals_global') ? `<button data-m="US" class="${scanMarket === 'US' ? '' : 'ghost'}">AS</button>` : ''}</div>
-    <div id="scan"><p class="muted">Memindai…</p></div>`;
+    <div id="scan"><p class="muted">Memindai…</p></div>
+    <div id="strats" class="card"><h2>🧭 Strategi siap pakai</h2><p class="muted">Menghitung dari riwayat harian semua saham…</p></div>`;
+  renderStrategies(scanMarket);
   $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { scanMarket = b.dataset.m; viewScanner(); }));
   let colDay = 'Hari ini', col30 = '30 mnt';
   const table = (rows, kind) =>
