@@ -133,10 +133,18 @@ let riskParams: any = null;
   };
   let best = { frac: 0.4, rr: 1.5, exit: 'fixed' as 'fixed' | 'partial' | 'trail' }, bestTrain = evalP(0.4, 1.5, 'train');
   const std = bestTrain;
+  const cands: { frac: number; rr: number; exit: 'fixed' | 'partial' | 'trail'; r: ReturnType<typeof evalP> }[] = [];
   for (const frac of [0.4, 0.55, 0.7, 0.85, 1.0]) for (const rr of [0.8, 1.0, 1.2, 1.5, 2]) for (const exit of ['fixed', 'partial', 'trail'] as const) {
     const r = evalP(frac, rr, 'train', exit);
+    cands.push({ frac, rr, exit, r });
     if (r.trades >= 50 && r.exp !== null && (bestTrain.exp === null || r.exp > bestTrain.exp)) { best = { frac, rr, exit }; bestTrain = r; }
   }
+  // Pengguna ingin target lebih sering tercapai: di antara setelan yang hasil latihnya hampir sama baiknya
+  // (selisih rata-rata ≤0,02% per transaksi), pilih yang paling sering kena target. Tetap harus lolos uji data baru.
+  const topExp = bestTrain.exp;
+  for (const c of cands)
+    if (c.r.trades >= 50 && c.r.exp !== null && topExp !== null && c.r.exp >= topExp - 0.02 && c.r.targetRate >= bestTrain.targetRate + 5) { best = { frac: c.frac, rr: c.rr, exit: c.exit }; bestTrain = c.r; }
+  for (const c of cands.filter((c) => c.frac === 0.4)) console.log(`  latih ${c.rr}R ${c.exit}: ${JSON.stringify(c.r)}`);
   const stdTest = evalP(0.4, 1.5, 'test'), bestTest = evalP(best.frac, best.rr, 'test', best.exit);
   for (const rr of [0.8, 1.0, 1.2, 1.5]) for (const exit of ['fixed', 'partial'] as const) console.log(`  TARGET ${rr}R ${exit}: uji data baru ${JSON.stringify(evalP(0.4, rr, 'test', exit))}`);
   for (const exit of ['fixed', 'partial', 'trail'] as const) console.log(`  cara keluar ${exit} (standar jarak): uji data baru ${JSON.stringify(evalP(0.4, 1.5, 'test', exit))}`);
