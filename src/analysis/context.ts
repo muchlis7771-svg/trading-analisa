@@ -13,6 +13,8 @@ export interface MarketContext {
   eventRisk?: EventRisk; // risiko peristiwa dari berita 24 jam (krisis, demo, perang, pemilu...)
   ihsgUp?: boolean | null; // IHSG di atas EMA20 harian
   spxUp?: boolean | null; // S&P 500 di atas EMA20 harian
+  btc?: { price: number; changePct: number; up: boolean | null } | null; // Bitcoin harian
+  macroCrypto?: number; // sentimen berita kripto -1..1
 }
 
 const f = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
@@ -39,6 +41,17 @@ export function contextScore(market: Market, c: MarketContext | null): ExtraScor
       else if (c.usdidr.changePct < -0.3) add(3, `Rupiah menguat (USD/IDR ${f(c.usdidr.changePct)})`);
     }
     if (Math.abs(c.macroId) > 0.15) add(Math.round(c.macroId * 5), `Berita ekonomi dalam negeri cenderung ${c.macroId > 0 ? 'positif' : 'negatif'}`);
+    if (Math.abs(c.macroGlobal) > 0.15) add(Math.round(c.macroGlobal * 3), `Berita ekonomi global cenderung ${c.macroGlobal > 0 ? 'positif' : 'negatif'}`);
+  } else if (market === 'CRYPTO') {
+    if (c.btc) {
+      if (c.btc.changePct > 2) add(4, `Bitcoin naik ${f(c.btc.changePct)} dalam 24 jam: pasar kripto sedang kuat`);
+      else if (c.btc.changePct < -2) add(-4, `Bitcoin turun ${f(c.btc.changePct)} dalam 24 jam: pasar kripto sedang lemah`);
+      if (c.btc.up === false) add(-3, 'Bitcoin di bawah rata-rata 20 hari (tren turun)');
+      else if (c.btc.up === true) add(2, 'Bitcoin di atas rata-rata 20 hari (tren naik)');
+    }
+    if (c.spx && Math.abs(c.spx.lastDayPct) > 1) add(c.spx.lastDayPct > 0 ? 2 : -2, `Saham AS ${c.spx.lastDayPct > 0 ? 'naik' : 'turun'} ${f(c.spx.lastDayPct)} (selera risiko global)`);
+    if (c.vix && c.vix.price > 25) add(-3, `VIX tinggi (${c.vix.price.toFixed(1)}): investor global sedang takut`);
+    if (c.macroCrypto !== undefined && Math.abs(c.macroCrypto) > 0.15) add(Math.round(c.macroCrypto * 5), `Berita kripto cenderung ${c.macroCrypto > 0 ? 'positif' : 'negatif'}`);
     if (Math.abs(c.macroGlobal) > 0.15) add(Math.round(c.macroGlobal * 3), `Berita ekonomi global cenderung ${c.macroGlobal > 0 ? 'positif' : 'negatif'}`);
   } else {
     if (c.spx) {

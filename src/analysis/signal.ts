@@ -11,7 +11,8 @@ import { detectPatterns, patternScore } from './patterns.ts';
 import type { Pattern } from './patterns.ts';
 import type { Bar } from './indicators.ts';
 
-export type Market = 'IDX' | 'US';
+export type Market = 'IDX' | 'US' | 'CRYPTO';
+export const marketOf = (sym: string): Market => (sym.endsWith('.JK') ? 'IDX' : sym.endsWith('-USD') ? 'CRYPTO' : 'US');
 export type Action = 'BUY' | 'SELL' | 'HOLD';
 
 export interface Signal {
@@ -34,9 +35,9 @@ export interface Signal {
   factorPts: Partial<Record<FactorCat, number>>;
 }
 
-export const MARKET_UTC_OFFSET: Record<Market, number> = { IDX: 7, US: -5 };
+export const MARKET_UTC_OFFSET: Record<Market, number> = { IDX: 7, US: -5, CRYPTO: 0 };
 /** Perkiraan jumlah bar 15 menit dalam satu hari bursa. */
-export const BARS_PER_DAY: Record<Market, number> = { IDX: 24, US: 26 };
+export const BARS_PER_DAY: Record<Market, number> = { IDX: 24, US: 26, CRYPTO: 96 };
 
 /**
  * Profil horizon trading.
@@ -60,12 +61,13 @@ export interface Profile {
 }
 export const PROFILES: Record<'day' | 'hour', Profile> = {
   day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY, threshold: 35, minAgreement: 65 },
-  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12 }, threshold: 50, minAgreement: 65 },
+  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12, CRYPTO: 12 }, threshold: 50, minAgreement: 65 },
 };
 
 const REWARD_RISK = 1.5;
 /** Perkiraan biaya beli+jual (%) termasuk pajak; IDX ±0,35-0,45% di kebanyakan sekuritas. */
-export const ROUND_TRIP_FEE_PCT: Record<Market, number> = { IDX: 0.4, US: 0.05 };
+/** Kripto: perkiraan biaya taker beli+jual di exchange lokal (±0,3%). */
+export const ROUND_TRIP_FEE_PCT: Record<Market, number> = { IDX: 0.4, US: 0.05, CRYPTO: 0.3 };
 
 /** Fraksi harga (tick size) BEI. */
 export function idxTick(price: number): number {
@@ -82,7 +84,10 @@ export function roundPrice(price: number, market: Market, mode: 'up' | 'down'): 
     return mode === 'up' ? Math.ceil(price / t) * t : Math.floor(price / t) * t;
   }
   const f = mode === 'up' ? Math.ceil : Math.floor;
-  return f(price * 100) / 100;
+  // Kripto bisa sangat murah (mis. DOGE, SHIB): pakai 4 angka penting.
+  const dec = market === 'CRYPTO' ? Math.max(2, 4 - Math.floor(Math.log10(Math.max(price, 1e-9)))) : 2;
+  const k = 10 ** Math.min(dec, 10);
+  return f(price * k) / k;
 }
 
 export interface Series {
@@ -444,7 +449,7 @@ export function evaluateAt(
 
   // Rencana trading: risiko = maks(k x ATR intraday, f x ATR harian), minimal 2 tick
   const dAtr = di >= 0 ? d.atr14[di] : NaN;
-  const minRisk = s.market === 'IDX' ? 2 * idxTick(price) : 0.02;
+  const minRisk = s.market === 'IDX' ? 2 * idxTick(price) : s.market === 'CRYPTO' ? price * 0.002 : 0.02;
   const risk = Math.max(profile.riskAtr * a, ok(dAtr) ? profile.dailyAtrFrac * dAtr : 0, minRisk);
   // Filter biaya: jika potensi untung ke target kurang dari 2x biaya transaksi, tidak layak.
   const rewardPct = ((risk * (profile.rewardRisk ?? REWARD_RISK)) / price) * 100;

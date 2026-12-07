@@ -4,7 +4,7 @@
 // belum diperbarui lebih dulu).
 
 import type { Bar } from './analysis/indicators.ts';
-import { analyze, PROFILES, type Profile } from './analysis/signal.ts';
+import { analyze, marketOf, PROFILES, type Profile } from './analysis/signal.ts';
 import { marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
@@ -129,14 +129,15 @@ export async function updateContext(env: Env, force = false): Promise<number> {
   let fetches = 0;
   const prev = await getStored(env, 'markets');
   if (force || !prev || nowSec() - prev.updated_at > CONTEXT_EVERY_MIN * 60) {
-    const [ihsg, spx, idr, vix, ihsgD] = await Promise.allSettled([
+    const [ihsg, spx, idr, vix, ihsgD, btcD] = await Promise.allSettled([
       fetchChart('^JKSE', '5m', '1d'),
       fetchChart('^GSPC', '1d', '3mo'),
       fetchChart('IDR=X', '1d', '5d'),
       fetchChart('^VIX', '1d', '5d'),
       fetchChart('^JKSE', '1d', '3mo'),
+      fetchChart('BTC-USD', '1d', '3mo'),
     ]);
-    fetches += 5;
+    fetches += 6;
     const out: any = { ...(prev?.data ?? {}) };
     if (ihsg.status === 'fulfilled' && ihsg.value.bars.length) {
       const b = ihsg.value.bars;
@@ -156,13 +157,18 @@ export async function updateContext(env: Env, force = false): Promise<number> {
     // Tren indeks: penutupan hari sebelumnya di atas EMA20 harian (dipakai filter masuk hasil uji mesin).
     if (ihsgD.status === 'fulfilled') out.ihsgUp = indexUpAt(ihsgD.value.bars, 'IDX', nowSec());
     if (spx.status === 'fulfilled') out.spxUp = indexUpAt(spx.value.bars, 'US', nowSec());
+    // Bitcoin: penggerak utama seluruh pasar kripto (dipakai untuk altcoin & filter tren kripto).
+    if (btcD.status === 'fulfilled' && btcD.value.bars.length > 2) {
+      const b = btcD.value.bars;
+      out.btc = { price: b[b.length - 1].close, changePct: pct(b[b.length - 1].close, b[b.length - 2].close), up: indexUpAt(b, 'CRYPTO', nowSec()) };
+    }
     const vx = dayChange(vix);
     if (vx) out.vix = { price: vx.price };
     await putStored(env, 'markets', out);
   }
   const news = await getStored(env, 'macro_news_at');
   if (force || !news || nowSec() - news.updated_at > MACRO_NEWS_EVERY_MIN * 60) {
-    for (const key of ['MACRO_ID', 'MACRO_GLOBAL', 'MACRO_POLITIK'] as const) {
+    for (const key of ['MACRO_ID', 'MACRO_GLOBAL', 'MACRO_POLITIK', 'MACRO_CRYPTO'] as const) {
       try {
         const items = await fetchMacroNews(key);
         fetches++;
@@ -185,7 +191,7 @@ export async function updateContext(env: Env, force = false): Promise<number> {
 export async function getContext(env: Env): Promise<MarketContext | null> {
   const m = await getStored(env, 'markets');
   const sent = await env.DB.prepare(
-    "SELECT symbol, AVG(sentiment) AS s FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL') AND published_at > ? GROUP BY symbol",
+    "SELECT symbol, AVG(sentiment) AS s FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL','MACRO_CRYPTO') AND published_at > ? GROUP BY symbol",
   )
     .bind(nowSec() - 36 * 3600)
     .all<{ symbol: string; s: number }>();
@@ -208,6 +214,8 @@ export async function getContext(env: Env): Promise<MarketContext | null> {
     macroGlobal: Math.round(get('MACRO_GLOBAL') * 100) / 100,
     eventRisk,
     ihsgUp: m.data.ihsgUp ?? null,
+    btc: m.data.btc ?? null,
+    macroCrypto: Math.round(get('MACRO_CRYPTO') * 100) / 100,
     spxUp: m.data.spxUp ?? null,
   };
 }
@@ -298,7 +306,7 @@ export async function dayProfile(env: Env): Promise<Profile> {
 }
 
 export async function loadWeights(env: Env, symbol: string, ctx: MarketContext | null = null): Promise<Weights | null> {
-  const market = symbol.endsWith('.JK') ? 'IDX' : 'US';
+  const market = marketOf(symbol);
   const [r, on] = await Promise.all([
     env.DB.prepare('SELECT weights, accepted, stats FROM learned_weights WHERE symbol = ?').bind(symbol).first<{ weights: string; accepted: number; stats: string }>(),
     loadOnline(env, [symbol, market]),
@@ -340,7 +348,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     const f = ef ? JSON.parse(ef.data)?.[s.market] : null;
     if (f?.accepted && f.filters) {
       const fc = filterCtxAt(intraday, intraday.length - 1, s.market, null);
-      fc.indexUp = s.market === 'IDX' ? context?.ihsgUp ?? null : context?.spxUp ?? null;
+      fc.indexUp = s.market === 'IDX' ? context?.ihsgUp ?? null : s.market === 'CRYPTO' ? context?.btc?.up ?? null : context?.spxUp ?? null;
       const fail = filterChecks(f.filters, fc);
       if (fail.length) {
         sig.action = 'HOLD';
@@ -425,8 +433,10 @@ export interface IngestReport {
  */
 export async function runIngest(env: Env, force = false): Promise<IngestReport> {
   const report: IngestReport = { processed: [], errors: [], fetches: 0 };
-  const markets = (['IDX', 'US'] as Market[]).filter((m) => force || marketOpen(m));
-  // Cron jalan tiap menit. Saat semua bursa tutup, cukup bekerja tiap 5 menit (hemat kuota gratis).
+  const markets = (['IDX', 'US', 'CRYPTO'] as Market[]).filter((m) => force || marketOpen(m));
+  // Cron jalan tiap menit. Saat semua bursa saham tutup, cukup bekerja tiap 5 menit (hemat kuota gratis);
+  // kripto (24 jam) tetap diperbarui, tiap koin paling cepat tiap ±4 menit.
+  if (!force && !markets.some((m) => m !== 'CRYPTO') && new Date().getUTCMinutes() % 2 !== 0) return report;
   if (!force && !markets.length && new Date().getUTCMinutes() % 5 !== 0) return report;
   const rows = await env.DB.prepare(
     `SELECT symbol, name, market, last_intraday_at, last_daily_at, last_news_at, history_backfilled FROM symbols
@@ -472,7 +482,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
   let cost = 0;
   for (const s of rows.results) {
     if (cost >= batch || report.fetches >= FETCH_BUDGET - 3) break;
-    const needIntraday = markets.includes(s.market) || s.last_intraday_at === null;
+    const needIntraday = (markets.includes(s.market) && (s.market !== 'CRYPTO' || force || ageMin(s.last_intraday_at) >= 4)) || s.last_intraday_at === null;
     const needBackfill = !s.history_backfilled;
     const needDaily = needBackfill || ageMin(s.last_daily_at) > DAILY_EVERY_HOURS * 60;
     const needNews = ageMin(s.last_news_at) > NEWS_EVERY_MIN;

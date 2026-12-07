@@ -28,7 +28,7 @@ async function chart(symbol: string, interval: string, range: string): Promise<B
     .filter((b: Bar) => b.open != null && b.close != null && b.high != null && b.low != null);
 }
 
-const symbols: { symbol: string; market: 'IDX' | 'US' }[] = await (await fetch(SERVER + '/api/public/symbols')).json() as any;
+const symbols: { symbol: string; market: 'IDX' | 'US' | 'CRYPTO' }[] = await (await fetch(SERVER + '/api/public/symbols')).json() as any;
 /** Arsip 5 menit dari JTRADING (terus bertambah tiap hari) -> bar 15 menit, digabung dengan 60 hari dari Yahoo. */
 async function archive15m(symbol: string): Promise<Bar[]> {
   try {
@@ -57,9 +57,10 @@ const tally: Record<'day' | 'hour', Record<'n' | 'k' | 'nd' | 'kd', number[]>> =
 const add = (t: number[], r: { trades: number; wins: number; totalPnlPct: number }) => { t[0] += r.trades; t[1] += r.wins; t[2] += r.totalPnlPct; };
 const pick = (r: any) => ({ trades: r.trades, wins: r.wins, winRate: r.winRate, totalPnlPct: r.totalPnlPct, maxDrawdownPct: r.maxDrawdownPct });
 let failed = 0;
-const pool: Record<'day' | 'hour', Record<'IDX' | 'US', TuneInput[]>> = { day: { IDX: [], US: [] }, hour: { IDX: [], US: [] } };
+const pool: Record<'day' | 'hour', Record<'IDX' | 'US' | 'CRYPTO', TuneInput[]>> = { day: { IDX: [], US: [], CRYPTO: [] }, hour: { IDX: [], US: [], CRYPTO: [] } };
 // Indeks & VIX riwayat penuh untuk menandai kondisi pasar (krisis, bergejolak, tren turun, normal).
-const [jkse, gspc, vix] = await Promise.all([chart('^JKSE', '1d', 'max'), chart('^GSPC', '1d', 'max'), chart('^VIX', '1d', 'max')]);
+const [jkse, gspc, vix, btcFull] = await Promise.all([chart('^JKSE', '1d', 'max'), chart('^GSPC', '1d', 'max'), chart('^VIX', '1d', 'max'), chart('BTC-USD', '1d', 'max')]);
+const indexOf = (m: 'IDX' | 'US' | 'CRYPTO') => (m === 'IDX' ? jkse : m === 'CRYPTO' ? btcFull : gspc);
 console.log(`indeks: JKSE ${jkse.length} hari, S&P ${gspc.length} hari, VIX ${vix.length} hari`);
 for (const s of symbols) {
   try {
@@ -67,7 +68,7 @@ for (const s of symbols) {
     const intraday = merge(arch, yahoo15);
     const daily = full.slice(-520);
     const r: any = learnWeights(intraday, daily, s.market, PROFILES.day);
-    const d = learnDaily(full, s.market === 'IDX' ? jkse : gspc, vix, s.market);
+    const d = learnDaily(full, indexOf(s.market), vix, s.market);
     if (r) {
       if (d) r.daily = d;
       // Mode Ketat vs biasa (60 hari): 5 jam–1 hari (bar 15 menit) dan ±1 jam (bar 5 menit).
@@ -95,7 +96,7 @@ for (const s of symbols) {
 // supaya mesin belajar dari lebih banyak pola, bukan hanya 20 saham yang dipantau.
 const active = new Set(symbols.map((s) => s.symbol));
 let extra = 0;
-for (const m of ['IDX', 'US'] as const)
+for (const m of ['IDX', 'US', 'CRYPTO'] as const)
   for (const sym of UNIVERSE[m]) {
     if (active.has(sym)) continue;
     try {
@@ -105,12 +106,12 @@ for (const m of ['IDX', 'US'] as const)
     } catch (e) { console.error('tambahan', sym, String(e)); }
     await new Promise((res) => setTimeout(res, 500));
   }
-console.log(`data setelan: ${pool.day.IDX.length} saham IDX, ${pool.day.US.length} saham AS (${extra} tambahan dari daftar pemindai)`);
+console.log(`data setelan: ${pool.day.IDX.length} saham IDX, ${pool.day.US.length} saham AS, ${pool.day.CRYPTO.length} kripto (${extra} tambahan dari daftar pemindai)`);
 
 // Mesin menyetel sendiri aturan Mode Ketat per pasar & horizon (data tertunda 15 menit + antrian beli).
 const strictRules: any = { day: {}, hour: {} };
 for (const h of ['day', 'hour'] as const)
-  for (const m of ['IDX', 'US'] as const) {
+  for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
     if (pool[h][m].length < 3) continue;
     const t = tuneStrict(pool[h][m], m, h === 'day' ? PROFILES.day : PROFILES.hour, h === 'day' ? { delayBars: 1, fillBars: 2 } : { delayBars: 3, fillBars: 6 }, Math.max(15, pool[h][m].length));
     strictRules[h][m] = { rules: t.rules, accepted: t.accepted, tried: t.tried, train: t.train, test: t.test };
@@ -157,10 +158,10 @@ let riskParams: any = null;
 // Dipilih di 60% data awal, dipakai live hanya bila juga lebih baik di 40% data terakhir.
 let entryFilters: any = null;
 try {
-  const index: Record<'IDX' | 'US', Bar[]> = { IDX: await chart('^JKSE', '1d', '2y'), US: await chart('^GSPC', '1d', '2y') };
+  const index: Record<'IDX' | 'US' | 'CRYPTO', Bar[]> = { IDX: await chart('^JKSE', '1d', '2y'), US: await chart('^GSPC', '1d', '2y'), CRYPTO: btcFull.slice(-800) };
   const rp = riskParams?.accepted ? { dailyAtrFrac: riskParams.dailyAtrFrac, rewardRisk: riskParams.rewardRisk, exitMode: riskParams.exitMode } : { dailyAtrFrac: 0.4, rewardRisk: 1.5, exitMode: 'fixed' };
   entryFilters = {};
-  for (const m of ['IDX', 'US'] as const) {
+  for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
     const items = pool.day[m].filter((x) => x.bars.length >= 100);
     if (items.length < 3) continue;
     const evalF = (f: EntryFilters | null, part: 'train' | 'test') => {

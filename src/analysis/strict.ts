@@ -22,7 +22,7 @@ export const STRICT: StrictRules = {
   noDistribution: true,
   maxRsi: 70,
   minRewardFee: 3,
-  minDailyValue: { IDX: 5e9, US: 5e7 }, // Rp 5 miliar / US$ 50 juta per hari
+  minDailyValue: { IDX: 5e9, US: 5e7, CRYPTO: 5e7 }, // Rp 5 miliar / US$ 50 juta per hari
 };
 
 export interface StrictCheck { label: string; ok: boolean; detail: string }
@@ -92,8 +92,10 @@ export function positionSize(capital: number, entry: number, stop: number, marke
   const perShare = entry - stop;
   if (!(capital > 0) || !(perShare > 0)) return null;
   const riskMoney = (capital * riskPct) / 100;
-  let shares = Math.floor(riskMoney / perShare);
-  shares = Math.min(shares, Math.floor(capital / entry));
+  // Kripto bisa dibeli pecahan (mis. 0,0012 BTC).
+  const fl = (x: number) => (market === 'CRYPTO' ? Math.floor(x * 1e6) / 1e6 : Math.floor(x));
+  let shares = fl(riskMoney / perShare);
+  shares = Math.min(shares, fl(capital / entry));
   if (market === 'IDX') shares = Math.floor(shares / 100) * 100;
   return { shares, lots: market === 'IDX' ? shares / 100 : null, cost: shares * entry, maxLoss: shares * perShare, riskMoney };
 }

@@ -113,7 +113,8 @@ export function judgeToday(x: TodayInput): TodayResult {
 
 /** Jam bursa (jam lokal bursa) dan hari untuk mengelompokkan hasil sinyal. */
 export function exchangeSlot(ts: number, market: string) {
-  const off = market === 'IDX' ? 7 : estOffset(ts);
+  // Kripto dikelompokkan per jam WIB (lebih mudah dibaca pengguna Indonesia).
+  const off = market === 'IDX' || market === 'CRYPTO' ? 7 : estOffset(ts);
   const d = new Date((ts + off * 3600) * 1000);
   return { hour: d.getUTCHours(), weekday: d.getUTCDay(), month: d.getUTCMonth() + 1, year: d.getUTCFullYear() };
 }

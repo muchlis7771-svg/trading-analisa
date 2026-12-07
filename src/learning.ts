@@ -33,7 +33,7 @@ export function cleanStrictRules(x: any) {
   const lim = (v: any, lo: number, hi: number, d: number) => (typeof v === 'number' && v >= lo && v <= hi ? v : d);
   const out: any = { day: {}, hour: {} };
   for (const h of ['day', 'hour'])
-    for (const m of ['IDX', 'US']) {
+    for (const m of ['IDX', 'US', 'CRYPTO']) {
       const e = x?.[h]?.[m];
       if (!e?.rules) continue;
       const r = e.rules;
@@ -111,7 +111,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     const ef = j.entryFilters;
     if (ef && typeof ef === 'object') {
       const clean = (x: any) => (x && typeof x === 'object' ? { accepted: !!x.accepted, filters: x.accepted && x.filters ? { indexTrend: !!x.filters.indexTrend, skipOpenMin: Math.min(120, Math.max(0, Number(x.filters.skipOpenMin) || 0)), skipCloseMin: Math.min(120, Math.max(0, Number(x.filters.skipCloseMin) || 0)), aboveDayOpen: !!x.filters.aboveDayOpen } : null, test: x.test ?? null } : null);
-      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('entry_filters', ?, ?)").bind(JSON.stringify({ IDX: clean(ef.IDX), US: clean(ef.US), trainedAt: j.trainedAt }), nowSec()));
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('entry_filters', ?, ?)").bind(JSON.stringify({ IDX: clean(ef.IDX), US: clean(ef.US), CRYPTO: clean(ef.CRYPTO), trainedAt: j.trainedAt }), nowSec()));
     }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));

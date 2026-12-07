@@ -367,3 +367,16 @@ test('pasar yang strateginya rugi di uji terbaru menurunkan nilai', () => {
   const r = judgeToday({ ...baseToday, marketTest: { trades: 600, winRate: 44, exp: -0.23 } });
   assert.notEqual(r.verdict, 'LAYAK');
 });
+
+
+import { marketOf, roundPrice as rp2 } from '../src/analysis/signal.ts';
+import { positionSize } from '../src/analysis/strict.ts';
+test('kripto: buka 24 jam termasuk akhir pekan, harga kecil, ukuran pecahan', () => {
+  assert.equal(marketStatus('CRYPTO', Date.UTC(2026, 11, 6, 3, 0) / 1000).open, true); // Minggu
+  assert.equal(marketOf('BTC-USD'), 'CRYPTO');
+  assert.equal(marketOf('BBCA.JK'), 'IDX');
+  assert.equal(marketOf('AAPL'), 'US');
+  assert.ok(rp2(0.123456, 'CRYPTO', 'down') > 0.123 && rp2(0.123456, 'CRYPTO', 'down') <= 0.123456);
+  const p = positionSize(1000, 47000, 46500, 'CRYPTO', 1)!;
+  assert.ok(p.shares > 0 && p.shares < 1);
+});

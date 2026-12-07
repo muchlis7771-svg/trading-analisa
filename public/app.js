@@ -3,7 +3,11 @@
 // ===== Utilitas =====
 const $app = document.getElementById('app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const fmt = (n, d) => (n === null || n === undefined || Number.isNaN(n) ? '–' : Number(n).toLocaleString('id-ID', { maximumFractionDigits: d ?? 2 }));
+const fmt = (n, d) => (n === null || n === undefined || Number.isNaN(n) ? '–' : d === undefined && n !== 0 && Math.abs(n) < 1 ? Number(n).toLocaleString('id-ID', { maximumSignificantDigits: 4 }) : Number(n).toLocaleString('id-ID', { maximumFractionDigits: d ?? 2 }));
+/** Kurs USD/IDR terakhir (untuk menampilkan harga kripto dalam rupiah). */
+const usdIdr = () => (typeof lastCtx !== 'undefined' && lastCtx && lastCtx.usdidr && lastCtx.usdidr.price) || 16500;
+const idrOf = (usd) => (usd ? '≈ Rp ' + Math.round(usd * usdIdr()).toLocaleString('id-ID') : '');
+const MARKET_TAB = { IDX: '🇮🇩 Saham Indonesia', US: '🇺🇸 Saham AS', CRYPTO: '🪙 Kripto' };
 const rupiah = (n) => 'Rp ' + fmt(n, 0);
 const timeStr = (ts) => (ts ? new Date(ts * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '–');
 const pct = (a, b) => (a && b ? ((a - b) / b) * 100 : null);
@@ -27,7 +31,8 @@ function dayCol(market) {
 }
 function marketBanner(market) {
   const st = mStatus(market);
-  const name = market === 'IDX' ? 'Bursa Efek Indonesia' : 'Bursa AS';
+  const name = market === 'IDX' ? 'Bursa Efek Indonesia' : market === 'CRYPTO' ? 'Pasar kripto' : 'Bursa AS';
+  if (market === 'CRYPTO') return `<p class="small">🟢 <b>Pasar kripto buka 24 jam, 7 hari</b> · harga hampir real-time (US$, dengan perkiraan rupiah kurs ${Math.round(usdIdr()).toLocaleString('id-ID')}) · <span class="muted">Jam HP Anda: ${esc(deviceNow())}</span></p>`;
   const now = `<span class="muted">Jam HP Anda: ${esc(deviceNow())}</span>`;
   const outdated = st.today > JT.CALENDAR_UNTIL ? '<br><b>Kalender libur bursa perlu diperbarui</b> (data libur hanya sampai ' + JT.CALENDAR_UNTIL + ').' : '';
   if (st.open)
@@ -73,7 +78,7 @@ function renderNav() {
   }
   nav.innerHTML =
     link('#/', 'Dashboard') +
-    (has('signals_idx') || has('signals_global') ? link('#/scanner', 'Pemindai') : '') +
+    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') : '') +
     link('#/akurasi', 'Akurasi') +
     link('#/panduan', 'Panduan') +
     (has('watchlist') ? link('#/watchlist', 'Watchlist') : '') +
@@ -298,11 +303,11 @@ function viewAuth(mode) {
 let currentMarket = 'IDX';
 
 async function viewDashboard() {
-  const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US'].filter(Boolean);
+  const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
   if (!markets.length) return viewNoLicense();
   if (!markets.includes(currentMarket)) currentMarket = markets[0];
   $app.innerHTML = `<h1>Sinyal terbaru</h1>
-    <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${m === 'IDX' ? '🇮🇩 Saham Indonesia' : '🇺🇸 Saham AS'}</button>`).join('')}</div>
+    <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
     <div id="sig"><p class="muted">Memuat sinyal…</p></div>`;
   $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), viewDashboard())));
   const [d, cx] = await Promise.all([api('/signals?market=' + currentMarket), api('/context').catch(() => null)]);
@@ -330,7 +335,7 @@ async function viewDashboard() {
           const ch = pct(r.price, r.prev_close);
           return `<tr class="click" data-s="${esc(r.symbol)}">
             <td><b>${esc(r.symbol.replace('.JK', ''))}</b><div class="muted small">${esc(r.name)}</div></td>
-            <td>${fmt(r.price)}</td>
+            <td>${fmt(r.price)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.price)}</div>` : ''}</td>
             <td class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
             <td>${r.action ? `<span class="badge ${r.action}">${labelAction(r.action, r.market)}</span>` : '<span class="muted small">belum ada data</span>'}</td>
             <td>${fmt(r.score, 0)}</td><td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
@@ -645,7 +650,7 @@ function riskCfg() {
 }
 const saveRisk = (c) => localStorage.setItem('jt_risk', JSON.stringify(c));
 const lossLimitHit = (c = riskCfg()) => c.capital > 0 && c.lossToday >= (c.capital * c.limitPct) / 100;
-const rp = (v, m) => (m === 'US' ? 'US$ ' : 'Rp ') + Math.round(v).toLocaleString('id-ID');
+const rp = (v, m) => (m === 'US' ? 'US$ ' : 'Rp ') + Math.round(v).toLocaleString('id-ID'); // kripto: modal dalam rupiah
 
 function riskPanel(market) {
   const c = riskCfg();
@@ -676,6 +681,13 @@ function bindRiskPanel(onChange) {
 function sizeLine(entry, stop, market) {
   const c = riskCfg();
   if (!c.capital) return '<li class="muted">Isi modal di panel 🛡️ Mode Ketat untuk melihat jumlah lot yang aman.</li>';
+  if (market === 'CRYPTO') {
+    // Modal diisi dalam rupiah; harga kripto dalam US$ -> dikonversi dengan kurs terakhir.
+    const k = usdIdr();
+    const q = JT.positionSize(c.capital / k, entry, stop, market, c.riskPct);
+    if (!q || !q.shares) return `<li class="down">Modal terlalu kecil untuk risiko ${c.riskPct}%. Lewati.</li>`;
+    return `<li>Ukuran aman: <b>${fmt(q.shares, 6)} koin</b> (${rp(q.cost * k, market)}). Bila kena stop, rugi ±${rp(q.maxLoss * k, market)} = ${c.riskPct}% modal. <b>Stop-loss wajib dipasang.</b></li>`;
+  }
   const p = JT.positionSize(c.capital, entry, stop, market, c.riskPct);
   if (!p || !p.shares) return `<li class="down">Modal terlalu kecil untuk saham ini dengan risiko ${c.riskPct}% (1 lot sudah melebihi batas rugi). Lewati.</li>`;
   return `<li>Ukuran aman: <b>${p.lots !== null ? p.lots + ' lot' : p.shares + ' saham'}</b> (${rp(p.cost, market)}). Bila kena stop, rugi ±${rp(p.maxLoss, market)} = ${c.riskPct}% modal. <b>Stop-loss wajib dipasang.</b></li>`;
@@ -698,7 +710,7 @@ async function strictEval(symbol, market, profile = 'day') {
   const bs = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, strict: rules, ...dly });
   const ivMin = profile === 'day' ? 15 : 5;
   const delayMin = dataDelay(market, b.bars.length ? b.bars[b.bars.length - 1].ts : null, ivMin);
-  const perDay = (market === 'IDX' ? 24 : 26) * (profile === 'day' ? 1 : 3);
+  const perDay = (market === 'IDX' ? 24 : market === 'CRYPTO' ? 96 : 26) * (profile === 'day' ? 1 : 3);
   const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
   const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, liveRecord: b.liveRecord || null, regime: b.regime || null, marketTest: profile === 'day' ? b.marketTest || null : null, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
   const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
@@ -782,12 +794,12 @@ async function renderToday(market) {
   const st = mStatus(market);
   const c = t.context || {};
   const er = c.eventRisk;
-  const idx = market === 'IDX' ? (c.ihsg ? `IHSG ${sgn(c.ihsg.changePct)}` : '') : (c.spx ? `S&P 500 ${sgn(c.spx.lastDayPct)}` : '');
+  const idx = market === 'IDX' ? (c.ihsg ? `IHSG ${sgn(c.ihsg.changePct)}` : '') : market === 'CRYPTO' ? (c.btc ? `Bitcoin 24 jam ${sgn(c.btc.changePct)}${c.btc.up === false ? ' (tren turun)' : c.btc.up ? ' (tren naik)' : ''}` : '') : (c.spx ? `S&P 500 ${sgn(c.spx.lastDayPct)}` : '');
   const cnt = { LAYAK: 0, PANTAU: 0, HINDARI: 0 };
   t.items.forEach((x) => cnt[x.verdict]++);
   const card = (x) => {
     const v = VERDICT[x.verdict];
-    return `<details class="card" style="margin:0"><summary><b>${v[0]} ${esc(x.symbol.replace('.JK', ''))}</b> <span class="badge ${x.verdict === 'LAYAK' ? 'BUY' : x.verdict === 'HINDARI' ? 'SELL' : 'HOLD'}">${v[2]}</span> <span class="muted small">nilai ${x.points} · ${fmt(x.price)}</span>${x.patterns.length ? `<div class="small muted">🕯️ ${esc(x.patterns.join(', '))}</div>` : ''}</summary>
+    return `<details class="card" style="margin:0"><summary><b>${v[0]} ${esc(x.symbol.replace('.JK', ''))}</b> <span class="badge ${x.verdict === 'LAYAK' ? 'BUY' : x.verdict === 'HINDARI' ? 'SELL' : 'HOLD'}">${v[2]}</span> <span class="muted small">nilai ${x.points} · ${fmt(x.price)}${x.symbol.endsWith('-USD') ? ' (' + idrOf(x.price) + ')' : ''}</span>${x.patterns.length ? `<div class="small muted">🕯️ ${esc(x.patterns.join(', '))}</div>` : ''}</summary>
       ${x.blockers.length ? `<p class="small down" style="margin:6px 0">${x.blockers.map((b) => '⛔ ' + esc(b)).join('<br>')}</p>` : ''}
       <ul class="reasons small">${x.pros.map((p) => `<li class="up">✔ ${esc(p)}</li>`).join('')}${x.cons.map((p) => `<li class="down">✘ ${esc(p)}</li>`).join('')}</ul>
       ${x.action === 'BUY' && x.entry ? `<p class="small" style="margin:4px 0">Entry ${fmt(x.entry)} · target <span class="up">${fmt(x.target)}</span> · stop <span class="down">${fmt(x.stop_loss)}</span></p>` : ''}
@@ -818,7 +830,7 @@ async function renderBuyPlan(d) {
   const stopDay = lossLimitHit(rc);
   const cands = stopDay ? [] : d.items.filter((r) => r.action === 'BUY' && r.entry && r.target && r.stop_loss).sort((a, b) => b.score - a.score).slice(0, strictOn ? 8 : 4);
   const pctOf = (v, base) => sgn(((v - base) / base) * 100);
-  const fee = d.market === 'IDX' ? 0.4 : 0.05;
+  const fee = d.market === 'IDX' ? 0.4 : d.market === 'CRYPTO' ? 0.3 : 0.05;
   const liveBox = st.open
     ? '<div id="liveplan"><p class="muted small">Mencari peluang 1–2 jam…</p></div>'
     : `<p class="small muted">⚡ Peluang 1–2 jam saat live muncul di sini otomatis begitu bursa buka (${esc(JT.dateLabel(st.nextSession))}, ${esc(devTime(st.nextOpenTs))}). Biarkan halaman ini terbuka atau buka lagi saat itu.</p>`;
@@ -975,7 +987,7 @@ function flowClass(f) {
 
 function labelAction(a, market) {
   if (a === 'BUY') return 'BELI';
-  if (a === 'SELL') return market === 'IDX' ? 'JUAL/HINDARI' : 'JUAL';
+  if (a === 'SELL') return market === 'US' ? 'JUAL' : 'JUAL/HINDARI';
   return 'TUNGGU';
 }
 
@@ -1133,7 +1145,7 @@ async function viewStock(symbol) {
     ${marketBanner(d.market)}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <div><h1 style="margin-bottom:0">${esc(d.symbol.replace('.JK', ''))} <span class="muted" style="font-size:15px">${esc(d.name)} · ${d.market}</span></h1>
-      <div style="font-size:22px">${fmt(last && last.close)} <span class="${ch > 0 ? 'up' : 'down'}" style="font-size:15px">${ch === null ? '' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</span> <span class="muted small">${esc(dayCol(d.market).toLowerCase())}</span></div></div>
+      <div style="font-size:22px">${fmt(last && last.close)}${d.market === 'CRYPTO' ? ` <span class="muted small">${idrOf(last && last.close)}</span>` : ''} <span class="${ch > 0 ? 'up' : 'down'}" style="font-size:15px">${ch === null ? '' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</span> <span class="muted small">${esc(dayCol(d.market).toLowerCase())}</span></div></div>
       ${has('watchlist') ? `<button class="ghost" id="watch">${inWatch ? '★ Di watchlist' : '☆ Tambah ke watchlist'}</button>` : ''}
     </div>
     <div class="grid g2" style="margin-top:12px">
@@ -1155,7 +1167,7 @@ async function viewStock(symbol) {
                  <p class="small muted">Rasio untung:rugi ${fmt(rr, 1)} : 1 · horizon 5 jam – 1 hari bursa.</p>`
               : '<p class="muted">Belum ada setup yang cukup kuat. Sebaiknya tunggu.</p>'
           }
-          ${s.action === 'SELL' && d.market === 'IDX' ? '<p class="warn">Untuk IDX, sinyal ini berarti jual jika Anda memegang saham ini, atau hindari beli. Short selling tidak tersedia untuk investor ritel.</p>' : ''}
+          ${s.action === 'SELL' && d.market === 'CRYPTO' ? '<p class="warn">Untuk kripto spot, sinyal ini berarti jual jika Anda memegang koin ini, atau hindari beli dulu.</p>' : ''}${s.action === 'SELL' && d.market === 'IDX' ? '<p class="warn">Untuk IDX, sinyal ini berarti jual jika Anda memegang saham ini, atau hindari beli. Short selling tidak tersedia untuk investor ritel.</p>' : ''}
           ${!d.marketOpen ? `<p class="warn small">Bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}: sinyal ini dari sesi ${esc(JT.dateLabel(mStatus(d.market).lastSession))}. Cek ulang saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))} sebelum order.</p>` : ''}
           ${agreementBox(s.details)}
           <h2 style="margin-top:14px">Faktor analisa</h2><p class="muted small" style="margin:0">✅ mendukung sinyal · ⚠️ bertentangan · ℹ️ info</p><ul class="reasons">${s.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
@@ -1285,9 +1297,9 @@ async function renderStrategies(market) {
 
 async function viewScanner() {
   clearInterval(scanTimer);
-  if (!has('signals_idx')) scanMarket = 'US';
+  if (!has('signals_idx')) scanMarket = has('signals_global') ? 'US' : 'CRYPTO';
   $app.innerHTML = `<h1>📡 Pemindai saham</h1>
-    <div class="tabs">${has('signals_idx') ? `<button data-m="IDX" class="${scanMarket === 'IDX' ? '' : 'ghost'}">IDX</button>` : ''}${has('signals_global') ? `<button data-m="US" class="${scanMarket === 'US' ? '' : 'ghost'}">AS</button>` : ''}</div>
+    <div class="tabs">${has('signals_idx') ? `<button data-m="IDX" class="${scanMarket === 'IDX' ? '' : 'ghost'}">IDX</button>` : ''}${has('signals_global') ? `<button data-m="US" class="${scanMarket === 'US' ? '' : 'ghost'}">AS</button>` : ''}${has('signals_crypto') ? `<button data-m="CRYPTO" class="${scanMarket === 'CRYPTO' ? '' : 'ghost'}">🪙 Kripto</button>` : ''}</div>
     <div id="scan"><p class="muted">Memindai…</p></div>
     <div id="strats" class="card"><h2>🧭 Strategi siap pakai</h2><p class="muted">Menghitung dari riwayat harian semua saham…</p></div>`;
   renderStrategies(scanMarket);
@@ -1346,7 +1358,7 @@ function startLive(d) {
       const ageMin = r.priceTime ? Math.max(0, Math.round((r.fetchedAt - r.priceTime) / 60)) : null;
       el.innerHTML = `<h2>⚡ Mode per jam (hampir live)</h2>
         <div style="display:flex;gap:16px;align-items:baseline;flex-wrap:wrap">
-          <div style="font-size:24px"><b>${fmt(r.price)}</b></div>
+          <div style="font-size:24px"><b>${fmt(r.price)}</b>${r.symbol && r.symbol.endsWith('-USD') ? ` <span class="muted small">${idrOf(r.price)}</span>` : ''}</div>
           <div class="muted small">${
             r.marketOpen
               ? `harga per ${timeStr(r.priceTime)}${ageMin !== null ? ` (±${ageMin} menit lalu)` : ''} · diperbarui otomatis tiap 1 menit`
@@ -1623,7 +1635,7 @@ function drawChart(d, iv) {
   if (!el || !window.LightweightCharts) return;
   if (chart) chart.remove();
   const bars = iv === '15m' ? d.intraday : d.daily;
-  const off = d.market === 'IDX' ? 7 * 3600 : -5 * 3600; // tampilkan jam bursa lokal
+  const off = d.market === 'IDX' || d.market === 'CRYPTO' ? 7 * 3600 : -5 * 3600; // tampilkan jam bursa lokal (kripto: WIB)
   chart = LightweightCharts.createChart(el, {
     layout: { background: { color: 'transparent' }, textColor: '#8b98a5' },
     grid: { vertLines: { color: '#1e2731' }, horzLines: { color: '#1e2731' } },

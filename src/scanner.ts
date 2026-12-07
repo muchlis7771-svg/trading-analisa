@@ -15,6 +15,8 @@ export const UNIVERSE: Record<Market, string[]> = {
     'ADRO', 'ITMG', 'HRUM', 'MEDC', 'PGAS', 'AKRA', 'SMGR', 'INTP', 'BRPT', 'TPIA', 'ESSA', 'INKP', 'TKIM', 'CUAN', 'PANI', 'AADI',
   ].map((c) => c + '.JK'),
   US: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'NFLX', 'AVGO', 'JPM', 'BAC', 'XOM', 'KO', 'PFE', 'INTC', 'PLTR', 'COIN', 'UBER', 'DIS'],
+  // Kripto (harga dalam US$, data Yahoo hampir real-time, 24 jam)
+  CRYPTO: ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'TRX', 'DOT', 'LTC', 'BCH', 'NEAR', 'SUI20947', 'ATOM', 'UNI7083', 'XLM', 'HBAR', 'SHIB'].map((c) => c + '-USD'),
 };
 
 export interface ScanItem {

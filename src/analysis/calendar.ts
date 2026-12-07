@@ -16,6 +16,7 @@ export const HOLIDAYS: Record<Market, Set<string>> = {
     '2026-01-01', '2026-01-19', '2026-02-16', '2026-04-03', '2026-05-25', '2026-06-19', '2026-07-03', '2026-09-07', '2026-11-26', '2026-12-25',
     '2027-01-01', '2027-01-18', '2027-02-15', '2027-03-26', '2027-05-31', '2027-06-18', '2027-07-05', '2027-09-06', '2027-11-25', '2027-12-24',
   ]),
+  CRYPTO: new Set(), // pasar kripto buka 24 jam setiap hari
 };
 export const CALENDAR_UNTIL = '2027-12-31';
 
@@ -23,6 +24,7 @@ const usOffsetCache = new Map<number, number>();
 /** Selisih jam waktu bursa terhadap UTC (IDX tetap +7 / WIB, AS mengikuti musim panas/dingin New York). */
 export function exchangeOffset(market: Market, ts: number): number {
   if (market === 'IDX') return 7;
+  if (market === 'CRYPTO') return 0;
   const hour = Math.floor(ts / 3600);
   const hit = usOffsetCache.get(hour);
   if (hit !== undefined) return hit;
@@ -46,6 +48,7 @@ export function exchangeLocal(market: Market, ts: number) {
 }
 
 export function isTradingDay(market: Market, ymd: string): boolean {
+  if (market === 'CRYPTO') return true;
   const dow = new Date(ymd + 'T12:00:00Z').getUTCDay();
   return dow !== 0 && dow !== 6 && !HOLIDAYS[market].has(ymd);
 }
@@ -64,6 +67,7 @@ export function prevTradingDay(market: Market, ymd: string): string {
 
 /** Sesi perdagangan (menit sejak 00:00 waktu bursa). IDX Jumat istirahat lebih panjang. */
 export function sessions(market: Market, dow: number): [number, number][] {
+  if (market === 'CRYPTO') return [[0, 1440]];
   if (market === 'US') return [[570, 960]];
   return dow === 5 ? [[540, 690], [840, 960]] : [[540, 720], [810, 960]];
 }

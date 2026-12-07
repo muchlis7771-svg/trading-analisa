@@ -1,4 +1,4 @@
-import { analyze, PROFILES } from './analysis/signal.ts';
+import { analyze, marketOf, PROFILES } from './analysis/signal.ts';
 import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached, fetchSpark } from './data/yahoo.ts';
@@ -21,7 +21,8 @@ function route(method: string, path: string, handler: Handler) {
   routes.push({ method, pattern, keys, handler });
 }
 
-const featureForMarket = (m: string) => (m === 'IDX' ? 'signals_idx' : 'signals_global');
+const featureForMarket = (m: string) => (m === 'IDX' ? 'signals_idx' : m === 'CRYPTO' ? 'signals_crypto' : 'signals_global');
+const parseMarket = (v: string | null): Market => { const m = (v ?? 'IDX').toUpperCase(); return m === 'US' || m === 'CRYPTO' ? m : 'IDX'; };
 
 async function symbolRow(env: Env, symbol: string) {
   const row = await env.DB.prepare('SELECT symbol, name, market, active FROM symbols WHERE symbol = ?')
@@ -255,7 +256,7 @@ route('GET', '/api/signals', async (req, env, ctx) => {
 });
 
 route('GET', '/api/scanner', async (req, env, ctx) => {
-  const market = (new URL(req.url).searchParams.get('market') ?? 'IDX').toUpperCase() === 'US' ? 'US' : 'IDX';
+  const market = parseMarket(new URL(req.url).searchParams.get('market'));
   requireFeature(ctx, featureForMarket(market));
   const data: any = await runScanner(env, market);
   return json({ ...data, marketOpen: marketOpen(market) });
@@ -263,7 +264,7 @@ route('GET', '/api/scanner', async (req, env, ctx) => {
 
 // Harga penutupan harian 2 tahun untuk semua saham pemindai (strategi siap pakai dihitung di HP).
 route('GET', '/api/strategies/data', async (req, env, ctx) => {
-  const market = (new URL(req.url).searchParams.get('market') ?? 'IDX').toUpperCase() === 'US' ? 'US' : 'IDX';
+  const market = parseMarket(new URL(req.url).searchParams.get('market'));
   requireFeature(ctx, featureForMarket(market));
   const key = 'strat_' + market;
   const hit = await env.DB.prepare('SELECT data, updated_at FROM market_context WHERE key = ?').bind(key).first<{ data: string; updated_at: number }>();
@@ -272,7 +273,7 @@ route('GET', '/api/strategies/data', async (req, env, ctx) => {
   const syms = [...new Set([...(await env.DB.prepare('SELECT symbol FROM symbols WHERE active = 1 AND market = ?').bind(market).all<{ symbol: string }>()).results.map((r) => r.symbol), ...UNIVERSE[market]])];
   const series: any[] = [];
   for (let i = 0; i < syms.length; i += 20) {
-    try { series.push(...(await fetchSpark(syms.slice(i, i + 20), '2y', '1d')).map((s) => ({ symbol: s.symbol, last: s.ts[s.ts.length - 1] ?? null, close: s.close.map((c) => Math.round(c * 100) / 100) }))); } catch { /* sebagian gagal: pakai yang ada */ }
+    try { series.push(...(await fetchSpark(syms.slice(i, i + 20), '2y', '1d')).map((s) => ({ symbol: s.symbol, last: s.ts[s.ts.length - 1] ?? null, close: s.close.map((c) => (c == null ? c : Number(c.toPrecision(6)))) }))); } catch { /* sebagian gagal: pakai yang ada */ }
   }
   if (!series.length && hit) return new Response(hit.data, { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
   const body = JSON.stringify({ market, generatedAt: nowSec(), series });
@@ -313,7 +314,8 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const interval = new URL(req.url).searchParams.get('interval') === '15m' ? '15m' : '5m';
   const ctxP = getContext(env);
   const [q, daily, sent, context, foreign, weights] = await Promise.all([
-    fetchChartCached(s.symbol, interval, '60d', 600),
+    // Kripto 24 jam: 1 bulan (15 menit) / 5 hari (5 menit) sudah ±3.000 bar, setara 60 hari bursa saham.
+    fetchChartCached(s.symbol, interval, s.market === 'CRYPTO' ? (interval === '15m' ? '1mo' : '5d') : '60d', s.market === 'CRYPTO' ? 240 : 600),
     loadBars(env, s.symbol, '1d', 1300),
     newsSentiment(env, s.symbol),
     ctxP,
@@ -379,8 +381,8 @@ route('GET', '/api/today', async (req, env, ctx) => {
       rsi: ind.rsi ?? null,
       dailyUptrend: ind.dailyEma20 && ind.dailyEma50 ? ind.dailyEma20 > ind.dailyEma50 : null,
       regime, eventRisk: cx?.eventRisk?.level ?? null,
-      macro: cx ? (market === 'IDX' ? cx.macroId : cx.macroGlobal) : null,
-      marketChangePct: market === 'IDX' ? cx?.ihsg?.changePct ?? null : cx?.spx?.lastDayPct ?? null,
+      macro: cx ? (market === 'IDX' ? cx.macroId : market === 'CRYPTO' ? cx.macroCrypto ?? cx.macroGlobal : cx.macroGlobal) : null,
+      marketChangePct: market === 'IDX' ? cx?.ihsg?.changePct ?? null : market === 'CRYPTO' ? cx?.btc?.changePct ?? null : cx?.spx?.lastDayPct ?? null,
       live: live.n ? live : null,
       backtest: bt ? { trades: bt.trades, winRate: bt.winRate, pnl: bt.totalPnlPct } : null,
       slot, dataAgeMin: r.generated_at ? (nowSec() - r.generated_at) / 60 : null, marketTest,
@@ -391,7 +393,7 @@ route('GET', '/api/today', async (req, env, ctx) => {
   items.sort((a, b) => rank[a.verdict] - rank[b.verdict] || b.points - a.points);
   return json({
     market, marketOpen: marketOpen(market), at: nowSec(),
-    context: { eventRisk: cx?.eventRisk ?? null, ihsg: cx?.ihsg ?? null, spx: cx?.spx ?? null, vix: cx?.vix ?? null, macroId: cx?.macroId ?? null, macroGlobal: cx?.macroGlobal ?? null },
+    context: { eventRisk: cx?.eventRisk ?? null, ihsg: cx?.ihsg ?? null, spx: cx?.spx ?? null, btc: cx?.btc ?? null, usdidr: cx?.usdidr ?? null, vix: cx?.vix ?? null, macroId: cx?.macroId ?? null, macroGlobal: cx?.macroGlobal ?? null },
     slot, weekday: { label: WEEKDAYS[now.weekday], ...agg(dayRows) }, month: MONTHS[now.month - 1],
     items,
   });
@@ -480,7 +482,7 @@ route('GET', '/api/learning', async (req, env, ctx) => {
       return { ...r, weights: JSON.parse(r.weights), stats };
     }),
     runs: runs.results,
-    online: Object.fromEntries(await loadOnline(env, sym ? [sym, sym.endsWith('.JK') ? 'IDX' : 'US'] : ['IDX', 'US', ...lw.results.map((r: any) => r.symbol)])),
+    online: Object.fromEntries(await loadOnline(env, sym ? [sym, marketOf(sym)] : ['IDX', 'US', 'CRYPTO', ...lw.results.map((r: any) => r.symbol)])),
   });
 });
 
@@ -527,7 +529,7 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
   return json({
     live: sum(rows),
     last20: sum(rows.slice(-20)),
-    byMarket: { IDX: sum(rows.filter((r) => r.market === 'IDX')), US: sum(rows.filter((r) => r.market === 'US')) },
+    byMarket: { IDX: sum(rows.filter((r) => r.market === 'IDX')), US: sum(rows.filter((r) => r.market === 'US')), CRYPTO: sum(rows.filter((r) => r.market === 'CRYPTO')) },
     byDay: [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14).map(([d, l]) => ({ day: d, ...sum(l) })),
     open: { n: openRows.length, rightSoFar: openRows.filter((r) => r.move > 0).length },
     learning: { stocks: lw?.n ?? 0, improved: lw?.acc ?? 0 },
@@ -562,7 +564,7 @@ route('GET', '/api/context', async (_req, env, ctx) => {
   requireAuth(ctx);
   const [context, news] = await Promise.all([
     getContext(env),
-    env.DB.prepare("SELECT symbol, title, url, source, published_at, sentiment FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL','MACRO_POLITIK') ORDER BY published_at DESC LIMIT 30").all(),
+    env.DB.prepare("SELECT symbol, title, url, source, published_at, sentiment FROM news_items WHERE symbol IN ('MACRO_ID','MACRO_GLOBAL','MACRO_POLITIK','MACRO_CRYPTO') ORDER BY published_at DESC LIMIT 40").all(),
   ]);
   return json({ context, news: news.results });
 });
@@ -757,14 +759,15 @@ route('POST', '/api/admin/symbols', async (req, env, ctx) => {
   const c = requireAdmin(ctx);
   const b = await body<{ symbol: string; name?: string; market: string }>(req);
   const market = String(b.market).toUpperCase();
-  if (!['IDX', 'US'].includes(market)) throw new HttpError(400, 'Market harus IDX atau US');
+  if (!['IDX', 'US', 'CRYPTO'].includes(market)) throw new HttpError(400, 'Market harus IDX, US, atau CRYPTO');
   let symbol = String(b.symbol ?? '').trim().toUpperCase();
   if (!/^[A-Z0-9.\-]{1,12}$/.test(symbol)) throw new HttpError(400, 'Kode saham tidak valid');
   if (market === 'IDX' && !symbol.endsWith('.JK')) symbol += '.JK';
+  if (market === 'CRYPTO' && !symbol.endsWith('-USD')) symbol += '-USD';
   // Validasi bahwa sumber data mengenali kode ini.
   const q = await fetchChart(symbol, '1d', '5d').catch(() => null);
   if (!q || !q.bars.length) throw new HttpError(400, `Data untuk ${symbol} tidak ditemukan di sumber harga`);
-  await env.DB.prepare('INSERT OR REPLACE INTO symbols (symbol, name, market, active) VALUES (?, ?, ?, 1)').bind(symbol, b.name ?? '', market).run();
+  await env.DB.prepare('INSERT INTO symbols (symbol, name, market, active) VALUES (?, ?, ?, 1) ON CONFLICT(symbol) DO UPDATE SET name = excluded.name, market = excluded.market, active = 1').bind(symbol, b.name ?? '', market).run();
   await audit(env, c.user.id, 'symbol.add', symbol);
   return json({ ok: true, symbol });
 });

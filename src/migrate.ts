@@ -13,6 +13,7 @@ import m0009 from '../migrations/0009_online_learning.sql';
 import m0010 from '../migrations/0010_reresolve_old_signals.sql';
 import m0011 from '../migrations/0011_visits.sql';
 import m0012 from '../migrations/0012_orders_inbox.sql';
+import m0013 from '../migrations/0013_crypto.sql';
 import type { Env } from './lib/http.ts';
 
 const MIGRATIONS: [string, string][] = [
@@ -28,6 +29,7 @@ const MIGRATIONS: [string, string][] = [
   ['0010_reresolve_old_signals.sql', m0010],
   ['0011_visits.sql', m0011],
   ['0012_orders_inbox.sql', m0012],
+  ['0013_crypto.sql', m0013],
 ];
 
 let ready: Promise<void> | null = null;
