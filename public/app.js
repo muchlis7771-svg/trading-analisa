@@ -134,6 +134,7 @@ async function router() {
   }
   $app.innerHTML = '<p class="center muted">Halaman tidak ditemukan</p>';
 }
+if (/^\/(daftar|register)\/?$/i.test(location.pathname)) history.replaceState(null, '', '/#/register');
 window.addEventListener('hashchange', router);
 window.addEventListener('DOMContentLoaded', router);
 
@@ -144,7 +145,7 @@ async function viewLanding() {
       <h1 style="font-size:28px;margin-bottom:6px">Analisa saham IDX & AS, <span style="color:var(--accent)">dalam satu layar</span></h1>
       <p class="muted" style="margin-top:0">JTRADING memantau harga, pola candlestick, aliran dana (akumulasi/distribusi), berita, dan kondisi IHSG/Wall Street,
       lalu memberi rencana entry, target, dan stop-loss untuk horizon 1 jam sampai 1 hari.</p>
-      <p><a class="btn" href="#/register">Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a></p>
+      <p><a class="btn reg-cta" href="#/register">🚀 Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a></p>
     </section>
     <div class="card"><h2>🔥 Saham dengan skor beli tertinggi saat ini</h2><div id="top"><p class="muted">Memuat…</p></div>
       <p class="small muted">Entry, target, stop-loss, proyeksi 1–5 jam, dan uji akurasi tersedia setelah masuk.</p></div>
@@ -176,10 +177,57 @@ async function viewLanding() {
   }
 }
 
+// ===== Halaman daftar yang menarik (dipakai juga dari link HomeTech: /daftar) =====
+function regLayout(formCard) {
+  const f = (ic, t, d) => `<div class="reg-f"><div class="reg-ic">${ic}</div><div><b>${t}</b><p>${d}</p></div></div>`;
+  return `<section class="reg-hero">
+    <div class="reg-copy">
+      <span class="reg-badge">🇮🇩 Saham Indonesia · 🇺🇸 Saham AS</span>
+      <h1>Trading lebih tenang dengan <span>asisten analisa</span> yang jujur</h1>
+      <p class="reg-lead">JTRADING membaca puluhan parameter tiap saham, lalu menyimpulkan mana yang <b>layak</b>, perlu <b>dipantau</b>, atau sebaiknya <b>dihindari</b> hari ini, lengkap dengan entry, target, dan stop-loss.</p>
+      <div class="reg-stats" id="regstats">
+        <div><b id="rs-mon">20+</b><span>saham dipantau live</span></div>
+        <div><b>4×</b><span>mesin belajar tiap hari bursa</span></div>
+        <div><b>20 th</b><span>riwayat krisis & pemilu dipelajari</span></div>
+      </div>
+    </div>
+    ${formCard}
+  </section>
+  <div id="regtop"></div>
+  <h2 class="reg-h">Yang Anda dapat setelah daftar</h2>
+  <div class="reg-grid">
+    ${f('📋', 'Layak trading hari ini', 'Kesimpulan per saham dari sinyal, candlestick, tren, aliran dana, isu berita lokal & global, dan riwayat.')}
+    ${f('🛡️', 'Mode Ketat', 'Hanya saran beli bila semua syarat lolos. Hitung lot otomatis dari modal Anda, risiko 1–2%, stop-loss wajib.')}
+    ${f('⚡', 'Peluang 1–2 jam saat live', 'Saran mempertimbangkan tunda data, jadi tidak mengejar harga yang sudah lari.')}
+    ${f('🔎', 'Pemindai ±70 saham', '7 strategi siap pakai, masing-masing dengan hasil uji yang ditampilkan apa adanya.')}
+    ${f('🧠', 'Mesin yang terus belajar', 'Setiap analisa yang benar dan salah langsung jadi pelajaran. Aturan baru dipakai hanya bila terbukti lebih baik.')}
+    ${f('📊', 'Akurasi terbuka', 'Persentase menang dan kalah per saham, jam, dan hari. Tanpa angka yang ditutupi.')}
+  </div>
+  <h2 class="reg-h">Mulai dalam 3 langkah</h2>
+  <div class="reg-steps"><div><b>1</b>Daftar dengan email, 30 detik</div><div><b>2</b>Atur modal & batas risiko Anda</div><div><b>3</b>Buka kartu "Layak trading hari ini" tiap pagi</div></div>
+  <div class="reg-grid reg-faq">
+    <details class="card"><summary><b>Apakah gratis?</b></summary><p class="small muted">Daftar gratis. Akses fitur diatur oleh admin JTRADING.</p></details>
+    <details class="card"><summary><b>Apakah pasti untung?</b></summary><p class="small muted">Tidak. Tidak ada analisa yang menang 100%. JTRADING membantu Anda disiplin: masuk dengan rencana, pasang stop-loss, dan batasi risiko.</p></details>
+    <details class="card"><summary><b>Datanya live?</b></summary><p class="small muted">Data bursa gratis tertunda ±10–15 menit; saran sudah memperhitungkan tundaan ini.</p></details>
+    <details class="card"><summary><b>Ada aplikasi Android?</b></summary><p class="small muted">Ada. Setelah masuk, aplikasi bisa diunduh dari menu yang tersedia.</p></details>
+  </div>
+  <p class="center"><a class="btn reg-cta" href="#/register" onclick="window.scrollTo({top:0,behavior:'smooth'});document.querySelector('input[name=email]')?.focus();return false">🚀 Daftar gratis sekarang</a></p>
+  <p class="warn small">Peringatan risiko: JTRADING adalah alat bantu analisa, bukan ajakan membeli/menjual dan tidak menjamin keuntungan. Trading saham berisiko; gunakan modal yang siap Anda tanggung.</p>`;
+}
+async function loadRegStats() {
+  try {
+    const d = await api('/public/top');
+    const m = document.getElementById('rs-mon');
+    if (m && d.monitored) m.textContent = d.monitored;
+    const el = document.getElementById('regtop');
+    if (el && d.items.length) el.innerHTML = `<div class="card"><h2>🔥 Skor beli tertinggi saat ini</h2><div class="pill-row">${d.items.slice(0, 6).map((r) => `<span class="pill">${esc(r.symbol.replace('.JK', ''))} · skor ${fmt(r.score, 0)}</span>`).join('')}</div><p class="small muted" style="margin-bottom:0">🔒 Entry, target, stop-loss, dan alasan lengkapnya terbuka setelah daftar.</p></div>`;
+  } catch { /* opsional */ }
+}
+
 // ===== Masuk / Daftar (satu halaman) =====
 function viewAuth(mode) {
   const reg = mode === 'register';
-  $app.innerHTML = `<div class="card auth">
+  const formCard = `<div class="card auth${reg ? ' reg-form' : ''}">
     <div class="tabs"><button class="${reg ? 'ghost' : ''}" data-go="login">Masuk</button><button class="${reg ? '' : 'ghost'}" data-go="register">Daftar</button></div>
     <form id="f" novalidate>
       <label>Email</label><input name="email" type="email" inputmode="email" autocomplete="email" required autofocus />
@@ -188,10 +236,12 @@ function viewAuth(mode) {
       <div style="position:relative"><input name="password" type="password" minlength="6" required autocomplete="${reg ? 'new-password' : 'current-password'}" />
         <button type="button" id="eye" class="ghost" style="position:absolute;right:4px;top:4px;padding:5px 8px">👁</button></div>
       <p id="err" class="down small"></p>
-      <p><button style="width:100%" id="go">${reg ? 'Buat akun & masuk' : 'Masuk'}</button></p>
+      <p><button style="width:100%" id="go">${reg ? '🚀 Buat akun gratis' : 'Masuk'}</button></p>
     </form>
     <p class="muted small center">${reg ? 'Sudah punya akun? <a href="#/login">Masuk</a>' : 'Belum punya akun? <a href="#/register">Daftar gratis</a>'}</p>
     <p class="muted small center">Sekali masuk, Anda tetap login selama 30 hari di perangkat ini.</p></div>`;
+  $app.innerHTML = reg ? regLayout(formCard) : formCard;
+  if (reg) loadRegStats();
   $app.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => (location.hash = '#/' + b.dataset.go)));
   const f = document.getElementById('f');
   document.getElementById('eye').onclick = () => (f.password.type = f.password.type === 'password' ? 'text' : 'password');
@@ -213,7 +263,7 @@ function viewAuth(mode) {
     } catch (e) {
       err.textContent = e.message;
       btn.disabled = false;
-      btn.textContent = reg ? 'Buat akun & masuk' : 'Masuk';
+      btn.textContent = reg ? '🚀 Buat akun gratis' : 'Masuk';
     }
   };
 }
