@@ -1906,7 +1906,15 @@ async function renderIntelligence() {
       <div class="stat"><span class="muted small">Uji data baru (mesin)</span><b>${bt ? bt.winRate + '%' : '–'}</b><span class="small muted">${bt ? bt.trades + ' transaksi, ' + sgn(bt.pnl) : ''}</span></div>
     </div>
     ${bar(score)}
-    <div class="grid g4" style="margin-top:8px">${['IDX', 'US', 'CRYPTO'].map((m) => { const x = q.byMarket[m] || { n: 0 }; return `<div class="stat"><span class="muted small">${MARKET_TAB[m]}</span><b class="${x.n ? (x.direction >= 50 ? 'up' : 'down') : 'muted'}" data-k="iq|${m}" data-v="${x.n ? x.direction : ''}">${x.n ? x.direction + '%' : '–'}</b><span class="small muted">${x.n ? `${x.n} sinyal · untung ${x.profit}%` : 'belum ada hasil live'}</span></div>`; }).join('')}</div>
+    <div class="grid g4" style="margin-top:8px">${['IDX', 'US', 'CRYPTO'].map((m) => {
+      const x = q.byMarket[m] || { n: 0 };
+      const t = q.filters && q.filters[m] && q.filters[m].test && q.filters[m].test.standard;
+      const tl = t && t.trades ? `Uji mesin: menang <span style="font-weight:700" class="${t.winRate >= 50 ? 'up' : 'down'}" data-k="iqt|${m}" data-v="${t.winRate}">${fmt(t.winRate, 1)}%</span> dari ${t.trades} · ${sgn(t.exp)}/transaksi` : 'Uji mesin: belum ada';
+      return `<div class="stat"><span class="muted small">${MARKET_TAB[m]}</span>${x.n
+        ? `<b class="${x.direction >= 50 ? 'up' : 'down'}" data-k="iq|${m}" data-v="${x.direction}">${x.direction}%</b><span class="small muted">live: ${x.n} sinyal · untung ${x.profit}%</span>`
+        : `<b class="${t && t.trades ? (t.winRate >= 50 ? 'up' : 'down') : 'muted'}" data-k="iq|${m}" data-v="${t && t.trades ? t.winRate : ''}">${t && t.trades ? fmt(t.winRate, 1) + '%' : '–'}</b><span class="small muted">belum ada hasil live, angka dari uji</span>`}
+        <div class="small muted" style="margin-top:4px">${tl}</div></div>`;
+    }).join('')}</div>
     <p class="small" style="margin:6px 0">${mk('IDX')}<br>${mk('US')}<br>${mk('CRYPTO')}<br>Sinyal masih berjalan: ${q.open.n ? `${q.open.rightSoFar} dari ${q.open.n} sudah bergerak ke arah analisa` : 'tidak ada'} · Rata-rata gerak per sinyal: ${L.avgMove === null ? '–' : sgn(L.avgMove)} · Kena target penuh: ${L.target}</p>
     ${q.byDay.length ? `<details><summary class="small">Tren harian (14 hari)</summary><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Sinyal</th><th>Arah benar</th><th>Untung</th><th>Total</th></tr></thead><tbody>${q.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.n}</td><td class="${d.direction >= 50 ? 'up' : 'down'}">${d.direction}%</td><td>${d.profit}%</td><td class="${d.pnl >= 0 ? 'up' : 'down'}">${sgn(d.pnl)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
     <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: tiap jam, setiap hari, belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
