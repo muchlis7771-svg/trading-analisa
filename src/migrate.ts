@@ -15,6 +15,7 @@ import m0011 from '../migrations/0011_visits.sql';
 import m0012 from '../migrations/0012_orders_inbox.sql';
 import m0013 from '../migrations/0013_crypto.sql';
 import m0014 from '../migrations/0014_algo_changes.sql';
+import m0015 from '../migrations/0015_drop_events.sql';
 import type { Env } from './lib/http.ts';
 
 const MIGRATIONS: [string, string][] = [
@@ -32,6 +33,7 @@ const MIGRATIONS: [string, string][] = [
   ['0012_orders_inbox.sql', m0012],
   ['0013_crypto.sql', m0013],
   ['0014_algo_changes.sql', m0014],
+  ['0015_drop_events.sql', m0015],
 ];
 
 let ready: Promise<void> | null = null;

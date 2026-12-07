@@ -10,6 +10,7 @@ import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { archiveIntraday } from './archive.ts';
 import { changeStmt, describeDiff, weightDiff } from './evolution.ts';
+import { causeStats, diagnoseDrop, measureDrop, sectorOf, type CauseStat } from './analysis/drop.ts';
 import { applyOutcome, combineWeights, emptyOnline, type OnlineState } from './analysis/online.ts';
 import { ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { detectEventRisk, type Regime } from './analysis/regime.ts';
@@ -381,13 +382,54 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       }
     } catch { /* tanpa data uji: biarkan */ }
   }
+  // Pelacak penyebab penurunan: bila harga turun melewati batas wajar, periksa semua faktor dan simpan dugaan penyebabnya.
+  const dropStmts: D1PreparedStatement[] = [];
+  const drop = measureDrop(intraday, daily, s.market);
+  try {
+    const lastTs = intraday[intraday.length - 1].ts;
+    const recentDrops = await env.DB.prepare('SELECT id, at, price, drop_pct, after_pct FROM drop_events WHERE symbol = ? AND at > ? ORDER BY at DESC').bind(s.symbol, lastTs - 3 * 86400).all<{ id: number; at: number; price: number; drop_pct: number; after_pct: number | null }>();
+    // Apa yang terjadi sesudah penurunan (lanjut turun atau memantul)? Inilah yang dipelajari per penyebab.
+    const hz = s.market === 'CRYPTO' ? 24 : 12;
+    for (const e of recentDrops.results) {
+      if (e.after_pct != null) continue;
+      const k = intraday.findIndex((b) => b.ts > e.at);
+      if (k >= 0 && k + hz - 1 < intraday.length) { const b = intraday[k + hz - 1]; dropStmts.push(env.DB.prepare('UPDATE drop_events SET after_pct = ?, after_at = ? WHERE id = ?').bind(Math.round(((b.close - e.price) / e.price) * 10000) / 100, b.ts, e.id)); }
+    }
+    const gap = s.market === 'CRYPTO' ? 6 * 3600 : 20 * 3600;
+    const last = recentDrops.results[0];
+    const deeper = last && lastTs - last.at < gap && Math.min(drop.dayPct, drop.hourPct) <= last.drop_pct - 1;
+    if (drop.isDrop && (!last || lastTs - last.at >= gap || deeper)) {
+      const sec = sectorOf(s.symbol, s.market);
+      const peers = await env.DB.prepare("SELECT g.symbol, json_extract(g.details, '$.dayChg') AS ch FROM signals g JOIN symbols m ON m.symbol = g.symbol WHERE m.market = ? AND m.active = 1 AND g.symbol != ?").bind(s.market, s.symbol).all<{ symbol: string; ch: number | null }>();
+      const known = peers.results.filter((r) => r.ch != null);
+      const sp = known.filter((r) => sec && sectorOf(r.symbol, s.market) === sec);
+      const causes = diagnoseDrop({
+        symbol: s.symbol, market: s.market, intraday, daily, sig, ctx: context, news: sent, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5 } : null, drop,
+        breadth: known.length ? { down: known.filter((r) => (r.ch as number) < -0.5).length, total: known.length } : null,
+        peers: sp.length ? { sector: sec, down: sp.filter((r) => (r.ch as number) < -0.5).length, total: sp.length } : null,
+      }).slice(0, 8);
+      const dp = Math.min(drop.dayPct, drop.hourPct);
+      if (deeper) dropStmts.push(env.DB.prepare('UPDATE drop_events SET drop_pct = ?, hour_pct = ?, price = ?, causes = ?, kind = ?, at = ?, after_pct = NULL WHERE id = ?').bind(dp, drop.hourPct, sig.price, JSON.stringify(causes), drop.kind, lastTs, last.id));
+      else dropStmts.push(env.DB.prepare('INSERT INTO drop_events (symbol, market, at, kind, drop_pct, hour_pct, price, action, causes) VALUES (?,?,?,?,?,?,?,?,?)').bind(s.symbol, s.market, lastTs, drop.kind, dp, drop.hourPct, sig.price, sig.action, JSON.stringify(causes)));
+    }
+    // Umpan balik ke analisa: bila BELI muncul saat penyebab yang dulu sering diikuti penurunan lanjutan sedang aktif, beri peringatan.
+    if (sig.action === 'BUY') {
+      const ds = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'drop_stats'").first<{ data: string }>();
+      const stats: CauseStat[] = ds ? JSON.parse(ds.data)?.[s.market] ?? [] : [];
+      const active = diagnoseDrop({ symbol: s.symbol, market: s.market, intraday, daily, sig, ctx: context, news: sent, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5 } : null, drop, breadth: null, peers: null });
+      for (const c of active) {
+        const st = stats.find((x) => x.key === c.key);
+        if (st && st.n >= 8 && st.cont >= 60) sig.reasons.push(`⚠️ ${st.label} sedang terjadi; dulu ${st.cont}% dari ${st.n} kasus harganya lanjut turun`);
+      }
+    }
+  } catch { /* pelacak penurunan tidak boleh menghentikan analisa */ }
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
   const stmts = [
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
   const recent = sig.action !== 'HOLD'
@@ -459,6 +501,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       );
     }
   }
+  stmts.push(...dropStmts);
   await env.DB.batch(stmts);
   return sig;
 }
@@ -473,6 +516,15 @@ export interface IngestReport {
  * @param force abaikan jam bursa (dipakai tombol "Refresh sekarang" di dashboard admin)
  */
 /** Penjaga: mesin belajar CI harus berlatih tiap jam, dan data kripto (24 jam) harus selalu baru. Bila berhenti, kirim peringatan Telegram. */
+/** Tiap jam: rangkum penurunan yang sudah lewat → per penyebab, berapa % harga lanjut turun. Dipakai untuk peringatan BELI dan halaman Perkembangan. */
+export async function updateDropStats(env: Env) {
+  const r = await env.DB.prepare("SELECT market, causes, after_pct FROM drop_events WHERE after_pct IS NOT NULL AND at > strftime('%s','now','-365 days') ORDER BY at DESC LIMIT 3000").all<{ market: string; causes: string; after_pct: number }>();
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('drop_stats', ?, ?)").bind(JSON.stringify({ ...causeStats(r.results), at: nowSec(), n: r.results.length }), nowSec()),
+    env.DB.prepare("DELETE FROM drop_events WHERE at < strftime('%s','now','-400 days')"),
+  ]);
+}
+
 async function watchdog(env: Env, rows: SymbolRow[]) {
   const lm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'learning_meta'").first<{ data: string }>();
   const trainedAt = lm ? JSON.parse(lm.data).trainedAt : '';
@@ -496,6 +548,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
   ).all<SymbolRow>();
   let batch = Number(env.BATCH_SIZE ?? 6);
   if (new Date().getUTCMinutes() % 15 === 0) await watchdog(env, rows.results).catch(() => {});
+  if (new Date().getUTCMinutes() === 10) await updateDropStats(env).catch(() => {});
   try {
     const fw = await updateForeign(env);
     if (fw.fetched) {

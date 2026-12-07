@@ -363,6 +363,31 @@ function renderChance(d) {
     <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang tiap jam. Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
 }
 
+// ===== Pelacak penyebab penurunan =====
+function dropEventHtml(e, showSym) {
+  const t = new Date(e.at * 1000).toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const after = e.after_pct == null ? '<span class="muted">sesudahnya: masih dipantau</span>' : `sesudahnya ${e.after_pct < 0 ? '<span class="down">lanjut turun ' + fmt(e.after_pct) + '%</span>' : '<span class="up">memantul ' + sgn(e.after_pct) + '</span>'}`;
+  return `<div style="border-bottom:1px solid #1f2937;padding:8px 0">
+    <div class="small">${showSym ? `<a href="#/stock/${encodeURIComponent(e.symbol)}"><b>${esc(e.symbol)}</b></a> · ` : ''}<b class="down">${fmt(e.drop_pct)}%</b> ${e.kind === 'jam' ? 'dalam ±1 jam' : e.market === 'CRYPTO' ? 'dalam 24 jam' : 'hari ini'} · ${esc(t)} · harga ${fmt(e.price)} · ${after}</div>
+    <ol class="small" style="margin:4px 0 0;padding-left:18px">${e.causes.slice(0, 5).map((c) => `<li><b>${esc(c.label)}</b> <span class="pill">${c.share}% bukti</span><br><span class="muted">${esc(c.evidence)}</span></li>`).join('')}</ol></div>`;
+}
+function dropStatsHtml(st) {
+  if (!st || !st.length) return '<p class="small muted">Belum ada penurunan yang sudah selesai dipantau. Setelah beberapa jam, mesin mencatat apakah harga lanjut turun atau memantul untuk tiap penyebab.</p>';
+  return `<div style="overflow-x:auto"><table><thead><tr><th>Penyebab</th><th>Kasus</th><th>Lanjut turun</th><th>Rata-rata sesudahnya</th></tr></thead><tbody>${st.slice(0, 15).map((x) => `<tr><td>${esc(x.label)}</td><td>${x.n}</td><td class="${x.cont >= 50 ? 'down' : 'up'}"><b>${fmt(x.cont, 1)}%</b></td><td class="${x.avgAfter < 0 ? 'down' : 'up'}">${sgn(x.avgAfter)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="small muted">"Lanjut turun" = % kasus yang harganya masih turun beberapa jam sesudahnya (±3 jam saham, ±6 jam kripto). Bila sebuah penyebab ≥60% lanjut turun dari ≥8 kasus, sinyal BELI saat penyebab itu aktif diberi peringatan ⚠️.</p>`;
+}
+const DROP_NOTE = '<p class="small muted" style="margin-top:0">Saat harga turun melewati batas wajar (disesuaikan dengan volatilitas tiap aset), JTRADING memeriksa semua yang dilacaknya: pasar (IHSG/S&P/Bitcoin), sektor sejenis, VIX, rupiah, berita aset & ekonomi/politik, isu besar, distribusi/asing, volume jual, tren, support, pola candle, ambil untung, gap, dan indikatornya sendiri. "% bukti" = porsi kekuatan bukti, <b>bukan kepastian</b>. Data order book/broker detail tidak tersedia gratis, jadi aksi bandar tidak terlihat langsung.</p>';
+async function renderDrops(el, q, showSym, openDefault) {
+  if (!el) return;
+  let d;
+  try { d = await api('/drops?' + q); } catch { el.innerHTML = ''; return; }
+  const recent = d.events.filter((e) => Date.now() / 1000 - e.at < 86400);
+  el.innerHTML = `<details class="card" ${openDefault && recent.length ? 'open' : ''}><summary style="cursor:pointer"><b>📉 Penurunan & kemungkinan penyebab</b> <span class="muted small">${recent.length ? `${recent.length} dalam 24 jam` : 'tidak ada dalam 24 jam'} · ketuk untuk tampilkan</span></summary>
+    ${DROP_NOTE}${d.events.length ? d.events.slice(0, showSym ? 15 : 10).map((e) => dropEventHtml(e, showSym)).join('') : '<p class="small muted">Belum ada penurunan tercatat. Pelacakan dimulai sejak fitur ini aktif.</p>'}
+    <h3 style="margin-bottom:4px">Yang dipelajari mesin (${esc(MARKET_TAB[d.market] ?? d.market)})</h3>${dropStatsHtml(d.stats)}</details>`;
+  if (d.market === 'CRYPTO') cryptoWords(el, true);
+}
+
 // ===== Hasil belajar & perkembangan algoritma (khusus headadmin) =====
 let evoMarket = localStorage.getItem('jt_m_evo') || 'SEMUA', evoTl = localStorage.getItem('jt_evo_tl') || 'hour', evoTimer = 0;
 const EVO_TL = { minute: 'Menit', hour: 'Jam', day: 'Hari', week: 'Minggu', month: 'Bulan' };
@@ -477,6 +502,7 @@ async function viewEvolution() {
         <div class="tabs">${Object.entries(EVO_TL).map(([k, v]) => `<button class="${k === evoTl ? '' : 'ghost'}" data-et="${k}">${v}</button>`).join('')}</div>
         <div style="overflow-x:auto"><table><thead><tr><th>Waktu</th><th>Kecerdasan mesin (uji)</th><th>Perubahan parameter</th><th>Latihan (aset diuji)</th><th>Hasil live · arah benar</th></tr></thead><tbody>${tlRows}</tbody></table></div>
       </div>
+      <details class="card" data-open="sec|drop"><summary style="cursor:pointer"><b>📉 Penyebab penurunan yang dipelajari</b> <span class="muted small">ketuk untuk tampilkan</span></summary><div id="evodrop"><p class="small muted">Memuat…</p></div></details>
       <details class="card" data-open="sec|chg"><summary style="cursor:pointer"><b>🧾 Catatan perubahan algoritma</b> <span class="muted small">(${d.changes.length}) · ketuk untuk tampilkan</span></summary><p class="small muted">Setiap parameter yang ditambah, dikurangi, atau diubah, dengan nilai sebelum → sesudah dan hasil ujinya. ▲ = bobot dinaikkan, ▼ = diturunkan.</p>${chg}</details>
       <details class="card" data-open="sec|prof"><summary style="cursor:pointer"><b>🧩 Algoritma per ${evoMarket === 'CRYPTO' ? 'koin' : evoMarket === 'SEMUA' ? 'saham & koin' : 'saham'}</b> <span class="muted small">(${d.profiles.length}) · ketuk untuk tampilkan</span></summary><p class="small muted">Ketuk satu aset untuk melihat rinciannya. Angka hijau ▲ / merah ▼ di samping nama = perubahan kecerdasan aset itu dibanding latihan sebelumnya. ×1 = bobot standar, ×1,2 = petunjuk itu dipercaya 20% lebih, ×0,8 = 20% kurang.</p>${prof || '<p class="muted small">Belum ada hasil latihan untuk pasar ini.</p>'}</details>`;
     box.querySelectorAll('details[data-open]').forEach((el) => {
@@ -486,6 +512,14 @@ async function viewEvolution() {
     box.querySelectorAll('[data-et]').forEach((b) => (b.onclick = () => { evoTl = b.dataset.et; localStorage.setItem('jt_evo_tl', evoTl); draw(); }));
     applyFlash(box);
     applyDelta(box);
+    {
+      const ed = document.getElementById('evodrop');
+      const ms = evoMarket === 'SEMUA' ? ['IDX', 'US', 'CRYPTO'] : [evoMarket];
+      Promise.all(ms.map((m) => api('/drops?market=' + m).catch(() => null))).then((rs) => {
+        if (!document.getElementById('evodrop')) return;
+        ed.innerHTML = DROP_NOTE + rs.map((r, i) => r ? `<h3 style="margin-bottom:4px">${esc(MARKET_TAB[ms[i]])} <span class="muted small">${r.events.length} penurunan terakhir tercatat</span></h3>${dropStatsHtml(r.stats)}${r.events.slice(0, 3).map((e) => dropEventHtml(e, true)).join('')}` : '').join('');
+      });
+    }
   };
   await draw();
   evoTimer = setInterval(() => { if (!document.getElementById('evo')) return clearInterval(evoTimer); if (!document.hidden) draw(); }, 30000);
@@ -598,6 +632,7 @@ async function viewDashboard() {
   document.getElementById('sig').innerHTML = `
     <div id="today"></div>
     <div id="plan"></div>
+    <div id="drops"></div>
     ${(lastCtx = cx && cx.context, '')}${contextStrip(cx)}
     <div id="sigtbl">${sigTableHtml(d)}</div>`;
   const bindRows = () => {
@@ -629,6 +664,7 @@ async function viewDashboard() {
   }, mk === 'CRYPTO' ? 30000 : 60000);
   renderToday(d.market);
   renderBuyPlan(d);
+  renderDrops(document.getElementById('drops'), 'market=' + d.market, true, false);
   if (isAdmin()) setTimeout(() => autoLearn(false), 8000);
   if (cx && cx.news && cx.news.length) {
     const box = document.createElement('div');
@@ -1546,6 +1582,10 @@ async function viewStock(symbol) {
         drawChart(d, b.dataset.iv);
       }),
   );
+  {
+    const g = $app.querySelector('.grid.g2'), box = document.createElement('div');
+    if (g) { g.after(box); renderDrops(box, 'symbol=' + encodeURIComponent(d.symbol), false, true); }
+  }
   const w = document.getElementById('watch');
   if (w)
     w.onclick = async () => {

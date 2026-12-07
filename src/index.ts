@@ -9,6 +9,7 @@ import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { combineWeights } from './analysis/online.ts';
 import { bayes, smoothSeries, smoothTrend } from './analysis/smooth.ts';
+import { shares, type Cause } from './analysis/drop.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
@@ -260,6 +261,25 @@ route('GET', '/api/signals', async (req, env, ctx) => {
     marketOpen: marketOpen(market as Market),
     items: rows.results,
     accuracy: acc && acc.n ? { closed: acc.n, wins: acc.wins, losses: acc.losses, winRate: Math.round((acc.wins / acc.n) * 1000) / 10 } : null,
+  });
+});
+
+// Pelacak penyebab penurunan: riwayat penurunan + dugaan penyebab + apa yang terjadi sesudahnya.
+route('GET', '/api/drops', async (req, env, ctx) => {
+  const q = new URL(req.url).searchParams;
+  const sym = (q.get('symbol') ?? '').toUpperCase();
+  let market: Market;
+  if (sym) { const r = await symbolRow(env, sym); market = r.market as Market; } else market = parseMarket(q.get('market'));
+  requireFeature(ctx, featureForMarket(market));
+  const [ev, ds] = await Promise.all([
+    env.DB.prepare(`SELECT d.id, d.symbol, s.name, d.market, d.at, d.kind, d.drop_pct, d.hour_pct, d.price, d.action, d.causes, d.after_pct FROM drop_events d JOIN symbols s ON s.symbol = d.symbol WHERE ${sym ? 'd.symbol = ?' : 'd.market = ?'} ORDER BY d.at DESC LIMIT ${sym ? 20 : 40}`).bind(sym || market).all<any>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'drop_stats'").first<{ data: string }>(),
+  ]);
+  const stats = ds ? JSON.parse(ds.data) : null;
+  return json({
+    market, symbol: sym || null,
+    events: ev.results.map((e) => { let c: Cause[] = []; try { c = JSON.parse(e.causes); } catch { /* rusak */ } return { ...e, causes: shares(c) }; }),
+    stats: stats?.[market] ?? [], statsAt: stats?.at ?? null, statsN: stats?.n ?? 0,
   });
 });
 

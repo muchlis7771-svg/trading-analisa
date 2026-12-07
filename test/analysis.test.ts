@@ -445,3 +445,23 @@ test('kecerdasan dihaluskan: 1–2 sinyal tidak membuat lonjakan tajam, tetap ju
   const s = smoothSeries([{ iq: 20, runs: 3 }, { iq: 45, runs: 100 }, { iq: 44, runs: 100 }]);
   assert.ok(s[0]! > 40 && s[0]! < 45); // periode dengan 3 aset tidak membuat anjlok 25 poin
 });
+
+import { causeStats, diagnoseDrop, measureDrop, shares } from '../src/analysis/drop.ts';
+test('pelacak penurunan: deteksi, urutkan penyebab, belajar dari sesudahnya', () => {
+  const t0 = 1_760_000_000;
+  const daily = Array.from({ length: 30 }, (_, i) => ({ ts: t0 - (30 - i) * 86400, open: 100, high: 101, low: 99, close: 100 + (i > 24 ? i - 24 : 0), volume: 1000 }));
+  const intra = Array.from({ length: 40 }, (_, i) => ({ ts: t0 + i * 900, open: 100 - i * 0.1, high: 100 - i * 0.1 + 0.05, low: 100 - i * 0.1 - 0.2, close: 100 - i * 0.1 - 0.1, volume: i > 35 ? 5000 : 1000 }));
+  const dr = measureDrop(intra as any, daily as any, 'IDX');
+  assert.ok(dr.isDrop && dr.dayPct < -1.5);
+  const sig: any = { price: intra[39].close, indicators: { dailyEma20: 101, dailyEma50: 100.5, vwap: 98, dailyRsi: 72 }, patterns: { daily: ['Bearish engulfing'], intraday: [] }, flow: { status: 'Distribusi kuat', cmf: -0.2, notes: [] }, factorPts: { macd: -6 } };
+  const ctx: any = { ihsg: { changePct: -1.2, intradayTrendPct: -0.8 }, ihsgUp: false, usdidr: { changePct: 0.6 }, macroId: -0.4, macroGlobal: 0, eventRisk: { level: 'tinggi', topics: ['demo'], headlines: ['Demo besar'] } };
+  const c = diagnoseDrop({ symbol: 'BBCA.JK', market: 'IDX', intraday: intra as any, daily: daily as any, sig, ctx, news: -0.5, foreign: { status: 'Asing distribusi kuat' }, drop: dr, breadth: { down: 8, total: 10 }, peers: { sector: 'Bank', down: 3, total: 3 } });
+  const keys = c.map((x) => x.key);
+  for (const k of ['pasar', 'luas', 'sektor', 'rupiah', 'makro', 'peristiwa', 'berita', 'distribusi', 'asing', 'volume', 'candle', 'ambil_untung']) assert.ok(keys.includes(k), k);
+  assert.ok(c[0].weight >= c[c.length - 1].weight);
+  assert.equal(shares(c).reduce((a, b) => a + b.share, 0) >= 97, true);
+  const st = causeStats([{ market: 'IDX', causes: JSON.stringify([{ key: 'pasar', label: 'P' }]), after_pct: -1 }, { market: 'IDX', causes: JSON.stringify([{ key: 'pasar', label: 'P' }]), after_pct: 2 }]);
+  assert.deepEqual([st.IDX[0].n, st.IDX[0].cont, st.IDX[0].avgAfter], [2, 50, 0.5]);
+  const calm = measureDrop(intra.map((b) => ({ ...b, close: 105, open: 105 })) as any, daily as any, 'IDX');
+  assert.equal(calm.isDrop, false);
+});
