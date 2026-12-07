@@ -1884,6 +1884,7 @@ async function renderVisitors(days) {
 }
 
 // ===== Skor kecerdasan JTRADING (khusus headadmin) =====
+let iqTimer = 0;
 async function renderIntelligence() {
   const el = document.getElementById('iq');
   if (!el) return;
@@ -1899,16 +1900,23 @@ async function renderIntelligence() {
     <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
     <p class="small muted" style="margin-top:0">Diukur dari ketepatan analisa dibanding pergerakan harga nyata: setiap sinyal live yang selesai dicek, apakah harga benar bergerak ke arah analisa. 50% = setara lempar koin.</p>
     <div class="grid g4">
-      <div class="stat"><span class="muted small">Kecerdasan (arah benar)</span><b class="${grade[1]}">${score ?? '–'}%</b><span class="small ${grade[1]}">${grade[0]}</span></div>
-      <div class="stat"><span class="muted small">Untung setelah biaya</span><b class="${(L.profit ?? 0) >= 50 ? 'up' : 'down'}">${L.profit ?? '–'}%</b><span class="small muted">${L.n} sinyal selesai</span></div>
-      <div class="stat"><span class="muted small">20 sinyal terakhir</span><b class="${(R.direction ?? 0) >= 50 ? 'up' : 'down'}">${R.direction ?? '–'}%</b><span class="small muted">${R.direction !== null && L.direction !== null ? (R.direction > L.direction ? '📈 membaik' : R.direction < L.direction ? '📉 menurun' : 'sama') : ''}</span></div>
+      <div class="stat"><span class="muted small">Kecerdasan (arah benar)</span><b class="${grade[1]}" data-k="iq|all" data-v="${score ?? ''}">${score ?? '–'}%</b><span class="small ${grade[1]}">${grade[0]}</span></div>
+      <div class="stat"><span class="muted small">Untung setelah biaya</span><b class="${(L.profit ?? 0) >= 50 ? 'up' : 'down'}" data-k="iq|profit" data-v="${L.profit ?? ''}">${L.profit ?? '–'}%</b><span class="small muted">${L.n} sinyal selesai</span></div>
+      <div class="stat"><span class="muted small">20 sinyal terakhir</span><b class="${(R.direction ?? 0) >= 50 ? 'up' : 'down'}" data-k="iq|last20" data-v="${R.direction ?? ''}">${R.direction ?? '–'}%</b><span class="small muted">${R.direction !== null && L.direction !== null ? (R.direction > L.direction ? '📈 membaik' : R.direction < L.direction ? '📉 menurun' : 'sama') : ''}</span></div>
       <div class="stat"><span class="muted small">Uji data baru (mesin)</span><b>${bt ? bt.winRate + '%' : '–'}</b><span class="small muted">${bt ? bt.trades + ' transaksi, ' + sgn(bt.pnl) : ''}</span></div>
     </div>
     ${bar(score)}
-    <p class="small" style="margin:6px 0">${mk('IDX')}<br>${mk('US')}<br>Sinyal masih berjalan: ${q.open.n ? `${q.open.rightSoFar} dari ${q.open.n} sudah bergerak ke arah analisa` : 'tidak ada'} · Rata-rata gerak per sinyal: ${L.avgMove === null ? '–' : sgn(L.avgMove)} · Kena target penuh: ${L.target}</p>
+    <div class="grid g4" style="margin-top:8px">${['IDX', 'US', 'CRYPTO'].map((m) => { const x = q.byMarket[m] || { n: 0 }; return `<div class="stat"><span class="muted small">${MARKET_TAB[m]}</span><b class="${x.n ? (x.direction >= 50 ? 'up' : 'down') : 'muted'}" data-k="iq|${m}" data-v="${x.n ? x.direction : ''}">${x.n ? x.direction + '%' : '–'}</b><span class="small muted">${x.n ? `${x.n} sinyal · untung ${x.profit}%` : 'belum ada hasil live'}</span></div>`; }).join('')}</div>
+    <p class="small" style="margin:6px 0">${mk('IDX')}<br>${mk('US')}<br>${mk('CRYPTO')}<br>Sinyal masih berjalan: ${q.open.n ? `${q.open.rightSoFar} dari ${q.open.n} sudah bergerak ke arah analisa` : 'tidak ada'} · Rata-rata gerak per sinyal: ${L.avgMove === null ? '–' : sgn(L.avgMove)} · Kena target penuh: ${L.target}</p>
     ${q.byDay.length ? `<details><summary class="small">Tren harian (14 hari)</summary><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Sinyal</th><th>Arah benar</th><th>Untung</th><th>Total</th></tr></thead><tbody>${q.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.n}</td><td class="${d.direction >= 50 ? 'up' : 'down'}">${d.direction}%</td><td>${d.profit}%</td><td class="${d.pnl >= 0 ? 'up' : 'down'}">${sgn(d.pnl)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
-    <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: 4× tiap hari bursa belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
+    <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: tiap jam, setiap hari, belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
   </div>`;
+  applyFlash(el);
+  // Diperbarui tiap 60 detik selama dashboard terbuka: angka berkedip hijau bila naik, merah bila turun.
+  if (!iqTimer) iqTimer = setInterval(() => {
+    if (!document.getElementById('iq')) { clearInterval(iqTimer); iqTimer = 0; return; }
+    if (!document.hidden) renderIntelligence();
+  }, 60000);
 }
 
 async function renderTelegram() {
