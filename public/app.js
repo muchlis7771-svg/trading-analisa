@@ -299,6 +299,31 @@ function viewAuth(mode) {
   };
 }
 
+
+// Teks kartu ditulis untuk saham; di tab Kripto ganti istilahnya (termasuk kartu yang dimuat belakangan).
+const CRYPTO_WORDS = [
+  ['Data harga tertunda ±10–15 menit.', 'Harga kripto hampir real-time (dicek ulang ±tiap 4 menit).'],
+  ['data tertunda ±10–15 menit', 'data ±4 menit'],
+  ['dengan tunda data', 'dengan jeda data'],
+  ['uji 60 hari', 'uji 30 hari'], ['Uji 60 hari', 'Uji 30 hari'], ['60 hari terakhir', '30 hari terakhir'],
+  ['kondisi pasar 20 tahun', 'kondisi pasar kripto & global'], ['aliran dana, asing,', 'aliran dana,'],
+  [' bursa:', ' WIB:'],
+  ['Saham', 'Koin'], ['saham', 'koin'],
+];
+function cryptoWords(root) {
+  if (!root) return;
+  const fix = (node) => {
+    const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) {
+      let v = t.nodeValue, o = v;
+      for (const [a, b] of CRYPTO_WORDS) if (v.includes(a)) v = v.split(a).join(b);
+      if (v !== o) t.nodeValue = v;
+    }
+  };
+  fix(root);
+  new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => (n.nodeType === 1 ? fix(n) : n.nodeType === 3 && fix(n.parentNode))))).observe(root, { childList: true, subtree: true });
+}
+
 // ===== Dashboard =====
 let currentMarket = 'IDX';
 
@@ -343,6 +368,7 @@ async function viewDashboard() {
         })
         .join('')}</tbody></table></div></div>`;
   document.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+  if (d.market === 'CRYPTO') cryptoWords(document.getElementById('sig'));
   renderToday(d.market);
   renderBuyPlan(d);
   if (isAdmin()) setTimeout(() => autoLearn(false), 8000);
