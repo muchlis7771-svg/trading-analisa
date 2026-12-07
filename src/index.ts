@@ -403,21 +403,23 @@ route('GET', '/api/today', async (req, env, ctx) => {
 route('GET', '/api/learning', async (req, env, ctx) => {
   requireAuth(ctx);
   const sym = new URL(req.url).searchParams.get('symbol');
+  const mkQ = new URL(req.url).searchParams.get('market');
+  const mk = !sym && mkQ && ['IDX', 'US', 'CRYPTO'].includes(mkQ) ? mkQ : null;
   const since = Math.floor(Date.now() / 1000) - 365 * 86400;
   const [rows, lw, runs] = await Promise.all([
     env.DB.prepare(
       `SELECT h.symbol, s.market, h.generated_at, h.action, h.entry, h.target, h.stop_loss, h.exit_price, h.outcome, h.confidence, h.closed_at,
               json_extract(h.factors, '$.learned') AS learned, json_extract(h.factors, '$.ctx') AS ctxp
        FROM signal_history h JOIN symbols s ON s.symbol = h.symbol
-       WHERE h.generated_at > ? ${sym ? 'AND h.symbol = ?' : ''} ORDER BY h.generated_at`,
+       WHERE h.generated_at > ? ${sym ? 'AND h.symbol = ?' : mk ? 'AND s.market = ?' : ''} ORDER BY h.generated_at`,
     )
-      .bind(...(sym ? [since, sym] : [since]))
+      .bind(...(sym ? [since, sym] : mk ? [since, mk] : [since]))
       .all<any>(),
-    env.DB.prepare(`SELECT l.symbol, s.name, s.market, l.weights, l.accepted, l.stats, l.trained_at FROM learned_weights l JOIN symbols s ON s.symbol = l.symbol ${sym ? 'WHERE l.symbol = ?' : ''}`)
-      .bind(...(sym ? [sym] : []))
+    env.DB.prepare(`SELECT l.symbol, s.name, s.market, l.weights, l.accepted, l.stats, l.trained_at FROM learned_weights l JOIN symbols s ON s.symbol = l.symbol ${sym ? 'WHERE l.symbol = ?' : mk ? 'WHERE s.market = ?' : ''}`)
+      .bind(...(sym ? [sym] : mk ? [mk] : []))
       .all<any>(),
-    env.DB.prepare(`SELECT symbol, trained_at, samples, base_trades, base_win, base_pnl, new_trades, new_win, new_pnl, accepted FROM learning_runs ${sym ? 'WHERE symbol = ?' : ''} ORDER BY id DESC LIMIT 300`)
-      .bind(...(sym ? [sym] : []))
+    env.DB.prepare(`SELECT symbol, trained_at, samples, base_trades, base_win, base_pnl, new_trades, new_win, new_pnl, accepted FROM learning_runs ${sym ? 'WHERE symbol = ?' : mk ? 'WHERE symbol IN (SELECT symbol FROM symbols WHERE market = ?)' : ''} ORDER BY id DESC LIMIT 300`)
+      .bind(...(sym ? [sym] : mk ? [mk] : []))
       .all<any>(),
   ]);
   // Hasil tiap sinyal live: untung/rugi bersih setelah perkiraan biaya.
@@ -484,6 +486,11 @@ route('GET', '/api/learning', async (req, env, ctx) => {
     }),
     runs: runs.results,
     online: Object.fromEntries(await loadOnline(env, sym ? [sym, marketOf(sym)] : ['IDX', 'US', 'CRYPTO', ...lw.results.map((r: any) => r.symbol)])),
+    market: mk,
+    marketTest: mk ? await (async () => {
+      const ef = await env.DB.prepare("SELECT data, updated_at FROM market_context WHERE key = 'entry_filters'").first<{ data: string; updated_at: number }>();
+      try { const t = ef ? JSON.parse(ef.data)?.[mk]?.test : null; return t ? { standard: t.standard ?? null, at: ef!.updated_at } : null; } catch { return null; }
+    })() : null,
   });
 });
 

@@ -310,17 +310,19 @@ const CRYPTO_WORDS = [
   [' bursa:', ' WIB:'],
   ['Saham', 'Koin'], ['saham', 'koin'],
 ];
-function cryptoWords(root) {
+function cryptoWords(root, keepDays) {
   if (!root) return;
+  const words = keepDays ? CRYPTO_WORDS.filter(([a]) => !a.includes('60 hari')) : CRYPTO_WORDS;
   const fix = (node) => {
     const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let t = w.nextNode(); t; t = w.nextNode()) {
       let v = t.nodeValue, o = v;
-      for (const [a, b] of CRYPTO_WORDS) if (v.includes(a)) v = v.split(a).join(b);
+      for (const [a, b] of words) if (v.includes(a)) v = v.split(a).join(b);
       if (v !== o) t.nodeValue = v;
     }
   };
   fix(root);
+  if (keepDays) return; // halaman statis (Akurasi): tanpa pengamat, supaya halaman lain tidak ikut berubah
   new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => (n.nodeType === 1 ? fix(n) : n.nodeType === 3 && fix(n.parentNode))))).observe(root, { childList: true, subtree: true });
 }
 
@@ -470,6 +472,7 @@ async function renderLearnCard(d) {
 }
 
 /** Pembelajaran langsung: penyesuaian bobot dari setiap sinyal live yang selesai. */
+const MARKET_NAME = { IDX: 'Seluruh saham IDX', US: 'Seluruh saham AS', CRYPTO: 'Seluruh kripto' };
 function renderOnline(on, symbol, market) {
   const row = (st, name, minN) => {
     if (!st || !st.n) return `<li class="muted">${esc(name)}: belum ada sinyal live yang selesai.</li>`;
@@ -482,7 +485,7 @@ function renderOnline(on, symbol, market) {
   };
   return `<h3 style="margin-top:14px">⚡ Belajar langsung dari sinyal live</h3>
     <p class="small muted" style="margin:0">Setiap sinyal yang selesai (kena target, kena stop, atau kedaluwarsa) langsung mengubah bobot faktor saat itu juga, tanpa menunggu pelatihan harian. Faktor yang benar naik ±4%, yang salah turun ±4% (batas ×0,5–×1,5).</p>
-    <ul class="reasons small">${symbol ? row(on[symbol], symbol.replace('.JK', ''), 3) : ''}${row(on[market], market === 'IDX' ? 'Seluruh saham IDX' : 'Seluruh saham AS', 10)}${!symbol ? row(on[market === 'IDX' ? 'US' : 'IDX'], market === 'IDX' ? 'Seluruh saham AS' : 'Seluruh saham IDX', 10) : ''}</ul>`;
+    <ul class="reasons small">${symbol ? row(on[symbol], symbol.replace('.JK', ''), 3) : ''}${row(on[market], MARKET_NAME[market] || market, 10)}${!symbol && market !== 'CRYPTO' ? row(on[market === 'IDX' ? 'US' : 'IDX'], market === 'IDX' ? 'Seluruh saham AS' : 'Seluruh saham IDX', 10) : ''}</ul>`;
 }
 
 const REGIME_TEXT = { krisis: '🔴 Krisis / panik', volatil: '🟠 Bergejolak', turun: '🟡 Tren turun', normal: '🟢 Normal' };
@@ -587,9 +590,10 @@ async function viewGuide() {
   $app.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
 }
 
+let accMarket = 'IDX';
 async function viewAccuracy() {
   $app.innerHTML = '<p class="muted">Memuat…</p>';
-  const r = await api('/learning');
+  const r = await api('/learning?market=' + accMarket);
   const L = r.live;
   const runsBy = new Map();
   for (const x of r.runs) {
@@ -601,7 +605,17 @@ async function viewAccuracy() {
     const avg = (f) => list.reduce((a, x) => a + (x[f] ?? 0), 0) / list.length;
     return { day, n: list.length, base: avg('base_pnl'), learned: avg('new_pnl'), baseWin: avg('base_win'), newWin: avg('new_win'), acc: list.filter((x) => x.accepted).length };
   });
+  const mt = r.marketTest && r.marketTest.standard;
+  const isC = accMarket === 'CRYPTO';
   $app.innerHTML = `<h1>📈 Akurasi & mesin belajar</h1>
+    <div class="tabs">${['IDX', 'US', 'CRYPTO'].map((m) => `<button class="${m === accMarket ? '' : 'ghost'}" data-am="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
+    ${isC ? `<div class="card"><h2>🪙 Mesin belajar kripto</h2><p class="small" style="margin-top:0">Kripto buka 24 jam, 7 hari, jadi mesinnya belajar <b>tiap jam tanpa henti</b> (termasuk Sabtu–Minggu), dan setiap sinyal kripto yang selesai langsung menggeser bobot faktornya. Angka di halaman ini hanya untuk kripto, terpisah dari saham.</p></div>` : ''}
+    ${mt ? `<div class="card"><h2>🧪 Uji pasar ${accMarket === 'IDX' ? 'saham Indonesia' : accMarket === 'US' ? 'saham AS' : 'kripto'} (data terbaru, setelah biaya)</h2>
+      <div class="grid g4"><div class="stat"><span class="muted small">Transaksi uji</span><b>${mt.trades}</b></div>
+      <div class="stat"><span class="muted small">Menang</span><b class="${mt.winRate >= 50 ? 'up' : 'down'}">${fmt(mt.winRate, 1)}%</b></div>
+      <div class="stat"><span class="muted small">Rata-rata/transaksi</span><b class="${mt.exp > 0 ? 'up' : 'down'}">${sgn(mt.exp)}</b></div>
+      <div class="stat"><span class="muted small">Total</span><b class="${mt.pnl > 0 ? 'up' : 'down'}">${sgn(mt.pnl)}</b></div></div>
+      <p class="small muted">Diuji mesin pada 40% data terakhir yang tidak dipakai saat latihan, dengan tunda data dan biaya. Dilatih ulang tiap jam; terakhir ${esc(timeStr(r.marketTest.at))}. ${mt.exp <= 0 && mt.trades >= 100 ? '<span class="warn">Rata-rata masih rugi, jadi Mode Ketat menahan BELI di pasar ini sampai hasil uji membaik.</span>' : ''}</p></div>` : ''}
     <p class="warn small">Halaman ini menampilkan hasil apa adanya, termasuk saat rugi. Tidak ada sistem yang menang 100%. "Menang" = sinyal ditutup untung setelah biaya (kena target, atau kedaluwarsa dalam posisi untung).</p>
     <div class="grid g4">
       <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${L.all.n}</b></div>
@@ -610,7 +624,7 @@ async function viewAccuracy() {
       <div class="stat"><span class="muted small">Masih berjalan</span><b>${L.open}</b></div>
     </div>
     ${renderWinLoss(r)}
-    <div class="card">${renderOnline(r.online || {}, null, 'IDX')}</div>
+    <div class="card">${renderOnline(r.online || {}, null, accMarket)}</div>
     ${L.all.n < 30 ? `<p class="small muted">Baru ${L.all.n} sinyal selesai. Butuh minimal ±30–50 sinyal sebelum angka menang bisa dipercaya; sampai saat itu, anggap angka ini masih sangat kasar.</p>` : ''}
     <div class="grid g2">
       <div class="card"><h2>Per minggu (tren)</h2>${L.byWeek.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Minggu mulai</th>')}<tbody>${L.byWeek.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
@@ -641,7 +655,7 @@ async function viewAccuracy() {
       <p class="small muted">Setiap hari bobot 17 kelompok faktor (tren, RSI, MACD, volume, candlestick, akumulasi/distribusi, berita, konteks pasar, asing, dll.) dihitung ulang per saham dari data 60 hari terbaru. Lalu diuji pada data yang tidak dilihat saat belajar. Bobot baru hanya dipakai bila hasil ujinya lebih baik.</p>
       ${trend.length ? `<div class="table-wrap"><table><thead><tr><th>Tanggal latih</th><th>Saham</th><th>Rata-rata standar</th><th>Rata-rata belajar</th><th>Lolos uji</th></tr></thead><tbody>${trend
         .map((t) => `<tr><td>${esc(t.day)}</td><td>${t.n}</td><td>${fmt(t.baseWin, 1)}% · <span class="${t.base >= 0 ? 'up' : 'down'}">${sgn(t.base)}</span></td><td>${fmt(t.newWin, 1)}% · <span class="${t.learned >= 0 ? 'up' : 'down'}">${sgn(t.learned)}</span></td><td>${t.acc}/${t.n}</td></tr>`)
-        .join('')}</tbody></table></div>` : '<p class="muted">Belum ada pelatihan. Berjalan otomatis saat headadmin membuka dashboard.</p>'}
+        .join('')}</tbody></table></div>` : '<p class="muted">Belum ada pelatihan. Mesin belajar berjalan otomatis tiap jam di server.</p>'}
       ${r.learning.length ? `<details><summary class="small">Bobot per saham (${r.learning.length})</summary><div class="table-wrap"><table><thead><tr><th>Saham</th><th>Dilatih</th><th>Uji: standar → belajar</th><th>Dipakai</th></tr></thead><tbody>${r.learning
         .map((l) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(l.symbol)}'"><td><b>${esc(l.symbol.replace('.JK', ''))}</b></td><td class="small">${esc(ago(l.trained_at))}</td>
           <td class="small">${l.stats.test && l.stats.test.base ? `${fmt(l.stats.test.base.winRate)}% · ${sgn(l.stats.test.base.totalPnlPct)} → ${fmt(l.stats.test.learned.winRate)}% · ${sgn(l.stats.test.learned.totalPnlPct)}` : '–'}</td><td>${l.accepted ? '✅' : '–'}</td></tr>`)
@@ -650,6 +664,8 @@ async function viewAccuracy() {
     <div class="card"><h2>Sinyal live terakhir yang selesai</h2>${L.recent.length ? `<div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Saham</th><th>Sinyal</th><th>Entry</th><th>Keluar</th><th>Hasil</th></tr></thead><tbody>${L.recent
       .map((x) => `<tr><td class="small">${timeStr(x.generated_at)}</td><td>${esc(x.symbol.replace('.JK', ''))}</td><td><span class="badge ${x.action}">${labelAction(x.action, x.market)}</span></td><td>${fmt(x.entry)}</td><td>${fmt(x.exit_price)} <span class="small muted">${esc(outcomeLabel(x.outcome))}</span></td><td class="${x.pnl > 0 ? 'up' : 'down'}">${x.pnl === null ? '–' : sgn(x.pnl)}</td></tr>`)
       .join('')}</tbody></table></div>` : '<p class="muted">Belum ada.</p>'}</div>`;
+  $app.querySelectorAll('[data-am]').forEach((b) => (b.onclick = () => ((accMarket = b.dataset.am), viewAccuracy())));
+  if (isC) { cryptoWords($app, true); $app.querySelectorAll('[data-am]').forEach((b) => (b.textContent = MARKET_TAB[b.dataset.am])); }
 }
 
 // ===== Rencana beli (dashboard): sesi berikutnya + peluang 1–2 jam saat bursa buka =====
