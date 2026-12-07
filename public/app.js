@@ -1466,6 +1466,34 @@ async function viewWatchlist() {
 }
 
 // ===== Headadmin =====
+// ===== Skor kecerdasan JTRADING (khusus headadmin) =====
+async function renderIntelligence() {
+  const el = document.getElementById('iq');
+  if (!el) return;
+  let q;
+  try { q = await api('/admin/intelligence'); } catch (e) { el.innerHTML = `<p class="muted small">Skor kecerdasan gagal dimuat: ${esc(e.message)}</p>`; return; }
+  const L = q.live, R = q.last20;
+  const score = L.direction ?? null;
+  const grade = score === null ? ['–', ''] : score >= 60 ? ['Pintar', 'up'] : score >= 52 ? ['Sedikit di atas lempar koin', 'up'] : score >= 48 ? ['Setara lempar koin', ''] : ['Di bawah lempar koin', 'down'];
+  const bar = (v) => `<div style="height:10px;background:#1f2937;border-radius:6px;overflow:hidden;margin:6px 0"><div style="width:${Math.max(0, Math.min(100, v ?? 0))}%;height:100%;background:${(v ?? 0) >= 52 ? '#22c55e' : (v ?? 0) >= 48 ? '#eab308' : '#ef4444'}"></div></div>`;
+  const bt = q.backtest && q.backtest.chosen;
+  const mk = (m) => { const x = q.byMarket[m]; return x.n ? `${m}: arah benar <b>${x.direction}%</b>, untung ${x.profit}% dari ${x.n}, total <span class="${x.pnl >= 0 ? 'up' : 'down'}">${sgn(x.pnl)}</span>` : `${m}: belum ada hasil`; };
+  el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
+    <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
+    <p class="small muted" style="margin-top:0">Diukur dari ketepatan analisa dibanding pergerakan harga nyata: setiap sinyal live yang selesai dicek, apakah harga benar bergerak ke arah analisa. 50% = setara lempar koin.</p>
+    <div class="grid g4">
+      <div class="stat"><span class="muted small">Kecerdasan (arah benar)</span><b class="${grade[1]}">${score ?? '–'}%</b><span class="small ${grade[1]}">${grade[0]}</span></div>
+      <div class="stat"><span class="muted small">Untung setelah biaya</span><b class="${(L.profit ?? 0) >= 50 ? 'up' : 'down'}">${L.profit ?? '–'}%</b><span class="small muted">${L.n} sinyal selesai</span></div>
+      <div class="stat"><span class="muted small">20 sinyal terakhir</span><b class="${(R.direction ?? 0) >= 50 ? 'up' : 'down'}">${R.direction ?? '–'}%</b><span class="small muted">${R.direction !== null && L.direction !== null ? (R.direction > L.direction ? '📈 membaik' : R.direction < L.direction ? '📉 menurun' : 'sama') : ''}</span></div>
+      <div class="stat"><span class="muted small">Uji data baru (mesin)</span><b>${bt ? bt.winRate + '%' : '–'}</b><span class="small muted">${bt ? bt.trades + ' transaksi, ' + sgn(bt.pnl) : ''}</span></div>
+    </div>
+    ${bar(score)}
+    <p class="small" style="margin:6px 0">${mk('IDX')}<br>${mk('US')}<br>Sinyal masih berjalan: ${q.open.n ? `${q.open.rightSoFar} dari ${q.open.n} sudah bergerak ke arah analisa` : 'tidak ada'} · Rata-rata gerak per sinyal: ${L.avgMove === null ? '–' : sgn(L.avgMove)} · Kena target penuh: ${L.target}</p>
+    ${q.byDay.length ? `<details><summary class="small">Tren harian (14 hari)</summary><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Sinyal</th><th>Arah benar</th><th>Untung</th><th>Total</th></tr></thead><tbody>${q.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.n}</td><td class="${d.direction >= 50 ? 'up' : 'down'}">${d.direction}%</td><td>${d.profit}%</td><td class="${d.pnl >= 0 ? 'up' : 'down'}">${sgn(d.pnl)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+    <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: 4× tiap hari bursa belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
+  </div>`;
+}
+
 async function viewAdmin() {
   if (!isAdmin()) throw new Error('Hanya headadmin');
   const [stats, users, pl, symbols, settings] = await Promise.all([
@@ -1478,7 +1506,8 @@ async function viewAdmin() {
   const act = stats.activity || {};
   const cnt = (st) => (stats.users.find((u) => u.status === st) || { n: 0 }).n;
   const planOpts = pl.plans.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)} (${rupiah(p.price_idr)}/${p.duration_days} hr)</option>`).join('');
-  $app.innerHTML = `<h1>Dashboard Headadmin</h1>
+  setTimeout(renderIntelligence, 0);
+  $app.innerHTML = `<h1>Dashboard Headadmin</h1><div id="iq"><p class="muted small">Menghitung skor kecerdasan JTRADING…</p></div>
     <div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">User aktif</span><b>${cnt('active')}</b></div>
       <div class="stat"><span class="muted small">Menunggu aktivasi</span><b class="${cnt('pending') ? 'down' : ''}">${cnt('pending')}</b></div>

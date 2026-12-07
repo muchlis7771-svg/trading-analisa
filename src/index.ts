@@ -347,6 +347,59 @@ route('GET', '/api/learning', async (req, env, ctx) => {
   });
 });
 
+// Skor kecerdasan JTRADING (khusus headadmin): ketepatan analisa dibanding pergerakan harga nyata.
+route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  const since = nowSec() - 365 * 86400;
+  const [hist, open, lw, mc] = await Promise.all([
+    env.DB.prepare(
+      `SELECT h.symbol, s.market, h.generated_at, h.action, h.entry, h.target, h.stop_loss, h.exit_price, h.outcome
+       FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE h.outcome IS NOT NULL AND h.generated_at > ? ORDER BY h.generated_at`,
+    ).bind(since).all<any>(),
+    env.DB.prepare(
+      `SELECT h.symbol, s.market, h.action, h.entry, g.price FROM signal_history h JOIN symbols s ON s.symbol = h.symbol
+       LEFT JOIN signals g ON g.symbol = h.symbol WHERE h.outcome IS NULL AND h.entry IS NOT NULL`,
+    ).all<any>(),
+    env.DB.prepare('SELECT COUNT(*) AS n, SUM(accepted) AS acc FROM learned_weights').first<{ n: number; acc: number }>(),
+    env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','strict_rules','entry_filters')").all<{ key: string; data: string }>(),
+  ]);
+  // Arah benar = harga bergerak searah analisa (sebelum biaya); untung = setelah biaya.
+  const rows = hist.results.map((r) => {
+    const exit = r.exit_price ?? (r.outcome === 'target' ? r.target : r.outcome === 'stop' ? r.stop_loss : null);
+    const move = exit && r.entry ? ((r.action === 'BUY' ? exit - r.entry : r.entry - exit) / r.entry) * 100 : null;
+    return { ...r, move, pnl: move === null ? null : move - ROUND_TRIP_FEE_PCT[r.market as Market] };
+  }).filter((r) => r.move !== null);
+  const sum = (list: any[]) => {
+    const n = list.length;
+    const dir = list.filter((r) => r.move > 0).length, win = list.filter((r) => r.pnl > 0).length;
+    return {
+      n, direction: n ? Math.round((dir / n) * 1000) / 10 : null, profit: n ? Math.round((win / n) * 1000) / 10 : null,
+      target: list.filter((r) => r.outcome === 'target').length,
+      avgMove: n ? Math.round((list.reduce((a, r) => a + r.move, 0) / n) * 100) / 100 : null,
+      pnl: Math.round(list.reduce((a, r) => a + r.pnl, 0) * 100) / 100,
+    };
+  };
+  const byDay = new Map<string, any[]>();
+  for (const r of rows) {
+    const d = new Date((r.generated_at + 8 * 3600) * 1000).toISOString().slice(0, 10);
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d)!.push(r);
+  }
+  const openRows = open.results.filter((r) => r.price && r.entry).map((r) => ({ move: ((r.action === 'BUY' ? r.price - r.entry : r.entry - r.price) / r.entry) * 100 }));
+  const ctxd: any = Object.fromEntries(mc.results.map((x) => [x.key, JSON.parse(x.data)]));
+  return json({
+    live: sum(rows),
+    last20: sum(rows.slice(-20)),
+    byMarket: { IDX: sum(rows.filter((r) => r.market === 'IDX')), US: sum(rows.filter((r) => r.market === 'US')) },
+    byDay: [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14).map(([d, l]) => ({ day: d, ...sum(l) })),
+    open: { n: openRows.length, rightSoFar: openRows.filter((r) => r.move > 0).length },
+    learning: { stocks: lw?.n ?? 0, improved: lw?.acc ?? 0 },
+    backtest: ctxd.risk_params?.test ?? null,
+    filters: ctxd.entry_filters ?? null,
+    trainedAt: ctxd.risk_params?.trainedAt ?? null,
+  });
+});
+
 route('GET', '/api/admin/learning/due', async (_req, env, ctx) => {
   requireAdmin(ctx);
   const r = await env.DB.prepare(
