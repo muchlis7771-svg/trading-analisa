@@ -23,6 +23,11 @@ export function grid(): StrictRules[] {
         for (const maxRsi of [65, 72])
           for (const minRewardFee of [2, 3, 4])
             out.push({ ...STRICT, minScore, minAgreement, needDailyUptrend, maxRsi, minRewardFee });
+  // Versi longgar: hanya syarat keamanan (biaya, likuiditas, data segar, isu besar, rekam jejak) tanpa saringan sinyal.
+  // Dipakai bila terbukti lebih untung daripada saringan ketat (mis. saringan ketat malah memilih saham yang sudah di puncak).
+  for (const minScore of [35, 45])
+    for (const maxRsi of [80, 100])
+      out.push({ ...STRICT, minScore, minAgreement: 65, maxConflicts: 3, needDailyUptrend: false, noDistribution: false, maxRsi, minRewardFee: 2 });
   return out;
 }
 
