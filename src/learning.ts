@@ -121,6 +121,23 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       for (const h of ['day', 'hour']) { cal[h] = {}; for (const m of ['IDX', 'US', 'CRYPTO']) cal[h][m] = cb(j.calibration?.[h]?.[m]); }
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('calibration', ?, ?)").bind(JSON.stringify(cal), nowSec()));
     }
+    if (j.targets && typeof j.targets === 'object') {
+      // Peluang +2/3/5% per saham/koin (angka saja).
+      const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+      const rate = (r: any) => ({ n: num(r?.n), p: num(r?.p) });
+      const tg: any = { trainedAt: j.trainedAt, symbols: {} };
+      for (const [sym, t] of Object.entries<any>(j.targets).slice(0, 200)) {
+        if (!known.has(sym) || !t?.rows) continue;
+        const rows: any = {};
+        for (const x of ['2', '3', '5']) {
+          const r = t.rows[x];
+          if (!r) continue;
+          rows[x] = { all: rate(r.all), test: rate(r.test), byState: Object.fromEntries(Object.entries<any>(r.byState || {}).slice(0, 12).map(([k, v]) => [String(k).slice(0, 20), rate(v)])) };
+        }
+        tg.symbols[sym] = { horizonBars: num(t.horizonBars), rows };
+      }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('targets', ?, ?)").bind(JSON.stringify(tg), nowSec()));
+    }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));
     await env.DB.batch(stmts);

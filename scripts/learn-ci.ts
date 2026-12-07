@@ -13,6 +13,7 @@ import { learnDaily } from '../src/analysis/dailylearn.ts';
 import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
 import { calibrate } from '../src/analysis/calibrate.ts';
 import { METHOD_IDS, stat, testEnsemble, testMethod, type MethodId, type MTrade } from '../src/analysis/methods.ts';
+import { targetStats } from '../src/analysis/targets.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
 const out = process.argv[2] ?? 'latest.json';
@@ -64,12 +65,14 @@ const pool: Record<'day' | 'hour', Record<'IDX' | 'US' | 'CRYPTO', TuneInput[]>>
 const [jkse, gspc, vix, btcFull] = await Promise.all([chart('^JKSE', '1d', 'max'), chart('^GSPC', '1d', 'max'), chart('^VIX', '1d', 'max'), chart('BTC-USD', '1d', 'max')]);
 const indexOf = (m: 'IDX' | 'US' | 'CRYPTO') => (m === 'IDX' ? jkse : m === 'CRYPTO' ? btcFull : gspc);
 console.log(`indeks: JKSE ${jkse.length} hari, S&P ${gspc.length} hari, VIX ${vix.length} hari`);
+const targets: Record<string, any> = {};
 for (const s of symbols) {
   try {
     const [yahoo15, full, arch] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', 'max'), archive15m(s.symbol)]);
     const intraday = merge(arch, yahoo15);
     const daily = full.slice(-520);
     const r: any = learnWeights(intraday, daily, s.market, PROFILES.day);
+    try { const ts = targetStats(intraday, s.market); if (ts) { targets[s.symbol] = ts; console.log(`  CUAN ${s.symbol}: ` + ['2', '3', '5'].map((x) => `+${x}% ${ts.rows[x].all.p}% (uji ${ts.rows[x].test.p}%)`).join(' | ')); } } catch (e) { console.error('cuan', s.symbol, String(e)); }
     const d = learnDaily(full, indexOf(s.market), vix, s.market);
     if (r) {
       if (d) r.daily = d;
@@ -244,7 +247,7 @@ try {
     console.log(`SETEL METODE ${m}: ${accepted ? 'DIPAKAI' : 'tidak dipakai'} [${good.join(',')}] ${ens ? `${ens.votes} suara, uji ${JSON.stringify(ens.test)}` : '(tidak ada metode untung di data latih)'}`);
   }
 } catch (e) { console.error('metode', String(e)); }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration, methods }));
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration, methods, targets }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);

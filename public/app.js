@@ -78,7 +78,7 @@ function renderNav() {
   }
   nav.innerHTML =
     link('#/', 'Dashboard') +
-    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') : '') +
+    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') + link('#/cuan', 'Cuan 2–5%') : '') +
     link('#/akurasi', 'Akurasi') +
     link('#/panduan', 'Panduan') +
     (has('watchlist') ? link('#/watchlist', 'Watchlist') : '') +
@@ -100,6 +100,7 @@ const routes = [
   [/^#\/stock\/(.+)$/, viewStock],
   [/^#\/watchlist$/, viewWatchlist],
   [/^#\/scanner$/, viewScanner],
+  [/^#\/cuan$/, viewCuan],
   [/^#\/akurasi$/, viewAccuracy],
   [/^#\/panduan$/, viewGuide],
   [/^#\/admin$/, viewAdmin],
@@ -358,6 +359,48 @@ function renderChance(d) {
     <details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
     <div class="table-wrap"><table><thead><tr><th>Skor</th><th>Uji</th><th>Untung</th><th>Kena target</th><th>Rata²/transaksi</th><th>Latih</th></tr></thead><tbody>${rows.map((b) => `<tr><td>${lbl(b)}</td><td>${b.n}</td><td class="${b.winRate >= 50 ? 'up' : 'down'}"><b>${fmt(b.winRate, 1)}%</b></td><td>${fmt(b.targetRate, 1)}%</td><td class="${b.exp > 0 ? 'up' : 'down'}">${sgn(b.exp)}</td><td class="muted">${b.trainN}× ${fmt(b.trainWin, 1)}%</td></tr>`).join('')}</tbody></table></div>
     <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang tiap jam. Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
+}
+
+// ===== Peluang cuan +2% / +3% / +5% =====
+let cuanMarket = localStorage.getItem('jt_m_cuan') || 'CRYPTO', cuanTimer = 0;
+const STATE_TEXT = { 'naik|rsi<40': 'tren pendek naik, RSI rendah', 'naik|rsi40-60': 'tren pendek naik, RSI sedang', 'naik|rsi>60': 'tren pendek naik, RSI tinggi', 'turun|rsi<40': 'tren pendek turun, RSI rendah', 'turun|rsi40-60': 'tren pendek turun, RSI sedang', 'turun|rsi>60': 'tren pendek turun, RSI tinggi' };
+async function viewCuan() {
+  clearInterval(cuanTimer);
+  const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
+  if (!markets.length) return viewNoLicense();
+  if (!markets.includes(cuanMarket)) cuanMarket = markets[0];
+  $app.innerHTML = `<h1>🎯 Peluang cuan 2–5%</h1>
+    <div class="tabs">${markets.map((m) => `<button class="${m === cuanMarket ? '' : 'ghost'}" data-cm="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
+    <div id="cuan"><p class="muted">Menghitung…</p></div>`;
+  $app.querySelectorAll('[data-cm]').forEach((b) => (b.onclick = () => { cuanMarket = b.dataset.cm; localStorage.setItem('jt_m_cuan', cuanMarket); viewCuan(); }));
+  const draw = async () => {
+    const box = document.getElementById('cuan');
+    if (!box) return clearInterval(cuanTimer);
+    const r = await api('/targets?market=' + cuanMarket).catch((e) => ({ error: e.message }));
+    if (r.error) return (box.innerHTML = `<p class="muted">Gagal memuat: ${esc(r.error)}</p>`);
+    const isC = cuanMarket === 'CRYPTO';
+    const items = r.items.filter((x) => x.chances).sort((a, b) => (b.chances[0].p - b.chances[0].breakEven) - (a.chances[0].p - a.chances[0].breakEven));
+    const cell = (c, sym) => {
+      const edge = c.p - c.breakEven;
+      return `<td><b class="${edge > 0 ? 'up' : 'down'}" data-k="cuan|${esc(sym)}|${c.x}" data-v="${c.p}">${fmt(c.p, 1)}%</b>
+        <div class="muted small">impas ≥${fmt(c.breakEven, 1)}% · ${c.n} kejadian</div>
+        <div class="small">jual ${fmt(c.target)} · stop ${fmt(c.stop)}</div></td>`;
+    };
+    const good = items.filter((x) => x.chances.some((c) => c.p > c.breakEven && c.n >= 25));
+    box.innerHTML = `<div class="card"><p class="small" style="margin-top:0">Untuk tiap ${isC ? 'koin' : 'saham'}: berapa % kejadian di riwayat ±60 hari terakhir harga naik <b>+2%, +3%, atau +5%</b> dalam ±1 hari ${isC ? '(24 jam)' : 'bursa'} <b>sebelum</b> turun separuh jaraknya (stop −1%, −1,5%, −2,5%). Dihitung pada kondisi yang sama dengan sekarang (tren pendek & RSI), dengan tunda data 1 bar. <b>Hijau</b> = di atas batas impas setelah biaya ${fmt(r.fee, 2)}%; <b>merah</b> = di bawahnya (rata-rata rugi).</p>
+      <p class="small ${good.length ? 'up' : 'warn'}" style="margin:0">${good.length ? `✅ ${good.length} ${isC ? 'koin' : 'saham'} punya peluang di atas batas impas untuk kondisi sekarang.` : '⏸️ Saat ini belum ada yang peluangnya di atas batas impas. Tidak membeli juga keputusan yang baik.'}</p>
+      <p class="small muted" style="margin-bottom:0">Dilatih ulang tiap jam oleh mesin belajar (terakhir ${esc(timeStr(r.trainedAt ? Date.parse(r.trainedAt) / 1000 : null))}); kondisi sekarang diperbarui tiap ±${isC ? '4' : '5–15'} menit. Ini peluang dari riwayat, bukan jaminan.</p></div>
+      ${items.length ? `<div class="card"><div class="table-wrap"><table><thead><tr><th>${isC ? 'Koin' : 'Saham'}</th><th>Harga sekarang</th><th>+2% (stop −1%)</th><th>+3% (stop −1,5%)</th><th>+5% (stop −2,5%)</th></tr></thead><tbody>${items
+        .map((x) => `<tr class="click" data-s="${esc(x.symbol)}"><td><b>${esc(x.symbol.replace('.JK', ''))}</b><div class="muted small">${esc(STATE_TEXT[x.state] || 'kondisi belum terbaca')}</div></td>
+          <td data-k="cuan|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>
+          ${x.chances.map((c) => cell(c, x.symbol)).join('')}</tr>`).join('')}</tbody></table></div>
+        <p class="small muted">Contoh baca: "+2% 45% · impas ≥46,7%" artinya dari kejadian serupa, 45% sempat naik 2% sebelum turun 1%; karena di bawah batas impas, rata-rata masih rugi setelah biaya. Masuk di harga sekarang, pasang jual (target) dan stop seperti di tabel. Hanya peluang dari data masa lalu.</p></div>`
+        : '<p class="muted">Belum ada data. Mesin belajar menghitung peluang ini tiap jam; tunggu hasil pelatihan berikutnya.</p>'}`;
+    box.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+    applyFlash(box);
+  };
+  await draw();
+  cuanTimer = setInterval(() => { if (!document.getElementById('cuan')) return clearInterval(cuanTimer); if (!document.hidden) draw(); }, cuanMarket === 'CRYPTO' ? 30000 : 60000);
 }
 
 // ===== Dashboard =====
@@ -1845,7 +1888,7 @@ async function renderInbox() {
 }
 
 // ===== Monitoring pengunjung & penggunaan (khusus headadmin) =====
-const PATH_LABEL = { '#/ (beranda)': 'Beranda publik', '#/register': 'Halaman daftar', '#/login': 'Halaman masuk', '#/ (dashboard)': 'Dashboard', '#/stock': 'Detail saham', '#/scanner': 'Pemindai', '#/akurasi': 'Akurasi', '#/panduan': 'Panduan', '#/watchlist': 'Watchlist', '#/admin': 'Headadmin' };
+const PATH_LABEL = { '#/ (beranda)': 'Beranda publik', '#/register': 'Halaman daftar', '#/login': 'Halaman masuk', '#/ (dashboard)': 'Dashboard', '#/stock': 'Detail saham', '#/scanner': 'Pemindai', '#/akurasi': 'Akurasi', '#/cuan': 'Cuan 2–5%', '#/panduan': 'Panduan', '#/watchlist': 'Watchlist', '#/admin': 'Headadmin' };
 async function renderVisitors(days) {
   const el = document.getElementById('visitors');
   if (!el) return;

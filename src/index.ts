@@ -10,6 +10,7 @@ import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
+import { breakEven, chanceNow, stateKey, TARGETS } from './analysis/targets.ts';
 import { tgClear, tgLink, tgSaveToken, tgSend, tgStatus, cryptoAlertText } from './telegram.ts';
 import { exchangeSlot, judgeToday, MONTHS, WEEKDAYS } from './analysis/today.ts';
 
@@ -258,6 +259,28 @@ route('GET', '/api/signals', async (req, env, ctx) => {
     items: rows.results,
     accuracy: acc && acc.n ? { closed: acc.n, wins: acc.wins, losses: acc.losses, winRate: Math.round((acc.wins / acc.n) * 1000) / 10 } : null,
   });
+});
+
+route('GET', '/api/targets', async (req, env, ctx) => {
+  const market = parseMarket(new URL(req.url).searchParams.get('market'));
+  requireFeature(ctx, featureForMarket(market));
+  const [rows, tg] = await Promise.all([
+    env.DB.prepare(
+      `SELECT s.symbol, s.name, s.market, g.generated_at, g.price, g.action, json_extract(g.indicators, '$.ema9') AS e9, json_extract(g.indicators, '$.ema21') AS e21, json_extract(g.indicators, '$.rsi') AS rsi
+       FROM symbols s LEFT JOIN signals g ON g.symbol = s.symbol WHERE s.active = 1 AND s.market = ?`,
+    ).bind(market).all<any>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'targets'").first<{ data: string }>(),
+  ]);
+  const t = tg ? JSON.parse(tg.data) : null;
+  const items = rows.results.filter((r) => r.price).map((r) => {
+    const key = stateKey(r.e9, r.e21, r.rsi);
+    const st = t?.symbols?.[r.symbol];
+    return {
+      symbol: r.symbol, name: r.name, price: r.price, action: r.action, at: r.generated_at, state: key,
+      chances: st ? TARGETS.map((x) => ({ x, ...chanceNow(st, key, x), breakEven: breakEven(x, market as Market), target: r.price * (1 + x / 100), stop: r.price * (1 - x / 200) })) : null,
+    };
+  });
+  return json({ market, trainedAt: t?.trainedAt ?? null, fee: ROUND_TRIP_FEE_PCT[market as Market], items });
 });
 
 route('GET', '/api/scanner', async (req, env, ctx) => {

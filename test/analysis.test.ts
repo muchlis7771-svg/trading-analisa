@@ -408,3 +408,14 @@ test('extra methods: rule tester applies fee and one position at a time', async 
   assert.equal(st.trades, t.length);
   assert.ok(Array.isArray(testMethod('rsi_bounce', bars, 'CRYPTO')));
 });
+
+test('target chances: +2% hit before -1% stop, break-even includes fee', async () => {
+  const { targetStats, chanceNow, breakEven } = await import('../src/analysis/targets.ts');
+  // naik pelan terus: target +2% hampir selalu kena dalam 1 hari (96 bar kripto)
+  const bars = [...Array(800)].map((_, i) => { const p = 100 * Math.pow(1.0003, i); return { ts: i * 900, open: p, high: p * 1.002, low: p * 0.999, close: p, volume: 1 }; });
+  const t = targetStats(bars, 'CRYPTO')!;
+  assert.ok(t.rows['2'].all.p > 90);
+  assert.ok(t.rows['5'].all.p < t.rows['2'].all.p);
+  assert.equal(breakEven(2, 'IDX'), 46.7);
+  assert.ok(chanceNow(t, null, 2)!.p > 90);
+});
