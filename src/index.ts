@@ -566,7 +566,7 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
     last20: sum(rows.slice(-20)),
     byMarket: { IDX: sum(rows.filter((r) => r.market === 'IDX')), US: sum(rows.filter((r) => r.market === 'US')), CRYPTO: sum(rows.filter((r) => r.market === 'CRYPTO')) },
     byDay: [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14).map(([d, l]) => ({ day: d, ...sum(l) })),
-    open: { n: openRows.length, rightSoFar: openRows.filter((r) => r.move > 0).length },
+    open: { n: openRows.length, rightSoFar: openRows.filter((r) => r.move > 0).length, avgMove: openRows.length ? Math.round((openRows.reduce((a, r) => a + r.move, 0) / openRows.length) * 100) / 100 : null, at: nowSec() },
     learning: { stocks: lw?.n ?? 0, improved: lw?.acc ?? 0 },
     backtest: ctxd.risk_params?.test ?? null,
     filters: ctxd.entry_filters ?? null,

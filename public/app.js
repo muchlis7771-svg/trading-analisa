@@ -1949,6 +1949,10 @@ async function renderIntelligence() {
       <div class="stat"><span class="muted small">Uji data baru (mesin)</span><b>${bt ? bt.winRate + '%' : '–'}</b><span class="small muted">${bt ? bt.trades + ' transaksi, ' + sgn(bt.pnl) : ''}</span></div>
     </div>
     ${bar(score)}
+    ${q.open && q.open.n ? `<div class="grid g4" style="margin-top:8px">
+      <div class="stat"><span class="muted small">⚡ Live sekarang: sinyal berjalan searah analisa</span><b class="${q.open.rightSoFar * 2 >= q.open.n ? 'up' : 'down'}" data-k="iq|openRight" data-v="${Math.round((q.open.rightSoFar / q.open.n) * 1000) / 10}">${fmt((q.open.rightSoFar / q.open.n) * 100, 1)}%</b><span class="small muted">${q.open.rightSoFar} dari ${q.open.n} sinyal</span></div>
+      <div class="stat"><span class="muted small">⚡ Rata-rata gerak sinyal berjalan</span><b class="${(q.open.avgMove ?? 0) >= 0 ? 'up' : 'down'}" data-k="iq|openMove" data-v="${q.open.avgMove ?? ''}">${q.open.avgMove === null ? '–' : sgn(q.open.avgMove)}</b><span class="small muted">berubah tiap harga baru</span></div>
+      <div class="stat"><span class="muted small">Diperbarui</span><b style="font-size:1.1em">${esc(new Date().toLocaleTimeString('id-ID'))}</b><span class="small muted">otomatis tiap 30 detik</span></div></div>` : ''}
     <div class="grid g4" style="margin-top:8px">${['IDX', 'US', 'CRYPTO'].map((m) => {
       const x = q.byMarket[m] || { n: 0 };
       const t = q.filters && q.filters[m] && q.filters[m].test && q.filters[m].test.standard;
@@ -1963,11 +1967,11 @@ async function renderIntelligence() {
     <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: tiap jam, setiap hari, belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
   </div>`;
   applyFlash(el);
-  // Diperbarui tiap 60 detik selama dashboard terbuka: angka berkedip hijau bila naik, merah bila turun.
+  // Diperbarui tiap 30 detik selama dashboard terbuka: angka berkedip hijau bila naik, merah bila turun.
   if (!iqTimer) iqTimer = setInterval(() => {
     if (!document.getElementById('iq')) { clearInterval(iqTimer); iqTimer = 0; return; }
     if (!document.hidden) renderIntelligence();
-  }, 60000);
+  }, 30000);
 }
 
 async function renderTelegram() {
@@ -2103,8 +2107,8 @@ async function viewAdmin() {
           <td><button class="ghost" data-sym="${esc(s.symbol)}" data-act="${s.active ? 0 : 1}">${s.active ? 'Matikan' : 'Hidupkan'}</button></td></tr>`,
         )
         .join('')}</tbody></table></div>
-      <p><button id="refresh" class="ghost">Ambil data sekarang</button> <span class="muted small">Biasanya otomatis tiap 10 menit saat bursa buka.</span></p>
-      <p><button id="learnall" class="ghost">🧠 Latih ulang mesin belajar (semua saham)</button> <span class="muted small">Otomatis sekali sehari setiap Anda membuka dashboard. Dihitung di HP Anda.</span></p></div>
+      <p><button id="refresh" class="ghost">Ambil data sekarang</button> <span class="muted small">Otomatis tiap 1–2 menit: kripto 24 jam, saham saat bursa buka (tiap saham/koin diperbarui ±tiap 4–5 menit karena batas kuota gratis).</span></p>
+      <p><button id="learnall" class="ghost">🧠 Latih ulang mesin belajar (semua saham)</button> <span class="muted small">Server sudah melatih otomatis <b>tiap jam, setiap hari</b> (tanpa HP), dan tiap sinyal yang selesai langsung menggeser bobot. Tombol ini hanya latihan tambahan, dihitung di HP Anda.</span></p></div>
 
     <div class="card"><h2>Akurasi sinyal (live)</h2>${
       stats.accuracy.length
