@@ -419,3 +419,29 @@ test('target chances: +2% hit before -1% stop, break-even includes fee', async (
   assert.equal(breakEven(2, 'IDX'), 46.7);
   assert.ok(chanceNow(t, null, 2)!.p > 90);
 });
+
+import { marketChanges, symbolChange, weightDiff } from '../src/evolution.ts';
+test('evolusi: catat bobot & parameter yang berubah', () => {
+  assert.deepEqual(weightDiff({ rsi: 1 }, { rsi: 1.02 }), []);
+  assert.equal(weightDiff({ rsi: 1 }, { rsi: 1.2, macd: 0.8 }).length, 2);
+  const c = symbolChange('BBCA.JK', { weights: {}, accepted: 0 }, { weights: { rsi: 1.3 }, accepted: 1, test: { base: { trades: 10, winRate: 40, totalPnlPct: -2 }, learned: { trades: 9, winRate: 55, totalPnlPct: 3 } } });
+  assert.ok(c && c.title.includes('lolos uji') && c.after!.includes('▲') && c.result!.includes('55%'));
+  assert.equal(symbolChange('X', { weights: { rsi: 1.3 }, accepted: 1 }, { weights: { rsi: 1.31 }, accepted: 1 }), null);
+  const r = { accepted: true, dailyAtrFrac: 0.4, rewardRisk: 1.5, exitMode: 'fixed', test: {} };
+  assert.equal(marketChanges({ risk: r }, { risk: { ...r, test: { x: 1 } } }).length, 0);
+  const m = marketChanges({ risk: r }, { risk: { ...r, rewardRisk: 1.2 } });
+  assert.equal(m.length, 1); assert.ok(m[0].before!.includes('target (×risiko): 1.5') && m[0].after!.includes('1.2'));
+});
+
+import { bayes, smoothSeries, smoothTrend } from '../src/analysis/smooth.ts';
+test('kecerdasan dihaluskan: 1–2 sinyal tidak membuat lonjakan tajam, tetap jujur', () => {
+  assert.equal(bayes(1, 1), 52.4); // 1 benar dari 1: bukan 100%
+  assert.equal(bayes(0, 2), 45.5);
+  assert.equal(bayes(80, 100), 75); // data banyak -> dekat angka nyata 80%
+  const t = smoothTrend([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+  assert.ok(Math.abs(t.delta!) < 5);
+  const bad = smoothTrend([1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
+  assert.ok(bad.delta! < 0); // turun tetap ditampilkan turun
+  const s = smoothSeries([{ iq: 20, runs: 3 }, { iq: 45, runs: 100 }, { iq: 44, runs: 100 }]);
+  assert.ok(s[0]! > 40 && s[0]! < 45); // periode dengan 3 aset tidak membuat anjlok 25 poin
+});

@@ -7,6 +7,8 @@ import { analyzeSymbol, dayProfile, liveRegime, loadOnline, getContext, loadBars
 import { runScanner, UNIVERSE } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
+import { combineWeights } from './analysis/online.ts';
+import { bayes, smoothSeries, smoothTrend } from './analysis/smooth.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
@@ -522,6 +524,91 @@ route('GET', '/api/learning', async (req, env, ctx) => {
   });
 });
 
+// Perkembangan algoritma (khusus headadmin): setiap perubahan parameter + linimasa + profil per saham/koin.
+route('GET', '/api/admin/evolution', async (req, env, ctx) => {
+  requireAdmin(ctx);
+  const q = new URL(req.url).searchParams;
+  const mk = ['IDX', 'US', 'CRYPTO'].includes(q.get('market') ?? '') ? q.get('market')! : '';
+  const scopeSql = mk ? `WHERE (scope IN (SELECT symbol FROM symbols WHERE market = ?) OR scope = ? OR scope = 'SEMUA' OR (scope = 'IDX+US' AND ? != 'CRYPTO'))` : '';
+  const sb = mk ? [mk, mk, mk] : [];
+  const bucket = async (fmt: string, since: string, n: number) => {
+    const [c, l, o] = await Promise.all([
+      env.DB.prepare(`SELECT strftime('${fmt}', at) AS k, kind, COUNT(*) AS n FROM algo_changes ${scopeSql ? scopeSql + ' AND' : 'WHERE'} at >= datetime('now', ?) GROUP BY k, kind`).bind(...sb, since).all<any>(),
+      env.DB.prepare(`SELECT strftime('${fmt}', r.trained_at) AS k, COUNT(*) AS n, SUM(r.accepted) AS acc, AVG(CASE WHEN r.accepted = 1 THEN r.new_win ELSE r.base_win END) AS iq FROM learning_runs r ${mk ? 'JOIN symbols s ON s.symbol = r.symbol AND s.market = ?' : ''} WHERE r.trained_at >= datetime('now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
+      env.DB.prepare(`SELECT strftime('${fmt}', h.closed_at, 'unixepoch') AS k, COUNT(*) AS n, SUM(CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END) AS up FROM signal_history h ${mk ? 'JOIN symbols s ON s.symbol = h.symbol AND s.market = ?' : ''} WHERE h.outcome IS NOT NULL AND h.closed_at >= strftime('%s', 'now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
+    ]);
+    const map = new Map<string, any>();
+    const get = (k: string) => map.get(k) ?? (map.set(k, { k, changes: 0, live: 0, runs: 0, accepted: 0, outcomes: 0, right: 0, iq: null }), map.get(k));
+    for (const r of c.results) { const e = get(r.k); e.changes += r.n; if (r.kind === 'live') e.live += r.n; }
+    for (const r of l.results) { const e = get(r.k); e.runs += r.n; e.accepted += r.acc ?? 0; e.iq = r.iq == null ? null : Math.round(r.iq * 10) / 10; }
+    for (const r of o.results) { const e = get(r.k); e.outcomes += r.n; e.right += r.up ?? 0; }
+    const rows = [...map.values()].sort((a, b) => (a.k < b.k ? 1 : -1)).slice(0, n);
+    const sm = smoothSeries(rows);
+    rows.forEach((r, i) => { r.iqRaw = r.iq; r.iq = sm[i]; });
+    return rows;
+  };
+  const [changes, minute, hour, day, week, month, lw, onl, syms, lastSig, outs, runs2] = await Promise.all([
+    env.DB.prepare(`SELECT id, at, scope, kind, title, before, after, result FROM algo_changes ${scopeSql} ORDER BY at DESC, id DESC LIMIT 80`).bind(...sb).all<any>(),
+    bucket('%Y-%m-%d %H:%M', '-60 minutes', 60),
+    bucket('%Y-%m-%d %H:00', '-48 hours', 48),
+    bucket('%Y-%m-%d', '-30 days', 30),
+    bucket('%Y-W%W', '-84 days', 12),
+    bucket('%Y-%m', '-365 days', 12),
+    env.DB.prepare(`SELECT l.symbol, s.name, s.market, l.weights, l.accepted, l.stats, l.trained_at FROM learned_weights l JOIN symbols s ON s.symbol = l.symbol WHERE s.active = 1 ${mk ? 'AND s.market = ?' : ''}`).bind(...(mk ? [mk] : [])).all<any>(),
+    env.DB.prepare('SELECT scope, adj, n, wins, pnl, last, updated_at FROM online_weights').all<any>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE active = 1 ${mk ? 'AND market = ?' : ''}`).bind(...(mk ? [mk] : [])).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n, MAX(g.generated_at) AS last FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE g.generated_at > ? ${mk ? 'AND s.market = ?' : ''}`).bind(nowSec() - 3600, ...(mk ? [mk] : [])).first<{ n: number; last: number }>(),
+    env.DB.prepare(`SELECT h.symbol, CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END AS ok FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.closed_at > ? ${mk ? 'AND s.market = ?' : ''} ORDER BY h.closed_at`).bind(nowSec() - 365 * 86400, ...(mk ? [mk] : [])).all<{ symbol: string; ok: number }>(),
+    env.DB.prepare(`SELECT symbol, iq, rn FROM (SELECT symbol, CASE WHEN accepted = 1 THEN new_win ELSE base_win END AS iq, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY id DESC) AS rn FROM learning_runs) WHERE rn <= 6`).all<{ symbol: string; iq: number | null; rn: number }>(),
+  ]);
+  // Perubahan kecerdasan live yang dihaluskan (rata-rata Bayes): skor sekarang vs sebelum 10 sinyal terakhir.
+  const liveTrend = (oks: number[]) => smoothTrend(oks, 10);
+  const bySym = new Map<string, number[]>();
+  for (const o of outs.results) (bySym.get(o.symbol) ?? bySym.set(o.symbol, []).get(o.symbol)!).push(o.ok);
+  // Per aset: rata-rata 3 latihan terakhir vs 3 sebelumnya (bukan 1 vs 1), supaya tidak melonjak tajam.
+  const runIq = new Map<string, { now: number | null; prev: number | null }>();
+  const acc = new Map<string, { a: number[]; b: number[] }>();
+  for (const r of runs2.results) { if (r.iq == null) continue; const e = acc.get(r.symbol) ?? { a: [], b: [] }; (r.rn <= 3 ? e.a : e.b).push(r.iq); acc.set(r.symbol, e); }
+  const avg = (x: number[]) => (x.length ? x.reduce((p, v) => p + v, 0) / x.length : null);
+  for (const [k, e] of acc) runIq.set(k, { now: avg(e.a), prev: e.b.length ? avg(e.b) : null });
+  const online = new Map(onl.results.map((r) => [r.scope, { adj: JSON.parse(r.adj || '{}'), n: r.n, wins: r.wins, pnl: r.pnl, last: r.last, at: r.updated_at }]));
+  const profiles = lw.results.map((r) => {
+    const st = (() => { try { return JSON.parse(r.stats || '{}'); } catch { return {}; } })();
+    const base = r.accepted ? JSON.parse(r.weights || '{}') : {};
+    const so = online.get(r.symbol), mo = online.get(r.market);
+    const w = combineWeights(base, (so as any) ?? null, (mo as any) ?? null) ?? {};
+    const facs = Object.keys(FACTOR_CATS).map((k) => {
+      const c = (st.cats ?? []).find((x: any) => x.cat === k);
+      return { k, label: (FACTOR_CATS as any)[k], w: (w as any)[k] ?? 1, ci: base[k] ?? 1, live: so && so.n >= 3 ? so.adj[k] ?? 1 : 1, hit: c?.hitRate ?? null, n: c?.n ?? 0 };
+    });
+    const moved = facs.filter((f) => Math.abs(f.w - 1) >= 0.05).sort((a, b) => Math.abs(b.w - 1) - Math.abs(a.w - 1));
+    return {
+      symbol: r.symbol, name: r.name, market: r.market, accepted: !!r.accepted, trainedAt: r.trained_at,
+      test: st.test ? { base: st.test.base ?? null, learned: st.test.learned ?? null } : null,
+      samples: st.samples ?? null, note: st.note ?? '',
+      up: moved.filter((f) => f.w > 1).slice(0, 4), down: moved.filter((f) => f.w < 1).slice(0, 4),
+      best: facs.filter((f) => f.hit != null && f.n >= 10 && f.hit > 50).sort((a, b) => b.hit - a.hit).slice(0, 2),
+      worst: facs.filter((f) => f.hit != null && f.n >= 10 && f.hit < 50).sort((a, b) => a.hit - b.hit).slice(0, 2),
+      live: so ? { n: so.n, wins: so.wins, pnl: so.pnl, last: so.last } : null,
+      unique: moved.length,
+      iq: (() => {
+        const t = st.test, ri = runIq.get(r.symbol);
+        const gain = t?.base && t?.learned && r.accepted ? Math.round((t.learned.winRate - t.base.winRate) * 10) / 10 : 0;
+        return { test: t?.base ? (r.accepted ? t.learned?.winRate : t.base.winRate) : null, gain, sinceLast: ri?.now != null && ri?.prev != null ? Math.round((ri.now - ri.prev) * 10) / 10 : null, live: liveTrend(bySym.get(r.symbol) ?? []) };
+      })(),
+    };
+  }).sort((a, b) => b.unique - a.unique);
+  return json({
+    market: mk || 'SEMUA',
+    now: { analysesLastHour: lastSig?.n ?? 0, lastAnalysis: lastSig?.last ?? null, symbols: syms?.n ?? 0, specialized: profiles.filter((p) => p.accepted || p.live?.n).length },
+    marketOnline: mk ? online.get(mk) ?? null : null,
+    iq: { live: liveTrend(outs.results.map((o) => o.ok)) },
+    timeline: { minute, hour, day, week, month },
+    changes: changes.results,
+    profiles,
+  });
+});
+
 // Skor kecerdasan JTRADING (khusus headadmin): ketepatan analisa dibanding pergerakan harga nyata.
 route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
   requireAdmin(ctx);
@@ -548,7 +635,7 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
     const n = list.length;
     const dir = list.filter((r) => r.move > 0).length, win = list.filter((r) => r.pnl > 0).length;
     return {
-      n, direction: n ? Math.round((dir / n) * 1000) / 10 : null, profit: n ? Math.round((win / n) * 1000) / 10 : null,
+      n, direction: bayes(dir, n), directionRaw: n ? Math.round((dir / n) * 1000) / 10 : null, profit: bayes(win, n), profitRaw: n ? Math.round((win / n) * 1000) / 10 : null,
       target: list.filter((r) => r.outcome === 'target').length,
       avgMove: n ? Math.round((list.reduce((a, r) => a + r.move, 0) / n) * 100) / 100 : null,
       pnl: Math.round(list.reduce((a, r) => a + r.pnl, 0) * 100) / 100,
@@ -565,6 +652,7 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
   return json({
     live: sum(rows),
     last20: sum(rows.slice(-20)),
+    trend: smoothTrend(rows.map((r) => (r.move > 0 ? 1 : 0)), 10),
     byMarket: { IDX: sum(rows.filter((r) => r.market === 'IDX')), US: sum(rows.filter((r) => r.market === 'US')), CRYPTO: sum(rows.filter((r) => r.market === 'CRYPTO')) },
     byDay: [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14).map(([d, l]) => ({ day: d, ...sum(l) })),
     open: { n: openRows.length, rightSoFar: openRows.filter((r) => r.move > 0).length, avgMove: openRows.length ? Math.round((openRows.reduce((a, r) => a + r.move, 0) / openRows.length) * 100) / 100 : null, at: nowSec() },

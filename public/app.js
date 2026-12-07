@@ -81,6 +81,7 @@ function renderNav() {
     (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') + link('#/cuan', 'Cuan 2–5%') : '') +
     link('#/akurasi', 'Akurasi') +
     link('#/panduan', 'Panduan') +
+    (isAdmin() ? link('#/evolusi', 'Perkembangan') : '') +
     (has('watchlist') ? link('#/watchlist', 'Watchlist') : '') +
     (isAdmin() ? link('#/admin', 'Headadmin' + (me.inbox ? ` <span class="badge SELL">${me.inbox}</span>` : '')) : link('#/langganan', 'Langganan')) +
     `<button id="logout">Keluar</button>`;
@@ -101,6 +102,7 @@ const routes = [
   [/^#\/watchlist$/, viewWatchlist],
   [/^#\/scanner$/, viewScanner],
   [/^#\/cuan$/, viewCuan],
+  [/^#\/evolusi$/, viewEvolution],
   [/^#\/akurasi$/, viewAccuracy],
   [/^#\/panduan$/, viewGuide],
   [/^#\/admin$/, viewAdmin],
@@ -359,6 +361,134 @@ function renderChance(d) {
     <details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
     <div class="table-wrap"><table><thead><tr><th>Skor</th><th>Uji</th><th>Untung</th><th>Kena target</th><th>Rata²/transaksi</th><th>Latih</th></tr></thead><tbody>${rows.map((b) => `<tr><td>${lbl(b)}</td><td>${b.n}</td><td class="${b.winRate >= 50 ? 'up' : 'down'}"><b>${fmt(b.winRate, 1)}%</b></td><td>${fmt(b.targetRate, 1)}%</td><td class="${b.exp > 0 ? 'up' : 'down'}">${sgn(b.exp)}</td><td class="muted">${b.trainN}× ${fmt(b.trainWin, 1)}%</td></tr>`).join('')}</tbody></table></div>
     <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang tiap jam. Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
+}
+
+// ===== Hasil belajar & perkembangan algoritma (khusus headadmin) =====
+let evoMarket = localStorage.getItem('jt_m_evo') || 'SEMUA', evoTl = localStorage.getItem('jt_evo_tl') || 'hour', evoTimer = 0;
+const EVO_TL = { minute: 'Menit', hour: 'Jam', day: 'Hari', week: 'Minggu', month: 'Bulan' };
+const EVO_SPAN = { minute: '60 menit', hour: '48 jam', day: '30 hari', week: '12 minggu', month: '12 bulan' };
+const EVO_KIND = { latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
+function evoKey(k, tl) {
+  if (tl === 'minute' || tl === 'hour') {
+    const d = new Date(k.replace(' ', 'T') + (tl === 'hour' ? ':00' : '') + 'Z');
+    return d.toLocaleString('id-ID', tl === 'minute' ? { hour: '2-digit', minute: '2-digit' } : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+  if (tl === 'day') return new Date(k + 'T12:00:00Z').toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' });
+  if (tl === 'week') return 'Minggu ke-' + Number(k.split('W')[1]) + ' ' + k.slice(0, 4);
+  return new Date(k + '-15T12:00:00Z').toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+}
+// Chip perubahan kecerdasan: hijau berdenyut bila naik, merah bila turun; berkedip cepat saat angkanya berubah.
+const evoOpen = new Set(JSON.parse(localStorage.getItem('jt_evo_open') || '[]'));
+function dChip(key, d, unit = ' poin') {
+  if (d === null || d === undefined || !isFinite(d)) return '<span class="muted small">–</span>';
+  const cls = d > 0 ? 'up tick-up' : d < 0 ? 'down tick-down' : 'muted';
+  return `<span class="${cls}" data-dk="${esc(key)}" data-dv="${d}" style="padding:0 4px;font-weight:600">${d > 0 ? '+' : ''}${fmt(d, 1)}${unit} ${d > 0 ? '▲' : d < 0 ? '▼' : '='}</span>`;
+}
+function applyDelta(root) {
+  let st = {};
+  try { st = JSON.parse(sessionStorage.getItem('jt_dflash') || '{}'); } catch { /* baru */ }
+  root.querySelectorAll('[data-dk]').forEach((el) => {
+    const k = el.dataset.dk, v = Number(el.dataset.dv);
+    if (k in st && st[k] !== v) { el.classList.add(v > st[k] ? 'blink-up' : 'blink-down'); el.addEventListener('animationend', () => el.classList.remove('blink-up', 'blink-down'), { once: true }); }
+    st[k] = v;
+  });
+  sessionStorage.setItem('jt_dflash', JSON.stringify(st));
+}
+function evoExplain(p) {
+  const f = (x) => `${esc(x.label)}${x.hit != null ? ` (benar ${x.hit}% dari ${x.n}x)` : ''}`;
+  const parts = [];
+  if (p.best.length) parts.push(`Di ${esc(p.symbol)}, petunjuk yang paling sering <span class="up">benar</span>: ${p.best.map(f).join(', ')}.`);
+  if (p.worst.length) parts.push(`${p.best.length ? 'Yang' : `Di ${esc(p.symbol)}, petunjuk yang`} paling sering <span class="down">salah</span>: ${p.worst.map(f).join(', ')}.`);
+  if (p.up.length || p.down.length) parts.push(`Karena itu mesin ${p.up.length ? `<span class="up">memperbesar</span> ${p.up.map((x) => `${esc(x.label)} ×${fmt(x.w)}`).join(', ')}` : ''}${p.up.length && p.down.length ? ' dan ' : ''}${p.down.length ? `<span class="down">memperkecil</span> ${p.down.map((x) => `${esc(x.label)} ×${fmt(x.w)}`).join(', ')}` : ''}.`);
+  else parts.push('Semua bobot masih standar (×1): belum ada faktor yang terbukti berbeda di aset ini.');
+  if (!p.accepted) parts.push('Bobot khusus dari latihan <b>belum dipakai</b> karena di data uji tidak lebih baik dari standar' + (p.live?.n >= 3 ? '; yang bergeser hanya dari hasil live.' : '.'));
+  return parts.join(' ');
+}
+async function viewEvolution() {
+  clearInterval(evoTimer);
+  if (!isAdmin()) { $app.innerHTML = '<div class="card"><p>Halaman ini khusus headadmin.</p></div>'; return; }
+  const markets = ['SEMUA', 'IDX', 'US', 'CRYPTO'];
+  const label = { SEMUA: '🌐 Semua', ...MARKET_TAB };
+  $app.innerHTML = `<h1>🧬 Hasil belajar & perkembangan algoritma <span class="pill">khusus headadmin</span></h1>
+    <div class="tabs">${markets.map((m) => `<button class="${m === evoMarket ? '' : 'ghost'}" data-em="${m}">${label[m]}</button>`).join('')}</div>
+    <details class="card"><summary><b>📖 Cara membaca halaman ini</b></summary>
+      <p class="small"><b>Apa yang berkembang dan seberapa sering:</b></p>
+      <ul class="small">
+        <li><b>Tiap menit</b>: harga dan analisa diperbarui (kripto ±4 menit, saham saat bursa buka, data saham tertunda ±15 menit). Ini <i>memakai</i> algoritma, belum mengubahnya.</li>
+        <li><b>Setiap sinyal live selesai</b> (kena target atau stop): bobot faktor aset itu dan pasarnya langsung bergeser ±4%. Faktor yang mendukung analisa yang <span class="up">benar</span> naik, faktor yang mendukung analisa yang <span class="down">salah</span> turun. Tercatat sebagai ⚡ Live.</li>
+        <li><b>Tiap jam</b>: mesin latihan mengulang uji semua aset (60% data untuk belajar, 40% data baru untuk menguji). Bobot khusus aset hanya dipakai bila <b>lolos uji</b>. Stop/target, filter masuk, dan Mode Ketat per pasar juga diuji ulang.</li>
+        <li><b>Perubahan kecerdasan</b>: tiap latihan, mesin mengukur % transaksi menang di data uji baru. Angka <span class="up">+ ▲ hijau</span> = lebih pintar dari periode sebelumnya, <span class="down">− ▼ merah</span> = menurun. Untuk live, sinyal terbaru dibandingkan dengan sinyal sebelumnya.</li>
+        <li><b>Hari / minggu / bulan</b>: jumlah semua perubahan dan hasil live dirangkum agar terlihat apakah algoritma makin tepat atau tidak.</li>
+      </ul>
+      <p class="small"><b>Kenapa algoritma tiap saham/koin berbeda (faktor X):</b> tiap aset punya sifat sendiri. Contohnya likuiditas (BBCA ramai, saham kecil sepi), volatilitas (kripto bisa 5% sehari, bank besar 1%), pelaku pasar (asing vs ritel), jam perdagangan (kripto 24 jam tanpa libur, BEI dan bursa AS punya sesi), kepekaan terhadap berita dan kurs, serta biaya transaksi. Karena itu satu petunjuk, misalnya RSI, bisa sering benar di satu saham tapi sering salah di koin. Mesin mencatat seberapa sering tiap petunjuk benar per aset, lalu memisahkan bobotnya per aset.</p>
+      <p class="small"><b>Jika analisa benar:</b> hasilnya dipakai untuk memperkuat petunjuk yang benar di aset itu, jadi makin banyak sinyal selesai, makin banyak aset yang punya algoritma sendiri. <b>Jika analisa salah:</b> petunjuk itu dilemahkan. Perubahan dari latihan yang tidak lolos uji <b>ditolak</b>, supaya mesin tidak sekadar menghafal masa lalu.</p>
+      <p class="small warn">Jujur: berkembang tidak sama dengan pasti untung. Angka di bawah adalah hasil nyata, termasuk yang rugi.</p>
+    </details>
+    <div id="evo"><p class="muted">Memuat…</p></div>`;
+  $app.querySelectorAll('[data-em]').forEach((b) => (b.onclick = () => { evoMarket = b.dataset.em; localStorage.setItem('jt_m_evo', evoMarket); viewEvolution(); }));
+  const draw = async () => {
+    const box = document.getElementById('evo');
+    if (!box) return clearInterval(evoTimer);
+    let d;
+    try { d = await api('/admin/evolution' + (evoMarket === 'SEMUA' ? '' : '?market=' + evoMarket)); } catch (e) { box.innerHTML = `<p class="down">${esc(e.message)}</p>`; return; }
+    const tl = d.timeline[evoTl] ?? [];
+    const pct = (a, b) => (b ? Math.round((a / b) * 100) : null);
+    const lastCh = d.changes[0];
+    const olderIq = (i) => { for (let j = i + 1; j < tl.length; j++) if (tl[j].iq != null) return tl[j].iq; return null; };
+    const olderLive = (i) => { for (let j = i + 1; j < tl.length; j++) if (tl[j].outcomes) return pct(tl[j].right, tl[j].outcomes); return null; };
+    const iqNow = tl.find((r) => r.iq != null), iqIdx = tl.indexOf(iqNow);
+    const iqDelta = iqNow && olderIq(iqIdx) != null ? Math.round((iqNow.iq - olderIq(iqIdx)) * 10) / 10 : null;
+    const tlRows = tl.length ? tl.map((r, i) => `<tr><td>${esc(evoKey(r.k, evoTl))}</td>
+        <td>${r.iq != null ? `<b>${fmt(r.iq, 1)}%</b> ${olderIq(i) != null ? dChip(`tl|${evoMarket}|${evoTl}|${r.k}`, Math.round((r.iq - olderIq(i)) * 10) / 10) : ''}` : '–'}</td>
+        <td data-k="evo|${evoTl}|${r.k}|c" data-v="${r.changes}">${r.changes}${r.live ? ` <span class="muted small">(${r.live} live)</span>` : ''}</td>
+        <td data-k="evo|${evoTl}|${r.k}|r" data-v="${r.runs}">${r.runs ? `${r.runs} <span class="muted small">(${r.accepted} lolos)</span>` : '–'}</td>
+        <td data-k="evo|${evoTl}|${r.k}|o" data-v="${pct(r.right, r.outcomes) ?? ''}">${r.outcomes ? `${r.outcomes} · <b class="${pct(r.right, r.outcomes) >= 50 ? 'up' : 'down'}">${pct(r.right, r.outcomes)}%</b> ${olderLive(i) != null ? dChip(`tll|${evoMarket}|${evoTl}|${r.k}`, pct(r.right, r.outcomes) - olderLive(i)) : ''}` : '–'}</td></tr>`).join('')
+      : `<tr><td colspan="5" class="muted">Belum ada catatan di rentang ini. Pencatatan perubahan dimulai sejak fitur ini aktif; latihan berikutnya berjalan tiap jam.</td></tr>`;
+    const tot = tl.reduce((a, r) => ({ o: a.o + r.outcomes, r: a.r + r.right, c: a.c + r.changes }), { o: 0, r: 0, c: 0 });
+    const prof = d.profiles.slice(0, 60).map((p) => `<details class="card" style="margin:6px 0;padding:8px 12px" data-open="a|${esc(p.symbol)}">
+        <summary style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;cursor:pointer"><b>${esc(p.symbol)} <span class="muted small">${esc(p.name ?? '')}</span></b>
+        <span class="small">${p.iq?.test != null ? `uji ${fmt(p.iq.test, 1)}%` : ''} ${dChip('ps0|' + p.symbol, p.iq?.sinceLast ?? null)} ${p.iq?.live?.delta != null ? `· live ${dChip('pl|' + p.symbol, p.iq.live.delta)}` : ''}</span></summary>
+        <div class="small" style="margin:6px 0"><span class="pill ${p.accepted ? 'BUY' : ''}">${p.accepted ? 'Algoritma khusus' : p.live?.n >= 3 ? 'Standar + belajar live' : 'Standar'}</span> <a href="#/stock/${encodeURIComponent(p.symbol)}">buka analisa ›</a></div>
+        <p class="small" style="margin:6px 0">Kecerdasan uji: ${p.iq?.test != null ? `<b>${fmt(p.iq.test, 1)}%</b> menang` : '–'}; dibanding algoritma standar ${dChip('pg2|' + p.symbol, p.iq?.gain ?? null)}; dibanding 3 latihan sebelumnya ${dChip('ps|' + p.symbol, p.iq?.sinceLast ?? null)}.${p.iq?.live?.delta != null ? ` Live (dihaluskan): ${fmt(p.iq.live.now, 1)}% vs ${fmt(p.iq.live.prev, 1)}% sebelum ${p.iq.live.window} sinyal terakhir ${dChip('pl2|' + p.symbol, p.iq.live.delta)} (nyata ${fmt(p.iq.live.raw, 1)}% dari ${p.iq.live.n}).` : ''}</p>
+        <p class="small" style="margin:6px 0">${evoExplain(p)}</p>
+        <p class="small muted" style="margin:0">${p.test?.base ? `Uji data baru: standar ${p.test.base.trades}x menang ${fmt(p.test.base.winRate, 1)}% (${sgn(p.test.base.totalPnlPct)}) → belajar ${p.test.learned?.trades ?? 0}x menang ${fmt(p.test.learned?.winRate, 1)}% (${sgn(p.test.learned?.totalPnlPct)})` : 'Belum ada uji'}${p.live ? ` · Live: ${p.live.n} hasil, menang <b data-k="evo|live|${esc(p.symbol)}" data-v="${p.live.n ? Math.round((p.live.wins / p.live.n) * 100) : ''}">${p.live.n ? Math.round((p.live.wins / p.live.n) * 100) : 0}%</b>, total ${sgn(p.live.pnl)}` : ''} · dilatih ${esc(timeStr(Date.parse(p.trainedAt.replace(' ', 'T') + 'Z') / 1000))}</p>
+      </details>`).join('');
+    const chg = d.changes.length ? d.changes.map((c) => `<div style="border-bottom:1px solid #1f2937;padding:8px 0">
+        <div class="small muted">${esc(new Date(c.at.replace(' ', 'T') + 'Z').toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))} · <span class="pill">${esc(c.scope)}</span> ${esc(EVO_KIND[c.kind] ?? c.kind)}</div>
+        <div><b>${esc(c.title)}</b></div>
+        ${c.before || c.after ? `<div class="small">Sebelum: <span class="muted">${esc(c.before || '–')}</span><br>Sesudah: <span>${esc(c.after || '–')}</span></div>` : ''}
+        ${c.result ? `<div class="small muted">Hasil uji: ${esc(c.result)}</div>` : ''}</div>`).join('')
+      : '<p class="muted small">Belum ada perubahan tercatat. Catatan dimulai sejak fitur ini aktif: latihan tiap jam berikutnya dan setiap sinyal live yang selesai akan muncul di sini.</p>';
+    const L = d.iq?.live ?? {};
+    const upN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) > 0).length, dnN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) < 0).length;
+    box.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)"><h2 style="margin-top:0">🧠 Perubahan kecerdasan mesin</h2>
+      <div class="grid g4">
+        <div class="stat"><span class="muted small">Kecerdasan mesin (uji, ${EVO_TL[evoTl].toLowerCase()} terakhir)</span><b data-k="evo|iq|${evoMarket}" data-v="${iqNow?.iq ?? ''}">${iqNow ? fmt(iqNow.iq, 1) + '%' : '–'}</b><span class="small">${dChip('iqd|' + evoMarket + '|' + evoTl, iqDelta)} <span class="muted">vs ${EVO_TL[evoTl].toLowerCase()} sebelumnya</span></span></div>
+        <div class="stat"><span class="muted small">Kecerdasan live (arah benar)</span><b data-k="evo|lv|${evoMarket}" data-v="${L.now ?? ''}">${L.now != null ? fmt(L.now, 1) + '%' : '–'}</b><span class="small">${dChip('lvd|' + evoMarket, L.delta)} <span class="muted">${L.prev != null ? `vs sebelum ${L.window} sinyal terakhir · nyata ${fmt(L.raw, 1)}%` : 'butuh ≥2 sinyal selesai'}</span></span></div>
+        <div class="stat"><span class="muted small">Aset makin pintar sejak latihan lalu</span><b class="up" data-k="evo|upn|${evoMarket}" data-v="${upN}">${upN} ▲</b><span class="small muted">menurun: <span class="down">${dnN} ▼</span></span></div>
+        <div class="stat"><span class="muted small">Aset dengan algoritma sendiri</span><b data-k="evo|sp" data-v="${d.now.specialized}">${d.now.specialized} / ${d.now.symbols}</b><span class="small muted">bobot khusus atau belajar live</span></div>
+      </div><p class="small muted" style="margin:6px 0 0">Kecerdasan mesin = % transaksi menang di data uji baru, memakai algoritma yang sedang aktif tiap aset. ▲ hijau = naik, ▼ merah = turun (dalam poin persen). Semua angka dihaluskan (rata-rata bergerak + rata-rata Bayes) agar 1–2 hasil tidak membuatnya naik/turun tajam; tetap jujur, tidak dipaksa naik. 50% live = setara lempar koin.</p></div>
+      <div class="grid g4">
+        <div class="stat"><span class="muted small">Analisa diperbarui 1 jam terakhir</span><b data-k="evo|an" data-v="${d.now.analysesLastHour}">${d.now.analysesLastHour}</b><span class="small muted">terakhir ${d.now.lastAnalysis ? esc(timeStr(d.now.lastAnalysis)) : '–'}</span></div>
+        <div class="stat"><span class="muted small">Perubahan ${EVO_SPAN[evoTl]} terakhir</span><b data-k="evo|tc|${evoTl}" data-v="${tot.c}">${tot.c}</b><span class="small muted">${lastCh ? 'terbaru ' + esc(new Date(lastCh.at.replace(' ', 'T') + 'Z').toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })) : 'belum ada'}</span></div>
+        <div class="stat"><span class="muted small">Analisa live benar (${EVO_SPAN[evoTl]})</span><b class="${pct(tot.r, tot.o) >= 50 ? 'up' : 'down'}" data-k="evo|tr|${evoTl}" data-v="${pct(tot.r, tot.o) ?? ''}">${pct(tot.r, tot.o) ?? '–'}%</b><span class="small muted">${tot.o} sinyal selesai · 50% = lempar koin</span></div>
+      </div>
+      <div class="card"><h2 style="margin-top:0">📈 Linimasa perkembangan</h2>
+        <div class="tabs">${Object.entries(EVO_TL).map(([k, v]) => `<button class="${k === evoTl ? '' : 'ghost'}" data-et="${k}">${v}</button>`).join('')}</div>
+        <div style="overflow-x:auto"><table><thead><tr><th>Waktu</th><th>Kecerdasan mesin (uji)</th><th>Perubahan parameter</th><th>Latihan (aset diuji)</th><th>Hasil live · arah benar</th></tr></thead><tbody>${tlRows}</tbody></table></div>
+      </div>
+      <details class="card" data-open="sec|chg"><summary style="cursor:pointer"><b>🧾 Catatan perubahan algoritma</b> <span class="muted small">(${d.changes.length}) · ketuk untuk tampilkan</span></summary><p class="small muted">Setiap parameter yang ditambah, dikurangi, atau diubah, dengan nilai sebelum → sesudah dan hasil ujinya. ▲ = bobot dinaikkan, ▼ = diturunkan.</p>${chg}</details>
+      <details class="card" data-open="sec|prof"><summary style="cursor:pointer"><b>🧩 Algoritma per ${evoMarket === 'CRYPTO' ? 'koin' : evoMarket === 'SEMUA' ? 'saham & koin' : 'saham'}</b> <span class="muted small">(${d.profiles.length}) · ketuk untuk tampilkan</span></summary><p class="small muted">Ketuk satu aset untuk melihat rinciannya. Angka hijau ▲ / merah ▼ di samping nama = perubahan kecerdasan aset itu dibanding latihan sebelumnya. ×1 = bobot standar, ×1,2 = petunjuk itu dipercaya 20% lebih, ×0,8 = 20% kurang.</p>${prof || '<p class="muted small">Belum ada hasil latihan untuk pasar ini.</p>'}</details>`;
+    box.querySelectorAll('details[data-open]').forEach((el) => {
+      if (evoOpen.has(el.dataset.open)) el.open = true;
+      el.addEventListener('toggle', () => { el.open ? evoOpen.add(el.dataset.open) : evoOpen.delete(el.dataset.open); localStorage.setItem('jt_evo_open', JSON.stringify([...evoOpen])); });
+    });
+    box.querySelectorAll('[data-et]').forEach((b) => (b.onclick = () => { evoTl = b.dataset.et; localStorage.setItem('jt_evo_tl', evoTl); draw(); }));
+    applyFlash(box);
+    applyDelta(box);
+  };
+  await draw();
+  evoTimer = setInterval(() => { if (!document.getElementById('evo')) return clearInterval(evoTimer); if (!document.hidden) draw(); }, 30000);
 }
 
 // ===== Peluang cuan +2% / +3% / +5% =====
@@ -1914,7 +2044,7 @@ async function renderInbox() {
 }
 
 // ===== Monitoring pengunjung & penggunaan (khusus headadmin) =====
-const PATH_LABEL = { '#/ (beranda)': 'Beranda publik', '#/register': 'Halaman daftar', '#/login': 'Halaman masuk', '#/ (dashboard)': 'Dashboard', '#/stock': 'Detail saham', '#/scanner': 'Pemindai', '#/akurasi': 'Akurasi', '#/cuan': 'Cuan 2–5%', '#/panduan': 'Panduan', '#/watchlist': 'Watchlist', '#/admin': 'Headadmin' };
+const PATH_LABEL = { '#/ (beranda)': 'Beranda publik', '#/register': 'Halaman daftar', '#/login': 'Halaman masuk', '#/ (dashboard)': 'Dashboard', '#/stock': 'Detail saham', '#/scanner': 'Pemindai', '#/akurasi': 'Akurasi', '#/cuan': 'Cuan 2–5%', '#/evolusi': 'Perkembangan algoritma', '#/panduan': 'Panduan', '#/watchlist': 'Watchlist', '#/admin': 'Headadmin' };
 async function renderVisitors(days) {
   const el = document.getElementById('visitors');
   if (!el) return;
@@ -1967,11 +2097,11 @@ async function renderIntelligence() {
   const mk = (m) => { const x = q.byMarket[m]; return x.n ? `${m}: arah benar <b>${x.direction}%</b>, untung ${x.profit}% dari ${x.n}, total <span class="${x.pnl >= 0 ? 'up' : 'down'}">${sgn(x.pnl)}</span>` : `${m}: belum ada hasil`; };
   el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
     <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
-    <p class="small muted" style="margin-top:0">Diukur dari ketepatan analisa dibanding pergerakan harga nyata: setiap sinyal live yang selesai dicek, apakah harga benar bergerak ke arah analisa. 50% = setara lempar koin.</p>
+    <p class="small muted" style="margin-top:0">Diukur dari ketepatan analisa dibanding pergerakan harga nyata: setiap sinyal live yang selesai dicek, apakah harga benar bergerak ke arah analisa. 50% = setara lempar koin. Angka besar sudah <b>dihaluskan</b> (rata-rata Bayes: hasil nyata digabung anggapan awal 50% seberat 20 sinyal), jadi 1–2 sinyal tidak membuatnya melonjak atau anjlok tajam. Makin banyak sinyal, makin dekat ke angka nyata. Angka nyata tetap ditulis kecil di bawahnya.</p>
     <div class="grid g4">
-      <div class="stat"><span class="muted small">Kecerdasan (arah benar)</span><b class="${grade[1]}" data-k="iq|all" data-v="${score ?? ''}">${score ?? '–'}%</b><span class="small ${grade[1]}">${grade[0]}</span></div>
-      <div class="stat"><span class="muted small">Untung setelah biaya</span><b class="${(L.profit ?? 0) >= 50 ? 'up' : 'down'}" data-k="iq|profit" data-v="${L.profit ?? ''}">${L.profit ?? '–'}%</b><span class="small muted">${L.n} sinyal selesai</span></div>
-      <div class="stat"><span class="muted small">20 sinyal terakhir</span><b class="${(R.direction ?? 0) >= 50 ? 'up' : 'down'}" data-k="iq|last20" data-v="${R.direction ?? ''}">${R.direction ?? '–'}%</b><span class="small muted">${R.direction !== null && L.direction !== null ? (R.direction > L.direction ? '📈 membaik' : R.direction < L.direction ? '📉 menurun' : 'sama') : ''}</span></div>
+      <div class="stat"><span class="muted small">Kecerdasan (arah benar)</span><b class="${grade[1]}" data-k="iq|all" data-v="${score ?? ''}">${score ?? '–'}%</b><span class="small ${grade[1]}">${grade[0]}</span><span class="small muted">nyata ${L.directionRaw ?? '–'}%</span></div>
+      <div class="stat"><span class="muted small">Untung setelah biaya</span><b class="${(L.profit ?? 0) >= 50 ? 'up' : 'down'}" data-k="iq|profit" data-v="${L.profit ?? ''}">${L.profit ?? '–'}%</b><span class="small muted">nyata ${L.profitRaw ?? '–'}% · ${L.n} sinyal selesai</span></div>
+      <div class="stat"><span class="muted small">Perubahan kecerdasan</span><b>${dChip('iqtrend', q.trend?.delta ?? null)}</b><span class="small muted">${q.trend?.prev != null ? `sebelum ${q.trend.window} sinyal terakhir: ${q.trend.prev}%` : 'butuh lebih banyak sinyal'}</span></div>
       <div class="stat"><span class="muted small">Uji data baru (mesin)</span><b>${bt ? bt.winRate + '%' : '–'}</b><span class="small muted">${bt ? bt.trades + ' transaksi, ' + sgn(bt.pnl) : ''}</span></div>
     </div>
     ${bar(score)}
@@ -1984,12 +2114,12 @@ async function renderIntelligence() {
       const t = q.filters && q.filters[m] && q.filters[m].test && q.filters[m].test.standard;
       const tl = t && t.trades ? `Uji mesin: menang <span style="font-weight:700" class="${t.winRate >= 50 ? 'up' : 'down'}" data-k="iqt|${m}" data-v="${t.winRate}">${fmt(t.winRate, 1)}%</span> dari ${t.trades} · ${sgn(t.exp)}/transaksi` : 'Uji mesin: belum ada';
       return `<div class="stat"><span class="muted small">${MARKET_TAB[m]}</span>${x.n
-        ? `<b class="${x.direction >= 50 ? 'up' : 'down'}" data-k="iq|${m}" data-v="${x.direction}">${x.direction}%</b><span class="small muted">live: ${x.n} sinyal · untung ${x.profit}%</span>`
+        ? `<b class="${x.direction >= 50 ? 'up' : 'down'}" data-k="iq|${m}" data-v="${x.direction}">${x.direction}%</b><span class="small muted">live: ${x.n} sinyal · nyata ${x.directionRaw}% · untung ${x.profitRaw}%</span>`
         : `<b class="${t && t.trades ? (t.winRate >= 50 ? 'up' : 'down') : 'muted'}" data-k="iq|${m}" data-v="${t && t.trades ? t.winRate : ''}">${t && t.trades ? fmt(t.winRate, 1) + '%' : '–'}</b><span class="small muted">belum ada hasil live, angka dari uji</span>`}
         <div class="small muted" style="margin-top:4px">${tl}</div></div>`;
     }).join('')}</div>
     <p class="small" style="margin:6px 0">${mk('IDX')}<br>${mk('US')}<br>${mk('CRYPTO')}<br>Sinyal masih berjalan: ${q.open.n ? `${q.open.rightSoFar} dari ${q.open.n} sudah bergerak ke arah analisa` : 'tidak ada'} · Rata-rata gerak per sinyal: ${L.avgMove === null ? '–' : sgn(L.avgMove)} · Kena target penuh: ${L.target}</p>
-    ${q.byDay.length ? `<details><summary class="small">Tren harian (14 hari)</summary><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Sinyal</th><th>Arah benar</th><th>Untung</th><th>Total</th></tr></thead><tbody>${q.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.n}</td><td class="${d.direction >= 50 ? 'up' : 'down'}">${d.direction}%</td><td>${d.profit}%</td><td class="${d.pnl >= 0 ? 'up' : 'down'}">${sgn(d.pnl)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+    ${q.byDay.length ? `<details><summary class="small">Tren harian (14 hari)</summary><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Sinyal</th><th>Arah benar</th><th>Untung</th><th>Total</th></tr></thead><tbody>${q.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.n}</td><td class="${d.directionRaw >= 50 ? 'up' : 'down'}">${d.directionRaw}%</td><td>${d.profitRaw}%</td><td class="${d.pnl >= 0 ? 'up' : 'down'}">${sgn(d.pnl)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
     <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: tiap jam, setiap hari, belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
   </div>`;
   applyFlash(el);

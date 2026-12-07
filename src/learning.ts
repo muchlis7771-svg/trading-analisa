@@ -1,6 +1,7 @@
 // Menyimpan hasil mesin belajar (dari GitHub Actions harian atau dari browser headadmin).
 import { FACTOR_CATS } from './analysis/signal.ts';
 import { Env, HttpError, nowSec } from './lib/http.ts';
+import { changeStmt, marketChanges, symbolChange, type Change } from './evolution.ts';
 
 const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
@@ -100,9 +101,19 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     const known = new Set(active.results.map((r) => r.symbol));
     const stmts: D1PreparedStatement[] = [];
     let stored = 0;
+    // Simpan keadaan lama dulu, supaya setiap parameter yang bertambah/berkurang/berubah tercatat (sebelum → sesudah).
+    const prevW = new Map((await env.DB.prepare('SELECT symbol, weights, accepted FROM learned_weights').all<any>()).results.map((r) => [r.symbol, { weights: JSON.parse(r.weights || '{}'), accepted: r.accepted }]));
+    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
+    const changes: Change[] = [];
+    let usedLearned = 0;
     for (const [sym, r] of Object.entries<any>(j.results ?? {})) {
       if (!known.has(sym)) continue;
-      try { stmts.push(...learningStatements(env, sym, r)); stored++; } catch { /* lewati data rusak */ }
+      try {
+        stmts.push(...learningStatements(env, sym, r)); stored++;
+        if (r?.accepted) usedLearned++;
+        const c = symbolChange(sym, prevW.get(sym), { weights: r?.weights ?? {}, accepted: r?.accepted ? 1 : 0, test: r?.test });
+        if (c) changes.push(c);
+      } catch { /* lewati data rusak */ }
     }
     stmts.push(env.DB.prepare("DELETE FROM learning_runs WHERE trained_at < datetime('now', '-400 days')"));
     const rp = j.riskParams;
@@ -143,6 +154,14 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));
+    changes.push(...marketChanges(
+      { risk: ctx.get('risk_params'), filters: ctx.get('entry_filters'), strict: ctx.get('strict_rules') },
+      { risk: j.riskParams, filters: j.entryFilters, strict: sr },
+    ));
+    const meth = j.methods && typeof j.methods === 'object' ? Object.entries<any>(j.methods).map(([mk, v]) => `${mk}: ${v?.accepted ? 'gabungan metode lolos uji (' + (v.ids ?? []).join(', ') + ')' : 'belum ada metode lolos'}`).join(' · ') : '';
+    changes.unshift({ scope: 'SEMUA', kind: 'latihan', title: `Latihan selesai: ${stored} aset diuji ulang, ${usedLearned} memakai bobot hasil belajar, ${changes.length} perubahan`, result: meth.slice(0, 400) });
+    for (const c of changes.slice(0, 120)) stmts.push(changeStmt(env, c));
+    stmts.push(env.DB.prepare("DELETE FROM algo_changes WHERE at < datetime('now', '-400 days')"));
     await env.DB.batch(stmts);
     m.trainedAt = j.trainedAt;
     m.error = null;
