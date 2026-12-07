@@ -170,8 +170,9 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
   const sr = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'strict_rules'").first<{ data: string }>();
+  const liveRecord = (await loadOnline(env, [s.symbol])).get(s.symbol) ?? null;
   const tuned = sr ? JSON.parse(sr.data)?.[interval === '15m' ? 'day' : 'hour']?.[s.market] ?? null : null;
-  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
+  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------
@@ -249,7 +250,7 @@ route('GET', '/api/learning', async (req, env, ctx) => {
       return { ...r, weights: JSON.parse(r.weights), stats };
     }),
     runs: runs.results,
-    online: Object.fromEntries(await loadOnline(env, sym ? [sym, sym.endsWith('.JK') ? 'IDX' : 'US'] : ['IDX', 'US'])),
+    online: Object.fromEntries(await loadOnline(env, sym ? [sym, sym.endsWith('.JK') ? 'IDX' : 'US'] : ['IDX', 'US', ...lw.results.map((r: any) => r.symbol)])),
   });
 });
 

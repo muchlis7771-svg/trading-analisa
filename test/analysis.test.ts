@@ -313,3 +313,11 @@ test('belajar langsung: faktor yang benar naik, yang salah turun', async () => {
   const w = combineWeights({ vwap: 1.6 }, st, null)!;
   assert.ok(w.vwap! <= 2);
 });
+
+test('Mode Ketat memblokir saham dengan rekam jejak live buruk', async () => {
+  const { strictChecks, strictPass } = await import('../src/analysis/strict.ts');
+  const sig: any = { action: 'BUY', score: 70, agreement: 85, conflicts: [], entry: 1000, target: 1050, stopLoss: 975, indicators: { rsi: 60 }, factorPts: { trend_daily: 10 } };
+  assert.ok(!strictPass(strictChecks(sig, 'IDX', 1e10, { liveRecord: { n: 8, wins: 2, pnl: -4 } })));
+  assert.ok(strictPass(strictChecks(sig, 'IDX', 1e10, { liveRecord: { n: 8, wins: 5, pnl: 3 } })));
+  assert.ok(strictPass(strictChecks(sig, 'IDX', 1e10, { liveRecord: { n: 3, wins: 0, pnl: -3 } }))); // belum cukup data
+});

@@ -41,6 +41,7 @@ export interface StrictLive {
   backtestPnlPct?: number | null; // hasil uji historis saham ini (walk-forward) dengan Mode Ketat
   backtestTrades?: number | null;
   dataDelayMin?: number | null; // keterlambatan data nyata (menit) saat bursa buka
+  liveRecord?: { n: number; wins: number; pnl: number } | null; // rekam jejak sinyal live saham ini
   maxDelayMin?: number; // batas keterlambatan yang masih boleh (default 20)
 }
 
@@ -63,6 +64,11 @@ export function strictChecks(sig: Signal, market: Market, dailyValue: number | n
   if (live.dataDelayMin !== undefined && live.dataDelayMin !== null) {
     const max = live.maxDelayMin ?? 20;
     out.push({ label: 'Data cukup segar', ok: live.dataDelayMin <= max, detail: `data terlambat ±${Math.round(live.dataDelayMin)} menit (maks ${max})` });
+  }
+  const lr = live.liveRecord;
+  if (lr && lr.n >= 5) {
+    const wr = Math.round((lr.wins / lr.n) * 100);
+    out.push({ label: 'Rekam jejak live', ok: !(lr.pnl < 0 && wr < 40), detail: `${lr.n} sinyal live: berhasil ${wr}%, gagal ${100 - wr}%, total ${lr.pnl > 0 ? '+' : ''}${lr.pnl.toFixed(1)}%` });
   }
   if (live.backtestPnlPct !== undefined && live.backtestPnlPct !== null)
     out.push({ label: 'Terbukti di saham ini', ok: live.backtestPnlPct > 0 && (live.backtestTrades ?? 0) >= 3, detail: `uji Mode Ketat dengan data tertunda ${live.backtestTrades ?? 0} transaksi, ${live.backtestPnlPct > 0 ? '+' : ''}${live.backtestPnlPct.toFixed(1)}%` });

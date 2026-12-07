@@ -395,6 +395,31 @@ function renderLongHistory(d) {
   return h;
 }
 
+/** Saham yang berhasil vs gagal: % berhasil/gagal live, uji 60 hari, faktor penyebab gagal, dan status di Mode Ketat. */
+function renderWinLoss(r) {
+  const on = r.online || {};
+  const bySym = new Map(r.live.bySymbol.map((x) => [x.key, x]));
+  const rows = r.learning.map((l) => {
+    const live = bySym.get(l.symbol);
+    const o = on[l.symbol];
+    const bt = l.stats && l.stats.strict && l.stats.strict.day && (l.stats.strict.day.normalDelayed || l.stats.strict.day.normal);
+    const n = o ? o.n : 0, wr = n ? Math.round((o.wins / n) * 100) : null;
+    const worst = o ? Object.entries(o.adj || {}).filter(([, v]) => v < 0.97).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([k]) => JT.FACTOR_CATS[k] || k) : [];
+    const status = n < 5 ? '<span class="muted">⏳ data live belum cukup</span>' : o.pnl < 0 && wr < 40 ? '<span class="down">⛔ diblokir Mode Ketat</span>' : o.pnl > 0 ? '<span class="up">✅ dipercaya</span>' : '<span>⚠️ diawasi</span>';
+    return { sym: l.symbol, n, wr, pnl: o ? o.pnl : null, bt, worst, status, sort: n ? o.pnl : -999 + (bt ? bt.totalPnlPct : 0) };
+  }).sort((a, b) => b.sort - a.sort);
+  if (!rows.length) return '';
+  return `<div class="card"><h2>🎯 Saham berhasil vs gagal</h2>
+    <p class="small muted" style="margin-top:0">Setiap sinyal live yang selesai langsung dihitung: berhasil (untung setelah biaya) atau gagal. Saham yang terus gagal otomatis diblokir di Mode Ketat; faktor yang sering salah di saham itu bobotnya dikurangi.</p>
+    <div class="table-wrap"><table><thead><tr><th>Saham</th><th>Sinyal live</th><th>Berhasil</th><th>Gagal</th><th>Total live</th><th>Uji 60 hari (tertunda)</th><th>Sering salah</th><th>Status</th></tr></thead><tbody>${rows
+      .map((x) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(x.sym)}'"><td><b>${esc(x.sym.replace('.JK', ''))}</b></td><td>${x.n}</td>
+        <td class="up">${x.wr === null ? '–' : x.wr + '%'}</td><td class="down">${x.wr === null ? '–' : 100 - x.wr + '%'}</td>
+        <td class="${x.pnl > 0 ? 'up' : x.pnl < 0 ? 'down' : ''}">${x.pnl === null ? '–' : sgn(x.pnl)}</td>
+        <td>${x.bt ? `${x.bt.trades}x, berhasil ${fmt(x.bt.winRate)}%, <span class="${x.bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(x.bt.totalPnlPct)}</span>` : '–'}</td>
+        <td class="small">${x.worst.length ? esc(x.worst.join(', ')) : '–'}</td><td class="small">${x.status}</td></tr>`)
+      .join('')}</tbody></table></div></div>`;
+}
+
 async function viewAccuracy() {
   $app.innerHTML = '<p class="muted">Memuat…</p>';
   const r = await api('/learning');
@@ -417,6 +442,7 @@ async function viewAccuracy() {
       <div class="stat"><span class="muted small">Total hasil (setelah biaya)</span><b class="${L.all.totalPnl >= 0 ? 'up' : 'down'}">${sgn(L.all.totalPnl)}</b></div>
       <div class="stat"><span class="muted small">Masih berjalan</span><b>${L.open}</b></div>
     </div>
+    ${renderWinLoss(r)}
     <div class="card">${renderOnline(r.online || {}, null, 'IDX')}</div>
     ${L.all.n < 30 ? `<p class="small muted">Baru ${L.all.n} sinyal selesai. Butuh minimal ±30–50 sinyal sebelum angka menang bisa dipercaya; sampai saat itu, anggap angka ini masih sangat kasar.</p>` : ''}
     <div class="grid g2">
@@ -531,7 +557,7 @@ async function strictEval(symbol, market, profile = 'day') {
   const delayMin = dataDelay(market, b.bars.length ? b.bars[b.bars.length - 1].ts : null, ivMin);
   const perDay = (market === 'IDX' ? 24 : 26) * (profile === 'day' ? 1 : 3);
   const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
-  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
+  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, liveRecord: b.liveRecord || null, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
   const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
   const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, interval: profile === 'day' ? 15 : 5, tuned: rules !== JT.STRICT, tune: b.strict };
   evalCache[k] = { at: Date.now(), v };
