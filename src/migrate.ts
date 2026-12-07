@@ -10,6 +10,7 @@ import m0006 from '../migrations/0006_foreign_flow.sql';
 import m0007 from '../migrations/0007_learning.sql';
 import m0008 from '../migrations/0008_intraday_archive.sql';
 import m0009 from '../migrations/0009_online_learning.sql';
+import m0010 from '../migrations/0010_reresolve_old_signals.sql';
 import type { Env } from './lib/http.ts';
 
 const MIGRATIONS: [string, string][] = [
@@ -22,6 +23,7 @@ const MIGRATIONS: [string, string][] = [
   ['0007_learning.sql', m0007],
   ['0008_intraday_archive.sql', m0008],
   ['0009_online_learning.sql', m0009],
+  ['0010_reresolve_old_signals.sql', m0010],
 ];
 
 let ready: Promise<void> | null = null;

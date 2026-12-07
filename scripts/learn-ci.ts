@@ -8,6 +8,7 @@ import { learnWeights } from '../src/analysis/learn.ts';
 import { PROFILES, backtest } from '../src/analysis/signal.ts';
 import { STRICT } from '../src/analysis/strict.ts';
 import { tuneStrict, type TuneInput } from '../src/analysis/tune.ts';
+import { UNIVERSE } from '../src/scanner.ts';
 import { learnDaily } from '../src/analysis/dailylearn.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
@@ -89,12 +90,28 @@ for (const s of symbols) {
   }
   await new Promise((res) => setTimeout(res, 800));
 }
+// Data tambahan: semua saham di daftar pemindai (±70) ikut dipakai untuk menyetel aturan pasar,
+// supaya mesin belajar dari lebih banyak pola, bukan hanya 20 saham yang dipantau.
+const active = new Set(symbols.map((s) => s.symbol));
+let extra = 0;
+for (const m of ['IDX', 'US'] as const)
+  for (const sym of UNIVERSE[m]) {
+    if (active.has(sym)) continue;
+    try {
+      const [b15, b5, d1] = await Promise.all([chart(sym, '15m', '60d'), chart(sym, '5m', '60d'), chart(sym, '1d', '2y')]);
+      if (b15.length > 200 && d1.length > 200) { pool.day[m].push({ bars: b15, daily: d1 }); extra++; }
+      if (b5.length > 200 && d1.length > 200) pool.hour[m].push({ bars: b5, daily: d1 });
+    } catch (e) { console.error('tambahan', sym, String(e)); }
+    await new Promise((res) => setTimeout(res, 500));
+  }
+console.log(`data setelan: ${pool.day.IDX.length} saham IDX, ${pool.day.US.length} saham AS (${extra} tambahan dari daftar pemindai)`);
+
 // Mesin menyetel sendiri aturan Mode Ketat per pasar & horizon (data tertunda 15 menit + antrian beli).
 const strictRules: any = { day: {}, hour: {} };
 for (const h of ['day', 'hour'] as const)
   for (const m of ['IDX', 'US'] as const) {
     if (pool[h][m].length < 3) continue;
-    const t = tuneStrict(pool[h][m], m, h === 'day' ? PROFILES.day : PROFILES.hour, h === 'day' ? { delayBars: 1, fillBars: 2 } : { delayBars: 3, fillBars: 6 });
+    const t = tuneStrict(pool[h][m], m, h === 'day' ? PROFILES.day : PROFILES.hour, h === 'day' ? { delayBars: 1, fillBars: 2 } : { delayBars: 3, fillBars: 6 }, Math.max(15, pool[h][m].length));
     strictRules[h][m] = { rules: t.rules, accepted: t.accepted, tried: t.tried, train: t.train, test: t.test };
     const f = (x: any) => `${x.trades}x menang ${x.trades ? Math.round((x.wins / x.trades) * 100) : 0}% total ${x.pnl}% (rata² ${x.exp ?? '–'}%)`;
     console.log(`SETEL ${h} ${m}: ${t.accepted ? 'ATURAN BARU DIPAKAI' : 'tetap standar'} | uji data baru: standar ${f(t.test.standard)} -> terpilih ${f(t.test.chosen)} | aturan ${JSON.stringify({ ...t.rules, minDailyValue: undefined })}`);
