@@ -10,6 +10,7 @@ import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
+import { exchangeSlot, judgeToday, MONTHS, WEEKDAYS } from './analysis/today.ts';
 
 type Handler = (req: Request, env: Env, ctx: AuthContext | null, params: Record<string, string>, ec: ExecutionContext) => Promise<Response>;
 const routes: { method: string; pattern: RegExp; keys: string[]; handler: Handler }[] = [];
@@ -197,6 +198,68 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------
+/** Laba/rugi bersih (setelah biaya) dari 1 baris signal_history yang sudah selesai. */
+function closedPnl(r: any): number | null {
+  const exit = r.exit_price ?? (r.outcome === 'target' ? r.target : r.outcome === 'stop' ? r.stop_loss : null);
+  if (!exit || !r.entry) return null;
+  const gross = ((r.action === 'BUY' ? exit - r.entry : r.entry - exit) / r.entry) * 100;
+  return Math.round((gross - ROUND_TRIP_FEE_PCT[r.market as Market]) * 100) / 100;
+}
+const agg = (list: any[]) => {
+  const p = list.map(closedPnl).filter((x): x is number => x !== null);
+  return { n: p.length, winRate: p.length ? Math.round((p.filter((x) => x > 0).length / p.length) * 1000) / 10 : null, pnl: Math.round(p.reduce((a, x) => a + x, 0) * 100) / 100 };
+};
+
+// Kesimpulan "Layak trading hari ini": semua parameter mesin digabung per saham.
+route('GET', '/api/today', async (req, env, ctx) => {
+  const market = (new URL(req.url).searchParams.get('market') ?? 'IDX').toUpperCase() as Market;
+  requireFeature(ctx, featureForMarket(market));
+  const [rows, hist, cx] = await Promise.all([
+    env.DB.prepare(
+      `SELECT s.symbol, s.name, g.generated_at, g.price, g.action, g.score, g.confidence, g.entry, g.target, g.stop_loss, g.details, g.indicators, l.stats
+       FROM symbols s LEFT JOIN signals g ON g.symbol = s.symbol LEFT JOIN learned_weights l ON l.symbol = s.symbol
+       WHERE s.active = 1 AND s.market = ?`,
+    ).bind(market).all<any>(),
+    env.DB.prepare(
+      `SELECT h.symbol, s.market, h.generated_at, h.action, h.entry, h.target, h.stop_loss, h.exit_price, h.outcome
+       FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ? AND h.outcome IS NOT NULL AND h.generated_at > ?`,
+    ).bind(market, nowSec() - 365 * 86400).all<any>(),
+    getContext(env),
+  ]);
+  const now = exchangeSlot(nowSec(), market);
+  const slotRows = hist.results.filter((r) => exchangeSlot(r.generated_at, market).hour === now.hour);
+  const slot = { label: `jam ${String(now.hour).padStart(2, '0')}.00 bursa`, ...agg(slotRows) };
+  const dayRows = hist.results.filter((r) => exchangeSlot(r.generated_at, market).weekday === now.weekday);
+  const items = rows.results.filter((r) => r.action).map((r) => {
+    let det: any = {}, ind: any = {}, st: any = {};
+    try { det = JSON.parse(r.details || '{}'); ind = JSON.parse(r.indicators || '{}'); st = JSON.parse(r.stats || '{}'); } catch { /* data lama */ }
+    const live = agg(hist.results.filter((h) => h.symbol === r.symbol));
+    const bt = st.strict?.day?.normalDelayed ?? st.strict?.day?.normal ?? null;
+    const regime = liveRegime(st.daily?.currentRegime, cx);
+    const j = judgeToday({
+      action: r.action, score: r.score, confidence: r.confidence, agreement: det.agreement ?? null,
+      dailyPatterns: det.patterns?.daily ?? [], flow: det.flow?.status ?? null, foreign: det.foreign?.status ?? null,
+      rsi: ind.rsi ?? null,
+      dailyUptrend: ind.dailyEma20 && ind.dailyEma50 ? ind.dailyEma20 > ind.dailyEma50 : null,
+      regime, eventRisk: cx?.eventRisk?.level ?? null,
+      macro: cx ? (market === 'IDX' ? cx.macroId : cx.macroGlobal) : null,
+      marketChangePct: market === 'IDX' ? cx?.ihsg?.changePct ?? null : cx?.spx?.lastDayPct ?? null,
+      live: live.n ? live : null,
+      backtest: bt ? { trades: bt.trades, winRate: bt.winRate, pnl: bt.totalPnlPct } : null,
+      slot, dataAgeMin: r.generated_at ? (nowSec() - r.generated_at) / 60 : null,
+    });
+    return { symbol: r.symbol, name: r.name, price: r.price, action: r.action, score: r.score, entry: r.entry, target: r.target, stop_loss: r.stop_loss, generated_at: r.generated_at, patterns: det.patterns?.daily ?? [], regime, ...j };
+  });
+  const rank = { LAYAK: 0, PANTAU: 1, HINDARI: 2 } as const;
+  items.sort((a, b) => rank[a.verdict] - rank[b.verdict] || b.points - a.points);
+  return json({
+    market, marketOpen: marketOpen(market), at: nowSec(),
+    context: { eventRisk: cx?.eventRisk ?? null, ihsg: cx?.ihsg ?? null, spx: cx?.spx ?? null, vix: cx?.vix ?? null, macroId: cx?.macroId ?? null, macroGlobal: cx?.macroGlobal ?? null },
+    slot, weekday: { label: WEEKDAYS[now.weekday], ...agg(dayRows) }, month: MONTHS[now.month - 1],
+    items,
+  });
+});
+
 route('GET', '/api/learning', async (req, env, ctx) => {
   requireAuth(ctx);
   const sym = new URL(req.url).searchParams.get('symbol');
@@ -204,7 +267,7 @@ route('GET', '/api/learning', async (req, env, ctx) => {
   const [rows, lw, runs] = await Promise.all([
     env.DB.prepare(
       `SELECT h.symbol, s.market, h.generated_at, h.action, h.entry, h.target, h.stop_loss, h.exit_price, h.outcome, h.confidence, h.closed_at,
-              json_extract(h.factors, '$.learned') AS learned
+              json_extract(h.factors, '$.learned') AS learned, json_extract(h.factors, '$.ctx') AS ctxp
        FROM signal_history h JOIN symbols s ON s.symbol = h.symbol
        WHERE h.generated_at > ? ${sym ? 'AND h.symbol = ?' : ''} ORDER BY h.generated_at`,
     )
@@ -223,7 +286,9 @@ route('GET', '/api/learning', async (req, env, ctx) => {
     .map((r) => {
       const exit = r.exit_price ?? (r.outcome === 'target' ? r.target : r.outcome === 'stop' ? r.stop_loss : null);
       const gross = exit ? ((r.action === 'BUY' ? exit - r.entry : r.entry - exit) / r.entry) * 100 : null;
-      return { ...r, pnl: gross === null ? null : Math.round((gross - ROUND_TRIP_FEE_PCT[r.market as Market]) * 100) / 100 };
+      let params: any = null;
+      try { params = r.ctxp ? JSON.parse(r.ctxp) : null; } catch { /* lama */ }
+      return { ...r, ctxp: undefined, params, pnl: gross === null ? null : Math.round((gross - ROUND_TRIP_FEE_PCT[r.market as Market]) * 100) / 100 };
     });
   const group = (key: (r: any) => string) => {
     const m = new Map<string, any[]>();
@@ -260,6 +325,13 @@ route('GET', '/api/learning', async (req, env, ctx) => {
       bySymbol: group((r) => r.symbol).sort((a, b) => b.n - a.n),
       byWeek: group((r) => week(r.generated_at)).sort((a, b) => a.key.localeCompare(b.key)),
       byMonth: group((r) => new Date(r.generated_at * 1000).toISOString().slice(0, 7)).sort((a, b) => a.key.localeCompare(b.key)),
+      byHour: group((r) => String(exchangeSlot(r.generated_at, r.market).hour).padStart(2, '0') + '.00').sort((a, b) => a.key.localeCompare(b.key)),
+      byWeekday: group((r) => exchangeSlot(r.generated_at, r.market).weekday + ' ' + WEEKDAYS[exchangeSlot(r.generated_at, r.market).weekday]).sort((a, b) => a.key.localeCompare(b.key)).map((x) => ({ ...x, key: x.key.slice(2) })),
+      byYear: group((r) => String(exchangeSlot(r.generated_at, r.market).year)),
+      byRegime: group((r) => r.params?.regime || 'tidak tercatat'),
+      byEvent: group((r) => (r.params?.ev ? 'Risiko berita ' + r.params.ev : 'tidak tercatat')),
+      byAgreement: group((r) => (r.params?.agree == null ? 'tidak tercatat' : r.params.agree >= 85 ? '≥85% searah' : r.params.agree >= 75 ? '75–84% searah' : '<75% searah')),
+      byPattern: group((r) => (r.params?.pat?.length ? r.params.pat.join(', ') : 'tanpa pola candle')).sort((a, b) => b.n - a.n).slice(0, 12),
       byConfidence: group((r) => r.confidence || 'tidak tercatat'),
       byLearned: group((r) => (r.learned ? 'Dengan bobot belajar' : 'Bobot standar')),
       recent: closed.slice(-30).reverse(),

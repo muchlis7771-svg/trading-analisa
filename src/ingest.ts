@@ -342,9 +342,20 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       ).bind(nowSec() - 20 * 3600, s.symbol).first<{ open: number | null; stops: number | null }>()
     : null;
   if (sig.action !== 'HOLD' && prev?.action !== sig.action && !(recent?.open ?? 0) && !(recent?.stops ?? 0)) {
+    const lw = await env.DB.prepare('SELECT stats FROM learned_weights WHERE symbol = ?').bind(s.symbol).first<{ stats: string }>();
+    let regimeOf: Regime | undefined;
+    try { regimeOf = lw ? JSON.parse(lw.stats).daily?.currentRegime : undefined; } catch { /* lama */ }
     stmts.push(
       env.DB.prepare('INSERT INTO signal_history (symbol, generated_at, action, score, entry, target, stop_loss, confidence, factors) VALUES (?,?,?,?,?,?,?,?,?)')
-        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ pts: sig.factorPts, learned: !!weights })),
+        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ pts: sig.factorPts, learned: !!weights, ctx: {
+          // Semua parameter saat sinyal dibuat: dipelajari nanti per jam/hari/bulan/kondisi pasar.
+          agree: sig.agreement, pat: sig.patterns.daily, ipat: sig.patterns.intraday, flow: sig.flow?.status ?? null,
+          fgn: foreign?.status ?? null, rsi: sig.indicators.rsi, drsi: sig.indicators.dailyRsi, adx: sig.indicators.adx,
+          up: (sig.indicators.dailyEma20 ?? 0) > (sig.indicators.dailyEma50 ?? 0), news: sig.indicators.news,
+          regime: liveRegime(regimeOf, context), ev: context?.eventRisk?.level ?? null, vix: context?.vix?.price ?? null,
+          idx: context?.ihsg?.changePct ?? null, spx: context?.spx?.lastDayPct ?? null, fx: context?.usdidr?.changePct ?? null,
+          mId: context?.macroId ?? null, mGl: context?.macroGlobal ?? null,
+        } })),
     );
   }
   const open = await env.DB.prepare(

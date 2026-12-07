@@ -75,6 +75,7 @@ function renderNav() {
     link('#/', 'Dashboard') +
     (has('signals_idx') || has('signals_global') ? link('#/scanner', 'Pemindai') : '') +
     link('#/akurasi', 'Akurasi') +
+    link('#/panduan', 'Panduan') +
     (has('watchlist') ? link('#/watchlist', 'Watchlist') : '') +
     (isAdmin() ? link('#/admin', 'Headadmin') : '') +
     `<button id="logout">Keluar</button>`;
@@ -94,6 +95,7 @@ const routes = [
   [/^#\/watchlist$/, viewWatchlist],
   [/^#\/scanner$/, viewScanner],
   [/^#\/akurasi$/, viewAccuracy],
+  [/^#\/panduan$/, viewGuide],
   [/^#\/admin$/, viewAdmin],
   [/^#?\/?$/, viewDashboard],
 ];
@@ -234,6 +236,7 @@ async function viewDashboard() {
   const counts = { BUY: 0, SELL: 0, HOLD: 0 };
   d.items.forEach((r) => r.action && counts[r.action]++);
   document.getElementById('sig').innerHTML = `
+    <div id="today"></div>
     <div id="plan"></div>
     ${(lastCtx = cx && cx.context, '')}${contextStrip(cx)}
     <div class="grid g4" style="margin-bottom:16px">
@@ -259,6 +262,7 @@ async function viewDashboard() {
         })
         .join('')}</tbody></table></div></div>`;
   document.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+  renderToday(d.market);
   renderBuyPlan(d);
   if (isAdmin()) setTimeout(() => autoLearn(false), 8000);
   if (cx && cx.news && cx.news.length) {
@@ -420,6 +424,53 @@ function renderWinLoss(r) {
       .join('')}</tbody></table></div></div>`;
 }
 
+// ===== Panduan penggunaan, dengan contoh nyata & persentase jujur =====
+async function viewGuide() {
+  $app.innerHTML = '<h1>📖 Panduan JTRADING</h1><p class="muted">Memuat angka nyata…</p>';
+  const r = await api('/learning').catch(() => null);
+  const L = r && r.live;
+  const all = L ? L.all : { n: 0, winRate: null, totalPnl: 0 };
+  const wins = L ? L.recent.filter((x) => x.pnl > 0).sort((a, b) => b.pnl - a.pnl).slice(0, 3) : [];
+  // Uji 60 hari per saham (dengan tunda data 15 menit, setelah biaya).
+  const bt = (r ? r.learning : []).map((x) => ({ s: x.symbol, n: x.name, d: x.stats && x.stats.strict && x.stats.strict.day && (x.stats.strict.day.normalDelayed || x.stats.strict.day.normal) })).filter((x) => x.d && x.d.trades >= 3);
+  const tTr = bt.reduce((a, x) => a + x.d.trades, 0), tWin = bt.reduce((a, x) => a + (x.d.wins ?? Math.round((x.d.winRate / 100) * x.d.trades)), 0);
+  const best = bt.filter((x) => x.d.totalPnlPct > 0).sort((a, b) => b.d.totalPnlPct - a.d.totalPnlPct).slice(0, 3);
+  const pos = bt.filter((x) => x.d.totalPnlPct > 0).length;
+  const sec = (t, body) => `<div class="card"><h2>${t}</h2>${body}</div>`;
+  $app.innerHTML = `<h1>📖 Panduan JTRADING</h1>
+  <p class="muted">JTRADING membantu memilih saham Indonesia (IDX) dan AS untuk trading jangka pendek (1–2 jam sampai 1 hari). Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
+  ${sec('🎯 Seberapa sering JTRADING benar? (angka nyata)', `
+    <div class="grid g4" style="margin-bottom:8px">
+      <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${all.n}</b></div>
+      <div class="stat"><span class="muted small">Benar (untung) live</span><b class="${(all.winRate ?? 0) >= 50 ? 'up' : 'down'}">${all.winRate ?? 0}%</b></div>
+      <div class="stat"><span class="muted small">Uji 60 hari: menang</span><b>${tTr ? fmt((tWin / tTr) * 100, 1) : '–'}%</b></div>
+      <div class="stat"><span class="muted small">Saham untung di uji</span><b>${pos}/${bt.length}</b></div>
+    </div>
+    <p class="small">${all.n ? `Dari <b>${all.n}</b> sinyal live yang sudah selesai, <b>${all.winRate ?? 0}%</b> berakhir untung, total <b class="${all.totalPnl >= 0 ? 'up' : 'down'}">${sgn(all.totalPnl)}</b> setelah biaya.` : 'Belum ada sinyal live yang selesai.'} ${tTr ? `Pada uji 60 hari terakhir (${tTr} transaksi di ${bt.length} saham, dengan tunda data 15 menit dan biaya), sinyal benar <b>${fmt((tWin / tTr) * 100, 1)}%</b>.` : ''}</p>
+    <p class="small warn">Jujur: peluang benar JTRADING saat ini sekitar ${tTr ? fmt((tWin / tTr) * 100, 0) : '45–50'}%, mirip lempar koin, dan hasil live awal masih rugi. Tidak ada sistem yang menang 100%. Keuntungan hanya mungkin bila rugi dipotong cepat (stop-loss) dan untung dibiarkan berjalan.</p>`)}
+  ${sec('✅ Contoh analisa yang benar', `
+    ${wins.length ? `<p class="small muted">Sinyal live nyata yang berakhir untung:</p><ul class="reasons small">${wins.map((w) => `<li><b>${esc(w.symbol.replace('.JK', ''))}</b> ${esc(new Date(w.generated_at * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }))}: beli ${fmt(w.entry)} → keluar ${fmt(w.exit_price ?? w.target)} (<span class="up">${sgn(w.pnl)}</span> setelah biaya)</li>`).join('')}</ul>` : '<p class="small">Belum ada sinyal live yang berakhir untung. Contoh di bawah berasal dari uji 60 hari (data nyata masa lalu, bukan live).</p>'}
+    ${best.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Transaksi</th><th>Benar</th><th>Hasil 60 hari</th></tr></thead><tbody>${best.map((x) => `<tr class="click" data-s="${esc(x.s)}"><td><b>${esc(x.s.replace('.JK', ''))}</b><div class="muted small">${esc(x.n || '')}</div></td><td>${x.d.trades}</td><td>${fmt(x.d.winRate, 1)}%</td><td class="up">${sgn(x.d.totalPnlPct)}</td></tr>`).join('')}</tbody></table></div><p class="small muted">Ketuk saham untuk melihat analisa lengkapnya. Hasil masa lalu tidak menjamin hasil berikutnya.</p>` : '<p class="small muted">Belum ada saham dengan hasil uji positif.</p>'}`)}
+  ${sec('🧭 Cara pakai harian (3 langkah)', `<ol class="small">
+    <li>Buka <b>Dashboard</b>. Lihat kartu <b>📋 Layak trading hari ini</b>: ✅ Layak, 👀 Pantau, ⛔ Hindari, lengkap dengan alasan.</li>
+    <li>Atur <b>modal & risiko</b> di panel Mode Ketat (risiko 1–2% per transaksi, batas rugi harian). JTRADING menghitung jumlah lot.</li>
+    <li>Pasang order beli di harga <b>entry</b>, langsung pasang <b>stop-loss</b>. Ambil 50% untung di +1R, sisanya ke target (stop dinaikkan ke harga beli).</li></ol>`)}
+  ${sec('🧩 Semua fitur', `<ul class="reasons small">
+    <li><b>📋 Layak trading hari ini</b>: kesimpulan semua parameter per saham (sinyal, candlestick, tren, RSI, aliran dana, asing, kondisi pasar 20 tahun, isu berita lokal & global, uji 60 hari, rekam jejak live, hasil di jam & hari yang sama).</li>
+    <li><b>🛒 Rencana beli</b> sesi ini/berikutnya dan <b>⚡ peluang 1–2 jam</b> saat bursa live.</li>
+    <li><b>🛡️ Mode Ketat</b>: BELI hanya bila semua syarat lolos; ukuran posisi 1–2% risiko, stop-loss wajib, batas rugi harian, tahan saran bila data terlambat >20 menit.</li>
+    <li><b>⏱️ Aturan tunda data</b>: data gratis tertunda ±10–15 menit, jadi saran ditujukan 20–30 menit ke depan, order limit berlaku 30 menit dan batal bila harga sudah lari.</li>
+    <li><b>📈 Detail saham</b>: grafik, sinyal & skor, faktor ✅/⚠️, pola candlestick, proyeksi 1/2/5 jam, skenario untung/rugi per jam, perkiraan besok, uji 60 hari, berita saham.</li>
+    <li><b>🔎 Pemindai</b>: ±70 saham sekaligus dan 7 strategi siap pakai, masing-masing dengan hasil uji 5 hari yang jujur.</li>
+    <li><b>📊 Akurasi</b>: persentase benar/salah per saham, jam, hari, minggu, bulan, tahun, kondisi pasar, isu berita, dan pola candle.</li>
+    <li><b>🧠 Mesin belajar</b>: 4× tiap hari bursa belajar ulang bobot 17 faktor per saham, aturan Mode Ketat, jarak stop/target, dan cara keluar; tiap sinyal live yang benar/salah langsung menggeser bobot ±4%. Hanya dipakai bila lebih baik di data uji.</li>
+    <li><b>📜 Riwayat 10–20 tahun</b>: belajar dari krisis, pemilu Indonesia & AS, perang, dan keputusan suku bunga.</li>
+    <li><b>📰 Berita & isu</b>: berita per saham, ekonomi dalam negeri, global, dan politik; risiko peristiwa dideteksi otomatis.</li>
+    <li><b>⭐ Watchlist</b>, <b>📱 aplikasi Android</b>, dan <b>Headadmin</b> untuk lisensi fitur pengguna.</li></ul>`)}
+  ${sec('⚠️ Batasan', '<p class="small">Data gratis tertunda ±10–15 menit dan tanpa orderbook/broker summary (butuh langganan data BEI). Trading saham berisiko; gunakan uang yang siap hilang.</p>')}`;
+  $app.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+}
+
 async function viewAccuracy() {
   $app.innerHTML = '<p class="muted">Memuat…</p>';
   const r = await api('/learning');
@@ -448,6 +499,22 @@ async function viewAccuracy() {
     <div class="grid g2">
       <div class="card"><h2>Per minggu (tren)</h2>${L.byWeek.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Minggu mulai</th>')}<tbody>${L.byWeek.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
       <div class="card"><h2>Per bulan</h2>${L.byMonth.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Bulan</th>')}<tbody>${L.byMonth.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+    </div>
+    <div class="card"><h2>🕒 Belajar dari waktu & kondisi</h2><p class="small muted" style="margin:0">Hasil saran JTRADING sendiri dikelompokkan per jam bursa, hari, tahun, kondisi pasar, isu berita, kekompakan faktor, dan pola candle saat sinyal dibuat. Jam/hari yang sering gagal otomatis menurunkan nilai saham di kartu "Layak trading hari ini". Parameter lengkap dicatat untuk tiap sinyal baru sejak 7 Des 2026, jadi tabel kondisi baru terisi setelah ada sinyal baru yang selesai.</p></div>
+    <div class="grid g2">
+      <div class="card"><h2>Per jam bursa</h2>${(L.byHour || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Jam</th>')}<tbody>${L.byHour.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per hari</h2>${(L.byWeekday || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Hari</th>')}<tbody>${L.byWeekday.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Per tahun</h2>${(L.byYear || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Tahun</th>')}<tbody>${L.byYear.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per kondisi pasar</h2>${(L.byRegime || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Kondisi</th>')}<tbody>${L.byRegime.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Per isu berita lokal & global</h2>${(L.byEvent || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Isu</th>')}<tbody>${L.byEvent.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per kekompakan faktor</h2>${(L.byAgreement || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Faktor searah</th>')}<tbody>${L.byAgreement.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Per pola candle harian</h2>${(L.byPattern || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Pola</th>')}<tbody>${L.byPattern.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
     </div>
     <div class="grid g2">
       <div class="card"><h2>Per saham</h2>${L.bySymbol.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Saham</th>')}<tbody>${L.bySymbol.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
@@ -629,6 +696,41 @@ async function renderStrictCard(d) {
 
 let planSeq = 0;
 let planTimer = null;
+// ===== Kesimpulan "Layak trading hari ini" =====
+const VERDICT = { LAYAK: ['✅', 'up', 'Layak'], PANTAU: ['👀', '', 'Pantau'], HINDARI: ['⛔', 'down', 'Hindari'] };
+async function renderToday(market) {
+  const el = document.getElementById('today');
+  if (!el) return;
+  let t;
+  try { t = await api('/today?market=' + market); } catch { el.innerHTML = ''; return; }
+  const st = mStatus(market);
+  const c = t.context || {};
+  const er = c.eventRisk;
+  const idx = market === 'IDX' ? (c.ihsg ? `IHSG ${sgn(c.ihsg.changePct)}` : '') : (c.spx ? `S&P 500 ${sgn(c.spx.lastDayPct)}` : '');
+  const cnt = { LAYAK: 0, PANTAU: 0, HINDARI: 0 };
+  t.items.forEach((x) => cnt[x.verdict]++);
+  const card = (x) => {
+    const v = VERDICT[x.verdict];
+    return `<details class="card" style="margin:0"><summary><b>${v[0]} ${esc(x.symbol.replace('.JK', ''))}</b> <span class="badge ${x.verdict === 'LAYAK' ? 'BUY' : x.verdict === 'HINDARI' ? 'SELL' : 'HOLD'}">${v[2]}</span> <span class="muted small">nilai ${x.points} · ${fmt(x.price)}</span>${x.patterns.length ? `<div class="small muted">🕯️ ${esc(x.patterns.join(', '))}</div>` : ''}</summary>
+      ${x.blockers.length ? `<p class="small down" style="margin:6px 0">${x.blockers.map((b) => '⛔ ' + esc(b)).join('<br>')}</p>` : ''}
+      <ul class="reasons small">${x.pros.map((p) => `<li class="up">✔ ${esc(p)}</li>`).join('')}${x.cons.map((p) => `<li class="down">✘ ${esc(p)}</li>`).join('')}</ul>
+      ${x.action === 'BUY' && x.entry ? `<p class="small" style="margin:4px 0">Entry ${fmt(x.entry)} · target <span class="up">${fmt(x.target)}</span> · stop <span class="down">${fmt(x.stop_loss)}</span></p>` : ''}
+      <a class="small" href="#/stock/${encodeURIComponent(x.symbol)}">Analisa lengkap →</a></details>`;
+  };
+  const top = t.items.filter((x) => x.verdict === 'LAYAK');
+  const watch = t.items.filter((x) => x.verdict === 'PANTAU').slice(0, 6);
+  el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
+    <h2 style="margin-top:0">📋 Layak trading ${st.open ? 'hari ini (live)' : esc(JT.dateLabel(st.open ? st.today : st.nextSession))}</h2>
+    <p class="small muted" style="margin-top:0">Kesimpulan dari semua parameter mesin per saham: sinyal & kekompakan faktor, candlestick harian, tren, RSI, aliran dana, asing, kondisi pasar 20 tahun, isu berita lokal & global, uji 60 hari (dengan tunda data), rekam jejak live, dan hasil sinyal JTRADING di jam & hari yang sama.</p>
+    <p class="small" style="margin:4px 0">${idx ? esc(idx) + ' · ' : ''}${c.vix ? 'VIX ' + fmt(c.vix.price) + ' · ' : ''}Isu berita: <b class="${er && er.level === 'tinggi' ? 'down' : ''}">${esc(er ? er.level : '–')}</b>${er && er.topics && er.topics.length ? ' (' + esc(er.topics.join(', ')) + ')' : ''}
+      · ${esc(t.slot.label)}: ${t.slot.n ? `menang ${t.slot.winRate}% dari ${t.slot.n}` : 'belum ada riwayat'} · ${esc(t.weekday.label)}: ${t.weekday.n ? `menang ${t.weekday.winRate}% dari ${t.weekday.n}` : 'belum ada riwayat'}</p>
+    <div class="grid g4" style="margin:8px 0"><div class="stat"><span class="muted small">✅ Layak</span><b class="up">${cnt.LAYAK}</b></div><div class="stat"><span class="muted small">👀 Pantau</span><b>${cnt.PANTAU}</b></div><div class="stat"><span class="muted small">⛔ Hindari</span><b class="down">${cnt.HINDARI}</b></div><div class="stat"><span class="muted small">Dinilai</span><b>${t.items.length}</b></div></div>
+    ${top.length ? `<div class="grid g2">${top.map(card).join('')}</div>` : '<p class="muted">⏸️ <b>Belum ada saham yang layak</b> menurut semua parameter. Tidak membeli juga keputusan yang baik.</p>'}
+    ${watch.length ? `<details style="margin-top:8px"><summary class="small">👀 Pantau (${cnt.PANTAU})</summary><div class="grid g2" style="margin-top:8px">${watch.map(card).join('')}</div></details>` : ''}
+    <p class="warn small" style="margin-bottom:0">"Layak" bukan jaminan untung. Sejauh ini sinyal live belum terbukti menang (lihat Akurasi). Tetap pakai stop-loss dan risiko maks. 1–2% modal per transaksi.</p>
+  </div>`;
+}
+
 async function renderBuyPlan(d) {
   const el = document.getElementById('plan');
   if (!el) return;

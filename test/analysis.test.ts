@@ -321,3 +321,30 @@ test('Mode Ketat memblokir saham dengan rekam jejak live buruk', async () => {
   assert.ok(strictPass(strictChecks(sig, 'IDX', 1e10, { liveRecord: { n: 8, wins: 5, pnl: 3 } })));
   assert.ok(strictPass(strictChecks(sig, 'IDX', 1e10, { liveRecord: { n: 3, wins: 0, pnl: -3 } }))); // belum cukup data
 });
+
+import { judgeToday, exchangeSlot, patternBias } from '../src/analysis/today.ts';
+const baseToday = {
+  action: 'BUY', score: 62, confidence: 'tinggi', agreement: 85, dailyPatterns: ['Bullish engulfing'], flow: 'akumulasi', foreign: null,
+  rsi: 58, dailyUptrend: true, regime: 'normal', eventRisk: 'rendah', macro: 0.1, marketChangePct: 0.3,
+  live: null, backtest: { trades: 6, winRate: 60, pnl: 3.2 }, slot: null, dataAgeMin: 12,
+};
+test('layak hari ini: semua parameter mendukung = LAYAK', () => {
+  const r = judgeToday(baseToday);
+  assert.equal(r.verdict, 'LAYAK');
+  assert.equal(patternBias('Shooting star (potensi pembalikan turun)'), -1);
+  assert.equal(patternBias('Hammer (potensi pembalikan naik)'), 1);
+});
+test('layak hari ini: candle bearish, krisis atau rekam jejak buruk menurunkan', () => {
+  assert.equal(judgeToday({ ...baseToday, dailyPatterns: ['Bearish engulfing'] }).verdict, 'PANTAU');
+  assert.equal(judgeToday({ ...baseToday, regime: 'krisis' }).verdict, 'HINDARI');
+  assert.equal(judgeToday({ ...baseToday, eventRisk: 'tinggi' }).verdict, 'HINDARI');
+  assert.equal(judgeToday({ ...baseToday, live: { n: 6, winRate: 20, pnl: -5 } }).verdict, 'HINDARI');
+  assert.equal(judgeToday({ ...baseToday, action: 'SELL' }).verdict, 'HINDARI');
+  assert.equal(judgeToday({ ...baseToday, action: 'HOLD' }).verdict, 'PANTAU');
+});
+test('jam bursa: IDX WIB dan AS dengan DST', () => {
+  assert.equal(exchangeSlot(Date.UTC(2026, 11, 7, 3, 0) / 1000, 'IDX').hour, 10); // 10.00 WIB
+  assert.equal(exchangeSlot(Date.UTC(2026, 11, 7, 15, 0) / 1000, 'US').hour, 10); // 10.00 EST
+  assert.equal(exchangeSlot(Date.UTC(2026, 6, 7, 14, 0) / 1000, 'US').hour, 10); // 10.00 EDT
+  assert.equal(exchangeSlot(Date.UTC(2026, 11, 7, 3, 0) / 1000, 'IDX').weekday, 1); // Senin
+});
