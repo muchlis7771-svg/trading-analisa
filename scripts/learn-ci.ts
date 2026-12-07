@@ -116,7 +116,32 @@ for (const h of ['day', 'hour'] as const)
     const f = (x: any) => `${x.trades}x menang ${x.trades ? Math.round((x.wins / x.trades) * 100) : 0}% total ${x.pnl}% (rata² ${x.exp ?? '–'}%)`;
     console.log(`SETEL ${h} ${m}: ${t.accepted ? 'ATURAN BARU DIPAKAI' : 'tetap standar'} | uji data baru: standar ${f(t.test.standard)} -> terpilih ${f(t.test.chosen)} | aturan ${JSON.stringify({ ...t.rules, minDailyValue: undefined })}`);
   }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules }));
+// Mesin menyetel sendiri jarak stop-loss & target (berbasis gejolak harian/ATR), diuji dengan data tertunda.
+let riskParams: any = null;
+{
+  const items = [...pool.day.IDX.map((x) => ({ ...x, m: 'IDX' as const })), ...pool.day.US.map((x) => ({ ...x, m: 'US' as const }))];
+  const evalP = (frac: number, rr: number, part: 'train' | 'test') => {
+    let t = 0, w = 0, p = 0;
+    for (const it of items) {
+      if (it.bars.length < 100) continue;
+      const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
+      const r = backtest(it.bars, it.daily, it.m, { ...PROFILES.day, dailyAtrFrac: frac, rewardRisk: rr }, undefined, { weights: it.weights, delayBars: 1, fillBars: 2, ...(part === 'train' ? { toTs: cut } : { fromTs: cut }) });
+      t += r.trades; w += r.wins; p += r.totalPnlPct;
+    }
+    return { trades: t, winRate: t ? Math.round((w / t) * 1000) / 10 : 0, pnl: Math.round(p * 100) / 100, exp: t ? Math.round((p / t) * 1000) / 1000 : null };
+  };
+  let best = { frac: 0.4, rr: 1.5 }, bestTrain = evalP(0.4, 1.5, 'train');
+  const std = bestTrain;
+  for (const frac of [0.4, 0.55, 0.7, 0.85, 1.0]) for (const rr of [1.2, 1.5, 2]) {
+    const r = evalP(frac, rr, 'train');
+    if (r.trades >= 50 && r.exp !== null && (bestTrain.exp === null || r.exp > bestTrain.exp)) { best = { frac, rr }; bestTrain = r; }
+  }
+  const stdTest = evalP(0.4, 1.5, 'test'), bestTest = evalP(best.frac, best.rr, 'test');
+  const accepted = (best.frac !== 0.4 || best.rr !== 1.5) && bestTest.trades >= 30 && bestTest.exp !== null && stdTest.exp !== null && bestTest.exp > stdTest.exp + 0.05 && bestTest.pnl > stdTest.pnl;
+  riskParams = { accepted, dailyAtrFrac: accepted ? best.frac : 0.4, rewardRisk: accepted ? best.rr : 1.5, test: { standard: stdTest, chosen: bestTest }, train: { standard: std, chosen: bestTrain }, candidate: best };
+  console.log(`SETEL STOP/TARGET: ${accepted ? 'DIPAKAI' : 'tetap standar'} kandidat ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
+}
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);

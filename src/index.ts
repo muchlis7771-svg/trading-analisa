@@ -3,7 +3,7 @@ import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached, fetchSpark } from './data/yahoo.ts';
 import { archiveStats } from './archive.ts';
-import { analyzeSymbol, loadOnline, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
+import { analyzeSymbol, dayProfile, loadOnline, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
 import { runScanner, UNIVERSE } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
@@ -191,7 +191,7 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const sr = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'strict_rules'").first<{ data: string }>();
   const liveRecord = (await loadOnline(env, [s.symbol])).get(s.symbol) ?? null;
   const tuned = sr ? JSON.parse(sr.data)?.[interval === '15m' ? 'day' : 'hour']?.[s.market] ?? null : null;
-  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
+  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, profile: interval === '15m' ? await dayProfile(env) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------

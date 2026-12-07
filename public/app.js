@@ -544,7 +544,7 @@ async function strictEval(symbol, market, profile = 'day') {
   const k = symbol + profile;
   if (evalCache[k] && Date.now() - evalCache[k].at < (profile === 'hour' ? 90000 : 4 * 60000)) return evalCache[k].v;
   const b = await getBars(symbol, profile === 'day' ? '15m' : '5m');
-  const P = JT.PROFILES[profile];
+  const P = profile === 'day' && b.profile ? b.profile : JT.PROFILES[profile]; // jarak stop/target hasil setelan mesin
   const sig = JT.analyze(b.bars, b.daily, market, b.newsSentiment || 0, P, b.extra || undefined, b.weights || undefined);
   const w = b.weights || undefined;
   // Uji dengan data tertunda 15 menit + antrian beli 30 menit (seperti kondisi nyata data gratis).

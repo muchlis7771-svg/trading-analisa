@@ -4,7 +4,7 @@
 // belum diperbarui lebih dulu).
 
 import type { Bar } from './analysis/indicators.ts';
-import { analyze } from './analysis/signal.ts';
+import { analyze, PROFILES, type Profile } from './analysis/signal.ts';
 import { marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
@@ -276,6 +276,13 @@ export function liveRegime(stored: Regime | undefined, ctx: MarketContext | null
  * Bobot hasil belajar: bobot jangka pendek (60 hari, 15 menit) bila lolos uji,
  * lalu faktor harian ditimpa bobot per kondisi pasar dari riwayat 10–20 tahun bila lolos uji.
  */
+/** Profil 5 jam–1 hari dengan jarak stop/target hasil setelan otomatis mesin (bila lolos uji di data baru). */
+export async function dayProfile(env: Env): Promise<Profile> {
+  const r = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'risk_params'").first<{ data: string }>();
+  const rp = r ? JSON.parse(r.data) : null;
+  return rp?.accepted ? { ...PROFILES.day, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk } : PROFILES.day;
+}
+
 export async function loadWeights(env: Env, symbol: string, ctx: MarketContext | null = null): Promise<Weights | null> {
   const market = symbol.endsWith('.JK') ? 'IDX' : 'US';
   const [r, on] = await Promise.all([
@@ -311,7 +318,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
-  const sig = analyze(intraday, daily, s.market, sent, undefined, extra, weights ?? undefined);
+  const sig = analyze(intraday, daily, s.market, sent, await dayProfile(env), extra, weights ?? undefined);
   if (!sig) return null;
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
@@ -321,7 +328,13 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
-  if (sig.action !== 'HOLD' && prev?.action !== sig.action) {
+  // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
+  const recent = sig.action !== 'HOLD'
+    ? await env.DB.prepare(
+        "SELECT SUM(outcome IS NULL) AS open, SUM(outcome = 'stop' AND closed_at > ?) AS stops FROM signal_history WHERE symbol = ?",
+      ).bind(nowSec() - 20 * 3600, s.symbol).first<{ open: number | null; stops: number | null }>()
+    : null;
+  if (sig.action !== 'HOLD' && prev?.action !== sig.action && !(recent?.open ?? 0) && !(recent?.stops ?? 0)) {
     stmts.push(
       env.DB.prepare('INSERT INTO signal_history (symbol, generated_at, action, score, entry, target, stop_loss, confidence, factors) VALUES (?,?,?,?,?,?,?,?,?)')
         .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ pts: sig.factorPts, learned: !!weights })),

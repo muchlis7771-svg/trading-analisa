@@ -53,6 +53,8 @@ export interface Profile {
   threshold: number;
   /** Minimal % faktor yang searah; di bawah ini sinyal menjadi TUNGGU. */
   minAgreement: number;
+  /** Target = risiko x rasio ini (default 1,5). */
+  rewardRisk?: number;
 }
 export const PROFILES: Record<'day' | 'hour', Profile> = {
   day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY, threshold: 35, minAgreement: 65 },
@@ -443,7 +445,7 @@ export function evaluateAt(
   const minRisk = s.market === 'IDX' ? 2 * idxTick(price) : 0.02;
   const risk = Math.max(profile.riskAtr * a, ok(dAtr) ? profile.dailyAtrFrac * dAtr : 0, minRisk);
   // Filter biaya: jika potensi untung ke target kurang dari 2x biaya transaksi, tidak layak.
-  const rewardPct = ((risk * REWARD_RISK) / price) * 100;
+  const rewardPct = ((risk * (profile.rewardRisk ?? REWARD_RISK)) / price) * 100;
   if (action !== 'HOLD' && rewardPct < 2 * ROUND_TRIP_FEE_PCT[s.market]) {
     factors.push({ text: `Potensi untung ${rewardPct.toFixed(2)}% terlalu kecil dibanding biaya transaksi ±${ROUND_TRIP_FEE_PCT[s.market]}%, jadi tunggu`, pts: 0 });
     action = 'HOLD';
@@ -454,11 +456,11 @@ export function evaluateAt(
   if (action === 'BUY') {
     entry = roundPrice(price, s.market, 'down');
     stopLoss = roundPrice(price - risk, s.market, 'down');
-    target = roundPrice(price + risk * REWARD_RISK, s.market, 'down');
+    target = roundPrice(price + risk * (profile.rewardRisk ?? REWARD_RISK), s.market, 'down');
   } else if (action === 'SELL') {
     entry = roundPrice(price, s.market, 'up');
     stopLoss = roundPrice(price + risk, s.market, 'up');
-    target = roundPrice(price - risk * REWARD_RISK, s.market, 'up');
+    target = roundPrice(price - risk * (profile.rewardRisk ?? REWARD_RISK), s.market, 'up');
   }
 
   const markOf = (pts: number) => (pts === 0 ? 'ℹ️' : action === 'HOLD' ? (pts > 0 ? '▲' : '▼') : pts * dir > 0 ? '✅' : '⚠️');
