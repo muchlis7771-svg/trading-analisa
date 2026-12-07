@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: learn
@@ -32,3 +33,15 @@ jobs:
           git diff --cached --quiet && { echo "Tidak ada perubahan"; exit 0; }
           git commit -q -m "Hasil mesin belajar $(date -u +%F)"
           git push -q origin data
+      - name: Jaga jadwal tetap aktif (GitHub mematikan jadwal repo publik setelah 60 hari tanpa aktivitas)
+        if: always()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh api -X PUT repos/${{ github.repository }}/actions/workflows/learn.yml/enable || true
+      - name: Penjaga - cek server JTRADING masih memperbarui data
+        run: |
+          H=$(curl -fsS --max-time 30 https://trading-analisa.muchlis7771.workers.dev/api/health) || { echo "::error::Server JTRADING tidak bisa dihubungi"; exit 1; }
+          echo "$H"
+          LAST=$(echo "$H" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(Math.round((Date.now()-Date.parse(j.symbols.lastUpdate.replace(' ','T')+'Z'))/60000))})")
+          echo "data terakhir $LAST menit lalu"
+          # Kripto buka 24 jam: data harus selalu baru. Gagal di sini = GitHub mengirim email peringatan ke pemilik repo.
+          [ "$LAST" -le 60 ] || { echo "::error::Data JTRADING tidak diperbarui $LAST menit"; exit 1; }

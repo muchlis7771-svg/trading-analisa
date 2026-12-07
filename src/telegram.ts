@@ -130,3 +130,19 @@ export async function maybeAlertCrypto(env: Env, a: CryptoAlert, dailyUp: boolea
     return false;
   }
 }
+
+/** Peringatan sistem ke headadmin (maks. 1 per jenis tiap 6 jam). */
+export async function tgSystemAlert(env: Env, kind: string, text: string) {
+  const t = await getTg(env);
+  if (!t.token || !t.chat) return false;
+  const key = 'tg_sys:' + kind;
+  const last = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first<{ value: string }>();
+  if (last && nowSec() - Number(last.value) < 6 * 3600) return false;
+  try {
+    await tgSend(env, '⚠️ <b>JTRADING penjaga</b>\n' + text);
+    await env.DB.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(key, String(nowSec())).run();
+    return true;
+  } catch {
+    return false;
+  }
+}

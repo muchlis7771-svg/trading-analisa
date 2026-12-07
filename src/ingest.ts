@@ -18,7 +18,7 @@ import { fetchMacroNews, fetchNews } from './data/news.ts';
 import { fetchChart } from './data/yahoo.ts';
 import { fetchIdxSummary } from './data/idx.ts';
 import { syncLearning } from './learning.ts';
-import { maybeAlertCrypto } from './telegram.ts';
+import { maybeAlertCrypto, tgSystemAlert } from './telegram.ts';
 import { probFor } from './analysis/calibrate.ts';
 import { foreignStats } from './analysis/foreign.ts';
 import type { ForeignRow, ForeignStats } from './analysis/foreign.ts';
@@ -468,6 +468,17 @@ export interface IngestReport {
 /**
  * @param force abaikan jam bursa (dipakai tombol "Refresh sekarang" di dashboard admin)
  */
+/** Penjaga: mesin belajar CI harus berlatih tiap jam, dan data kripto (24 jam) harus selalu baru. Bila berhenti, kirim peringatan Telegram. */
+async function watchdog(env: Env, rows: SymbolRow[]) {
+  const lm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'learning_meta'").first<{ data: string }>();
+  const trainedAt = lm ? JSON.parse(lm.data).trainedAt : '';
+  const ageH = trainedAt ? (Date.now() - Date.parse(trainedAt)) / 3600000 : 99;
+  if (ageH > 3) await tgSystemAlert(env, 'learn', `Mesin belajar terakhir berlatih ${trainedAt ? Math.round(ageH) + ' jam lalu' : 'belum pernah'}. Biasanya tiap jam. Cek GitHub → Actions → "Mesin belajar JTRADING" (mungkin jadwalnya dimatikan); belajar langsung dari sinyal live tetap berjalan.`);
+  const crypto = rows.filter((r) => r.market === 'CRYPTO' && r.last_intraday_at);
+  const newest = crypto.reduce((a, r) => Math.max(a, Date.parse(String(r.last_intraday_at).replace(' ', 'T') + 'Z')), 0);
+  if (crypto.length && newest && Date.now() - newest > 45 * 60000) await tgSystemAlert(env, 'data', `Harga kripto tidak berhasil diperbarui selama ${Math.round((Date.now() - newest) / 60000)} menit. Sumber data mungkin sedang gangguan; JTRADING terus mencoba ulang tiap menit.`);
+}
+
 export async function runIngest(env: Env, force = false): Promise<IngestReport> {
   const report: IngestReport = { processed: [], errors: [], fetches: 0 };
   const markets = (['IDX', 'US', 'CRYPTO'] as Market[]).filter((m) => force || marketOpen(m));
@@ -480,6 +491,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
      WHERE active = 1 ORDER BY COALESCE(last_intraday_at, '1970-01-01') ASC`,
   ).all<SymbolRow>();
   let batch = Number(env.BATCH_SIZE ?? 6);
+  if (new Date().getUTCMinutes() % 15 === 0) await watchdog(env, rows.results).catch(() => {});
   try {
     const fw = await updateForeign(env);
     if (fw.fetched) {
