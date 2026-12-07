@@ -12,6 +12,7 @@ import { archiveIntraday } from './archive.ts';
 import { applyOutcome, combineWeights, emptyOnline, type OnlineState } from './analysis/online.ts';
 import { ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { detectEventRisk, type Regime } from './analysis/regime.ts';
+import { filterChecks, filterCtxAt, indexUpAt } from './analysis/filters.ts';
 import type { MarketContext } from './analysis/context.ts';
 import { fetchMacroNews, fetchNews } from './data/news.ts';
 import { fetchChart } from './data/yahoo.ts';
@@ -128,13 +129,14 @@ export async function updateContext(env: Env, force = false): Promise<number> {
   let fetches = 0;
   const prev = await getStored(env, 'markets');
   if (force || !prev || nowSec() - prev.updated_at > CONTEXT_EVERY_MIN * 60) {
-    const [ihsg, spx, idr, vix] = await Promise.allSettled([
+    const [ihsg, spx, idr, vix, ihsgD] = await Promise.allSettled([
       fetchChart('^JKSE', '5m', '1d'),
-      fetchChart('^GSPC', '1d', '5d'),
+      fetchChart('^GSPC', '1d', '3mo'),
       fetchChart('IDR=X', '1d', '5d'),
       fetchChart('^VIX', '1d', '5d'),
+      fetchChart('^JKSE', '1d', '3mo'),
     ]);
-    fetches += 4;
+    fetches += 5;
     const out: any = { ...(prev?.data ?? {}) };
     if (ihsg.status === 'fulfilled' && ihsg.value.bars.length) {
       const b = ihsg.value.bars;
@@ -151,6 +153,9 @@ export async function updateContext(env: Env, force = false): Promise<number> {
     if (sp) out.spx = { price: sp.price, lastDayPct: sp.pct };
     const id = dayChange(idr);
     if (id) out.usdidr = { price: id.price, changePct: id.pct };
+    // Tren indeks: penutupan hari sebelumnya di atas EMA20 harian (dipakai filter masuk hasil uji mesin).
+    if (ihsgD.status === 'fulfilled') out.ihsgUp = indexUpAt(ihsgD.value.bars, 'IDX', nowSec());
+    if (spx.status === 'fulfilled') out.spxUp = indexUpAt(spx.value.bars, 'US', nowSec());
     const vx = dayChange(vix);
     if (vx) out.vix = { price: vx.price };
     await putStored(env, 'markets', out);
@@ -202,6 +207,8 @@ export async function getContext(env: Env): Promise<MarketContext | null> {
     macroId: Math.round(get('MACRO_ID') * 100) / 100,
     macroGlobal: Math.round(get('MACRO_GLOBAL') * 100) / 100,
     eventRisk,
+    ihsgUp: m.data.ihsgUp ?? null,
+    spxUp: m.data.spxUp ?? null,
   };
 }
 
@@ -327,6 +334,20 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   if (foreign) extra.factors.push(...foreign.factors);
   const sig = analyze(intraday, daily, s.market, sent, await dayProfile(env), extra, weights ?? undefined);
   if (!sig) return null;
+  // Filter masuk yang lolos uji mesin (tren indeks, jam sesi, di atas harga buka): bila gagal, BELI ditahan.
+  if (sig.action === 'BUY') {
+    const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
+    const f = ef ? JSON.parse(ef.data)?.[s.market] : null;
+    if (f?.accepted && f.filters) {
+      const fc = filterCtxAt(intraday, intraday.length - 1, s.market, null);
+      fc.indexUp = s.market === 'IDX' ? context?.ihsgUp ?? null : context?.spxUp ?? null;
+      const fail = filterChecks(f.filters, fc);
+      if (fail.length) {
+        sig.action = 'HOLD';
+        sig.reasons.push(...fail.map((x) => 'Tahan beli (filter teruji): ' + x));
+      }
+    }
+  }
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
   const stmts = [

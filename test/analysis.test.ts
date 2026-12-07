@@ -348,3 +348,18 @@ test('jam bursa: IDX WIB dan AS dengan DST', () => {
   assert.equal(exchangeSlot(Date.UTC(2026, 6, 7, 14, 0) / 1000, 'US').hour, 10); // 10.00 EDT
   assert.equal(exchangeSlot(Date.UTC(2026, 11, 7, 3, 0) / 1000, 'IDX').weekday, 1); // Senin
 });
+
+import { filterChecks, filterCtxAt, indexUpAt } from '../src/analysis/filters.ts';
+test('filter masuk: jam sesi, harga buka, tren indeks tanpa melihat hari ini', () => {
+  const t0 = Date.UTC(2026, 11, 7, 2, 0) / 1000; // 09.00 WIB Senin
+  const bars = [0, 1, 2, 3].map((k) => ({ ts: t0 + k * 900, open: 100, high: 101, low: 99, close: k === 3 ? 99.5 : 100.5, volume: 1 }));
+  const c1 = filterCtxAt(bars, 1, 'IDX', null);
+  assert.equal(c1.minFromOpen, 15);
+  assert.deepEqual(filterChecks({ skipOpenMin: 30 }, c1).length, 1);
+  assert.equal(filterCtxAt(bars, 3, 'IDX', null).aboveDayOpen, false);
+  // indeks: 30 hari naik, lalu hari ini anjlok -> tetap dianggap naik (hari ini belum selesai)
+  const day = 86400, start = Date.UTC(2026, 10, 1, 17, 0) / 1000;
+  const idx = Array.from({ length: 30 }, (_, k) => ({ ts: start + k * day, open: 100 + k, high: 101 + k, low: 99 + k, close: 100 + k, volume: 1 }));
+  idx.push({ ts: Date.UTC(2026, 11, 6, 17, 0) / 1000, open: 50, high: 50, low: 40, close: 40, volume: 1 });
+  assert.equal(indexUpAt(idx, 'IDX', t0), true);
+});

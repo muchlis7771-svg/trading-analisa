@@ -11,6 +11,8 @@ export interface MarketContext {
   macroId: number; // sentimen berita makro Indonesia -1..1
   macroGlobal: number; // sentimen berita makro global -1..1
   eventRisk?: EventRisk; // risiko peristiwa dari berita 24 jam (krisis, demo, perang, pemilu...)
+  ihsgUp?: boolean | null; // IHSG di atas EMA20 harian
+  spxUp?: boolean | null; // S&P 500 di atas EMA20 harian
 }
 
 const f = (v: number) => (v > 0 ? '+' : '') + v.toFixed(2) + '%';

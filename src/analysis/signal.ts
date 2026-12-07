@@ -551,6 +551,7 @@ export function cancelAbove(sig: Pick<Signal, 'action' | 'entry' | 'target'>): n
 }
 
 import { avgDailyValue, strictChecks, strictPass, type StrictRules } from './strict.ts';
+import { filterChecks, filterCtxAt, type EntryFilters } from './filters.ts';
 
 export function backtest(
   intraday: Bar[],
@@ -568,10 +569,15 @@ export function backtest(
     exitMode?: 'fixed' | 'partial' | 'trail';
     /** Bila diisi: catat gerak terbaik tiap transaksi (dalam R) untuk analisa. */
     mfe?: number[];
+    /** Filter masuk tambahan (tren indeks, jam sesi, di atas harga buka). */
+    filters?: EntryFilters | null;
+    /** Data harian indeks (IHSG / S&P 500) untuk filter tren indeks. */
+    index?: Bar[] | null;
   } = {},
 ): BacktestResult {
   const s = opts.series ?? buildSeries(intraday, daily, market);
   const maxHold = profile.maxHold[market];
+  const idxEma = opts.index ? ema(opts.index.map((b) => b.close), 20) : undefined;
   const trades: Trade[] = [];
   let i = 30;
   while (i < intraday.length - 1) {
@@ -583,6 +589,7 @@ export function backtest(
       const dv = avgDailyValue(intraday.slice(Math.max(0, i - BARS_PER_DAY[market] * 10), i + 1), BARS_PER_DAY[market]);
       allowed = strictPass(strictChecks(sig!, market, dv, {}, opts.strict));
     }
+    if (allowed && opts.filters && sig!.action === 'BUY' && filterChecks(opts.filters, filterCtxAt(intraday, i, market, opts.index ?? null, idxEma)).length) allowed = false;
     if (!sig || !allowed || sig.entry === null || sig.stopLoss === null || sig.target === null) {
       i++;
       continue;

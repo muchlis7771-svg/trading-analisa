@@ -10,6 +10,7 @@ import { STRICT } from '../src/analysis/strict.ts';
 import { tuneStrict, type TuneInput } from '../src/analysis/tune.ts';
 import { UNIVERSE } from '../src/scanner.ts';
 import { learnDaily } from '../src/analysis/dailylearn.ts';
+import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
 const out = process.argv[2] ?? 'latest.json';
@@ -143,7 +144,39 @@ let riskParams: any = null;
   riskParams = { accepted, dailyAtrFrac: accepted ? best.frac : 0.4, rewardRisk: accepted ? best.rr : 1.5, exitMode: accepted ? best.exit : 'fixed', test: { standard: stdTest, chosen: bestTest }, train: { standard: std, chosen: bestTrain }, candidate: best };
   console.log(`SETEL STOP/TARGET: ${accepted ? 'DIPAKAI' : 'tetap standar'} kandidat ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
 }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams }));
+// Mesin menguji filter masuk tambahan: tren indeks, jam sesi, harga di atas pembukaan.
+// Dipilih di 60% data awal, dipakai live hanya bila juga lebih baik di 40% data terakhir.
+let entryFilters: any = null;
+try {
+  const index: Record<'IDX' | 'US', Bar[]> = { IDX: await chart('^JKSE', '1d', '2y'), US: await chart('^GSPC', '1d', '2y') };
+  const rp = riskParams?.accepted ? { dailyAtrFrac: riskParams.dailyAtrFrac, rewardRisk: riskParams.rewardRisk, exitMode: riskParams.exitMode } : { dailyAtrFrac: 0.4, rewardRisk: 1.5, exitMode: 'fixed' };
+  entryFilters = {};
+  for (const m of ['IDX', 'US'] as const) {
+    const items = pool.day[m].filter((x) => x.bars.length >= 100);
+    if (items.length < 3) continue;
+    const evalF = (f: EntryFilters | null, part: 'train' | 'test') => {
+      let t = 0, w = 0, p = 0;
+      for (const it of items) {
+        const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
+        const r = backtest(it.bars, it.daily, m, { ...PROFILES.day, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk }, undefined, { weights: it.weights, delayBars: 1, fillBars: 2, exitMode: rp.exitMode as any, filters: f, index: index[m], ...(part === 'train' ? { toTs: cut } : { fromTs: cut }) });
+        t += r.trades; w += r.wins; p += r.totalPnlPct;
+      }
+      return { trades: t, winRate: t ? Math.round((w / t) * 1000) / 10 : 0, pnl: Math.round(p * 100) / 100, exp: t ? Math.round((p / t) * 1000) / 1000 : null };
+    };
+    const std = evalF(null, 'train');
+    let best: EntryFilters | null = null, bestTrain = std;
+    for (const f of filterGrid()) {
+      const r = evalF(f, 'train');
+      console.log(`  filter ${m} ${JSON.stringify(f)}: latih ${JSON.stringify(r)}`);
+      if (r.trades >= 40 && r.exp !== null && (bestTrain.exp === null || r.exp > bestTrain.exp)) { best = f; bestTrain = r; }
+    }
+    const stdTest = evalF(null, 'test'), bestTest = best ? evalF(best, 'test') : stdTest;
+    const accepted = !!best && bestTest.trades >= 25 && bestTest.exp !== null && stdTest.exp !== null && bestTest.exp > stdTest.exp + 0.05 && bestTest.pnl >= stdTest.pnl;
+    entryFilters[m] = { accepted, filters: accepted ? best : null, candidate: best, train: { standard: std, chosen: bestTrain }, test: { standard: stdTest, chosen: bestTest } };
+    console.log(`SETEL FILTER ${m}: ${accepted ? 'DIPAKAI' : 'tetap standar'} ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
+  }
+} catch (e) { console.error('filter', String(e)); }
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);
