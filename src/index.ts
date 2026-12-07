@@ -533,17 +533,17 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
   const bucket = async (fmt: string, since: string, n: number) => {
     const [c, l, o] = await Promise.all([
       env.DB.prepare(`SELECT strftime('${fmt}', at) AS k, kind, COUNT(*) AS n FROM algo_changes ${scopeSql ? scopeSql + ' AND' : 'WHERE'} at >= datetime('now', ?) GROUP BY k, kind`).bind(...sb, since).all<any>(),
-      env.DB.prepare(`SELECT strftime('${fmt}', r.trained_at) AS k, COUNT(*) AS n, SUM(r.accepted) AS acc FROM learning_runs r ${mk ? 'JOIN symbols s ON s.symbol = r.symbol AND s.market = ?' : ''} WHERE r.trained_at >= datetime('now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
+      env.DB.prepare(`SELECT strftime('${fmt}', r.trained_at) AS k, COUNT(*) AS n, SUM(r.accepted) AS acc, AVG(CASE WHEN r.accepted = 1 THEN r.new_win ELSE r.base_win END) AS iq FROM learning_runs r ${mk ? 'JOIN symbols s ON s.symbol = r.symbol AND s.market = ?' : ''} WHERE r.trained_at >= datetime('now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
       env.DB.prepare(`SELECT strftime('${fmt}', h.closed_at, 'unixepoch') AS k, COUNT(*) AS n, SUM(CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END) AS up FROM signal_history h ${mk ? 'JOIN symbols s ON s.symbol = h.symbol AND s.market = ?' : ''} WHERE h.outcome IS NOT NULL AND h.closed_at >= strftime('%s', 'now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
     ]);
     const map = new Map<string, any>();
-    const get = (k: string) => map.get(k) ?? (map.set(k, { k, changes: 0, live: 0, runs: 0, accepted: 0, outcomes: 0, right: 0 }), map.get(k));
+    const get = (k: string) => map.get(k) ?? (map.set(k, { k, changes: 0, live: 0, runs: 0, accepted: 0, outcomes: 0, right: 0, iq: null }), map.get(k));
     for (const r of c.results) { const e = get(r.k); e.changes += r.n; if (r.kind === 'live') e.live += r.n; }
-    for (const r of l.results) { const e = get(r.k); e.runs += r.n; e.accepted += r.acc ?? 0; }
+    for (const r of l.results) { const e = get(r.k); e.runs += r.n; e.accepted += r.acc ?? 0; e.iq = r.iq == null ? null : Math.round(r.iq * 10) / 10; }
     for (const r of o.results) { const e = get(r.k); e.outcomes += r.n; e.right += r.up ?? 0; }
     return [...map.values()].sort((a, b) => (a.k < b.k ? 1 : -1)).slice(0, n);
   };
-  const [changes, minute, hour, day, week, month, lw, onl, syms, lastSig] = await Promise.all([
+  const [changes, minute, hour, day, week, month, lw, onl, syms, lastSig, outs, runs2] = await Promise.all([
     env.DB.prepare(`SELECT id, at, scope, kind, title, before, after, result FROM algo_changes ${scopeSql} ORDER BY at DESC, id DESC LIMIT 80`).bind(...sb).all<any>(),
     bucket('%Y-%m-%d %H:%M', '-60 minutes', 60),
     bucket('%Y-%m-%d %H:00', '-48 hours', 48),
@@ -554,7 +554,21 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     env.DB.prepare('SELECT scope, adj, n, wins, pnl, last, updated_at FROM online_weights').all<any>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE active = 1 ${mk ? 'AND market = ?' : ''}`).bind(...(mk ? [mk] : [])).first<{ n: number }>(),
     env.DB.prepare(`SELECT COUNT(*) AS n, MAX(g.generated_at) AS last FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE g.generated_at > ? ${mk ? 'AND s.market = ?' : ''}`).bind(nowSec() - 3600, ...(mk ? [mk] : [])).first<{ n: number; last: number }>(),
+    env.DB.prepare(`SELECT h.symbol, CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END AS ok FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.closed_at > ? ${mk ? 'AND s.market = ?' : ''} ORDER BY h.closed_at`).bind(nowSec() - 365 * 86400, ...(mk ? [mk] : [])).all<{ symbol: string; ok: number }>(),
+    env.DB.prepare(`SELECT symbol, iq, rn FROM (SELECT symbol, CASE WHEN accepted = 1 THEN new_win ELSE base_win END AS iq, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY id DESC) AS rn FROM learning_runs) WHERE rn <= 2`).all<{ symbol: string; iq: number | null; rn: number }>(),
   ]);
+  // Perubahan kecerdasan live: % arah benar pada separuh sinyal terbaru dibanding separuh sebelumnya (maks 20 vs 20).
+  const liveTrend = (oks: number[]) => {
+    if (oks.length < 4) return { n: oks.length, now: oks.length ? Math.round((oks.reduce((a, b) => a + b, 0) / oks.length) * 1000) / 10 : null, prev: null, delta: null };
+    const h = Math.min(20, Math.floor(oks.length / 2));
+    const a = oks.slice(-h), b = oks.slice(-2 * h, -h);
+    const pc = (x: number[]) => Math.round((x.reduce((s, v) => s + v, 0) / x.length) * 1000) / 10;
+    return { n: oks.length, now: pc(a), prev: pc(b), delta: Math.round((pc(a) - pc(b)) * 10) / 10, window: h };
+  };
+  const bySym = new Map<string, number[]>();
+  for (const o of outs.results) (bySym.get(o.symbol) ?? bySym.set(o.symbol, []).get(o.symbol)!).push(o.ok);
+  const runIq = new Map<string, { now: number | null; prev: number | null }>();
+  for (const r of runs2.results) { const e = runIq.get(r.symbol) ?? { now: null, prev: null }; if (r.rn === 1) e.now = r.iq; else e.prev = r.iq; runIq.set(r.symbol, e); }
   const online = new Map(onl.results.map((r) => [r.scope, { adj: JSON.parse(r.adj || '{}'), n: r.n, wins: r.wins, pnl: r.pnl, last: r.last, at: r.updated_at }]));
   const profiles = lw.results.map((r) => {
     const st = (() => { try { return JSON.parse(r.stats || '{}'); } catch { return {}; } })();
@@ -575,12 +589,18 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
       worst: facs.filter((f) => f.hit != null && f.n >= 10 && f.hit < 50).sort((a, b) => a.hit - b.hit).slice(0, 2),
       live: so ? { n: so.n, wins: so.wins, pnl: so.pnl, last: so.last } : null,
       unique: moved.length,
+      iq: (() => {
+        const t = st.test, ri = runIq.get(r.symbol);
+        const gain = t?.base && t?.learned && r.accepted ? Math.round((t.learned.winRate - t.base.winRate) * 10) / 10 : 0;
+        return { test: t?.base ? (r.accepted ? t.learned?.winRate : t.base.winRate) : null, gain, sinceLast: ri?.now != null && ri?.prev != null ? Math.round((ri.now - ri.prev) * 10) / 10 : null, live: liveTrend(bySym.get(r.symbol) ?? []) };
+      })(),
     };
   }).sort((a, b) => b.unique - a.unique);
   return json({
     market: mk || 'SEMUA',
     now: { analysesLastHour: lastSig?.n ?? 0, lastAnalysis: lastSig?.last ?? null, symbols: syms?.n ?? 0, specialized: profiles.filter((p) => p.accepted || p.live?.n).length },
     marketOnline: mk ? online.get(mk) ?? null : null,
+    iq: { live: liveTrend(outs.results.map((o) => o.ok)) },
     timeline: { minute, hour, day, week, month },
     changes: changes.results,
     profiles,
