@@ -557,7 +557,7 @@ async function strictEval(symbol, market, profile = 'day') {
   const delayMin = dataDelay(market, b.bars.length ? b.bars[b.bars.length - 1].ts : null, ivMin);
   const perDay = (market === 'IDX' ? 24 : 26) * (profile === 'day' ? 1 : 3);
   const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
-  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, liveRecord: b.liveRecord || null, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
+  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, liveRecord: b.liveRecord || null, regime: b.regime || null, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
   const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
   const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, interval: profile === 'day' ? 15 : 5, tuned: rules !== JT.STRICT, tune: b.strict };
   evalCache[k] = { at: Date.now(), v };

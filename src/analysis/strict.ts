@@ -42,6 +42,7 @@ export interface StrictLive {
   backtestTrades?: number | null;
   dataDelayMin?: number | null; // keterlambatan data nyata (menit) saat bursa buka
   liveRecord?: { n: number; wins: number; pnl: number } | null; // rekam jejak sinyal live saham ini
+  regime?: 'krisis' | 'volatil' | 'turun' | 'normal' | null; // kondisi pasar (indeks vs MA200, VIX, peristiwa)
   maxDelayMin?: number; // batas keterlambatan yang masih boleh (default 20)
 }
 
@@ -64,6 +65,10 @@ export function strictChecks(sig: Signal, market: Market, dailyValue: number | n
   if (live.dataDelayMin !== undefined && live.dataDelayMin !== null) {
     const max = live.maxDelayMin ?? 20;
     out.push({ label: 'Data cukup segar', ok: live.dataDelayMin <= max, detail: `data terlambat ±${Math.round(live.dataDelayMin)} menit (maks ${max})` });
+  }
+  if (live.regime) {
+    const bad = live.regime === 'turun' || live.regime === 'krisis';
+    out.push({ label: 'Pasar tidak sedang turun', ok: !bad, detail: bad ? `indeks pasar sedang ${live.regime === 'krisis' ? 'krisis/panik' : 'tren turun (di bawah MA200)'}: sinyal beli paling sering gagal di kondisi ini` : `kondisi pasar ${live.regime}` });
   }
   const lr = live.liveRecord;
   if (lr && lr.n >= 5) {
