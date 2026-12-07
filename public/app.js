@@ -413,10 +413,10 @@ function sigTableHtml(d) {
   const counts = { BUY: 0, SELL: 0, HOLD: 0 };
   d.items.forEach((r) => r.action && counts[r.action]++);
   return `<div class="grid g4" style="margin-bottom:16px">
-      <div class="stat"><span class="muted small">Beli</span><b class="up">${counts.BUY}</b></div>
-      <div class="stat"><span class="muted small">Jual / hindari</span><b class="down">${counts.SELL}</b></div>
-      <div class="stat"><span class="muted small">Tunggu</span><b>${counts.HOLD}</b></div>
-      <div class="stat"><span class="muted small">Saham dipantau</span><b>${d.items.length}</b></div>
+      <div class="stat click ${sigFilter === 'BUY' ? 'sel' : ''}" data-sf="BUY"><span class="muted small">Beli ›</span><b class="up">${counts.BUY}</b></div>
+      <div class="stat click ${sigFilter === 'SELL' ? 'sel' : ''}" data-sf="SELL"><span class="muted small">Jual / hindari ›</span><b class="down">${counts.SELL}</b></div>
+      <div class="stat click ${sigFilter === 'HOLD' ? 'sel' : ''}" data-sf="HOLD"><span class="muted small">Tunggu ›</span><b>${counts.HOLD}</b></div>
+      <div class="stat click ${sigFilter === 'ALL' ? 'sel' : ''}" data-sf="ALL"><span class="muted small">Saham dipantau ›</span><b>${d.items.length}</b></div>
     </div>
     ${marketBanner(d.market)}
     ${renderChance(d)}
@@ -426,7 +426,7 @@ function sigTableHtml(d) {
       <tbody>${d.items
         .map((r) => {
           const ch = pct(r.price, r.prev_close);
-          return `<tr class="click" data-s="${esc(r.symbol)}">
+          return `<tr class="click" data-s="${esc(r.symbol)}" data-act="${r.action || ''}" ${sigFilter !== 'ALL' && r.action !== sigFilter ? 'style="display:none"' : ''}>
             <td><b>${esc(r.symbol.replace('.JK', ''))}</b><div class="muted small">${esc(r.name)}</div></td>
             <td data-k="${esc(r.symbol)}|p" data-v="${r.price ?? ''}">${fmt(r.price)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.price)}</div>` : ''}</td>
             <td data-k="${esc(r.symbol)}|c" data-v="${ch ?? ''}" class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
@@ -448,13 +448,13 @@ function applyFlash(root) {
     const prev = st[k];
     let dir = prev ? prev.d : 0;
     if (prev && prev.v !== v) dir = v > prev.v ? 1 : -1;
-    if (prev && prev.v !== v) el.classList.add(dir > 0 ? 'blink-up' : 'blink-down');
+    if (prev && prev.v !== v) { el.classList.add(dir > 0 ? 'blink-up' : 'blink-down'); el.addEventListener('animationend', () => el.classList.remove('blink-up', 'blink-down'), { once: true }); }
     if (dir) el.classList.add(dir > 0 ? 'tick-up' : 'tick-down');
     st[k] = { v, d: dir };
   });
   sessionStorage.setItem(FLASH_KEY, JSON.stringify(st));
 }
-let sigTimer = 0;
+let sigTimer = 0, sigFilter = 'ALL';
 
 async function viewDashboard() {
   const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
@@ -470,7 +470,17 @@ async function viewDashboard() {
     <div id="plan"></div>
     ${(lastCtx = cx && cx.context, '')}${contextStrip(cx)}
     <div id="sigtbl">${sigTableHtml(d)}</div>`;
-  const bindRows = () => document.querySelectorAll('#sigtbl tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+  const bindRows = () => {
+    document.querySelectorAll('#sigtbl tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+    // Ketuk Beli / Jual / Tunggu / dipantau: tabel hanya menampilkan pilihan itu (ketuk lagi = semua).
+    document.querySelectorAll('#sigtbl [data-sf]').forEach((b) => (b.onclick = () => {
+      sigFilter = sigFilter === b.dataset.sf ? 'ALL' : b.dataset.sf;
+      document.querySelectorAll('#sigtbl [data-sf]').forEach((o) => o.classList.toggle('sel', o.dataset.sf === sigFilter && sigFilter !== 'ALL'));
+      document.querySelectorAll('#sigtbl tr[data-act]').forEach((tr) => (tr.style.display = sigFilter === 'ALL' || tr.dataset.act === sigFilter ? '' : 'none'));
+      const tbl = document.querySelector('#sigtbl table');
+      if (tbl) tbl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+  };
   bindRows();
   applyFlash(document.getElementById('sigtbl'));
   if (d.market === 'CRYPTO') cryptoWords(document.getElementById('sig'));
@@ -706,6 +716,12 @@ async function viewGuide() {
   $app.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
 }
 
+/** Selagi belum ada sinyal live yang selesai: tampilkan hasil uji mesin (data lalu, tunda data, setelah biaya). */
+function testTable(rows, th) {
+  if (!rows || !rows.length) return '<p class="muted">Belum ada data: belum ada sinyal live yang selesai di pasar ini.</p>';
+  return `<p class="small muted" style="margin-top:0">Belum ada sinyal live yang selesai, jadi ditampilkan <b>hasil uji mesin</b> (riwayat ±60 hari, tunda data, setelah biaya). Diganti hasil live begitu ada.</p>
+    <div class="table-wrap"><table><thead><tr>${th}<th>Transaksi uji</th><th>Menang</th><th>Kena target</th><th>Total</th></tr></thead><tbody>${rows.map((x) => `<tr><td>${esc(x.key)}</td><td>${x.n}</td><td class="${x.winRate >= 50 ? 'up' : 'down'}">${fmt(x.winRate, 1)}%</td><td>${x.target}</td><td class="${x.totalPnl >= 0 ? 'up' : 'down'}">${sgn(x.totalPnl)}</td></tr>`).join('')}</tbody></table></div>`;
+}
 let accMarket = localStorage.getItem('jt_m_acc') || 'IDX';
 async function viewAccuracy() {
   $app.innerHTML = '<p class="muted">Memuat…</p>';
@@ -743,27 +759,27 @@ async function viewAccuracy() {
     <div class="card">${renderOnline(r.online || {}, null, accMarket)}</div>
     ${L.all.n < 30 ? `<p class="small muted">Baru ${L.all.n} sinyal selesai. Butuh minimal ±30–50 sinyal sebelum angka menang bisa dipercaya; sampai saat itu, anggap angka ini masih sangat kasar.</p>` : ''}
     <div class="grid g2">
-      <div class="card"><h2>Per minggu (tren)</h2>${L.byWeek.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Minggu mulai</th>')}<tbody>${L.byWeek.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
-      <div class="card"><h2>Per bulan</h2>${L.byMonth.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Bulan</th>')}<tbody>${L.byMonth.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per minggu (tren)</h2>${L.byWeek.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Minggu mulai</th>')}<tbody>${L.byWeek.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
+      <div class="card"><h2>Per bulan</h2>${L.byMonth.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Bulan</th>')}<tbody>${L.byMonth.slice(-12).reverse().map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
     </div>
     <div class="card"><h2>🕒 Belajar dari waktu & kondisi</h2><p class="small muted" style="margin:0">Hasil saran JTRADING sendiri dikelompokkan per jam bursa, hari, tahun, kondisi pasar, isu berita, kekompakan faktor, dan pola candle saat sinyal dibuat. Jam/hari yang sering gagal otomatis menurunkan nilai saham di kartu "Layak trading hari ini". Parameter lengkap dicatat untuk tiap sinyal baru sejak 7 Des 2026, jadi tabel kondisi baru terisi setelah ada sinyal baru yang selesai.</p></div>
     <div class="grid g2">
-      <div class="card"><h2>Per jam bursa</h2>${(L.byHour || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Jam</th>')}<tbody>${L.byHour.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
-      <div class="card"><h2>Per hari</h2>${(L.byWeekday || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Hari</th>')}<tbody>${L.byWeekday.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per jam bursa</h2>${(L.byHour || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Jam</th>')}<tbody>${L.byHour.map(liveRow).join('')}</tbody></table></div>` : testTable(r.testBreakdown && r.testBreakdown.byHour, '<th>Jam</th>')}</div>
+      <div class="card"><h2>Per hari</h2>${(L.byWeekday || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Hari</th>')}<tbody>${L.byWeekday.map(liveRow).join('')}</tbody></table></div>` : testTable(r.testBreakdown && r.testBreakdown.byWeekday, '<th>Hari</th>')}</div>
     </div>
     <div class="grid g2">
-      <div class="card"><h2>Per tahun</h2>${(L.byYear || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Tahun</th>')}<tbody>${L.byYear.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
-      <div class="card"><h2>Per kondisi pasar</h2>${(L.byRegime || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Kondisi</th>')}<tbody>${L.byRegime.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per tahun</h2>${(L.byYear || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Tahun</th>')}<tbody>${L.byYear.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
+      <div class="card"><h2>Per kondisi pasar</h2>${(L.byRegime || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Kondisi</th>')}<tbody>${L.byRegime.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
     </div>
     <div class="grid g2">
-      <div class="card"><h2>Per isu berita lokal & global</h2>${(L.byEvent || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Isu</th>')}<tbody>${L.byEvent.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
-      <div class="card"><h2>Per kekompakan faktor</h2>${(L.byAgreement || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Faktor searah</th>')}<tbody>${L.byAgreement.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per isu berita lokal & global</h2>${(L.byEvent || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Isu</th>')}<tbody>${L.byEvent.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
+      <div class="card"><h2>Per kekompakan faktor</h2>${(L.byAgreement || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Faktor searah</th>')}<tbody>${L.byAgreement.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
     </div>
     <div class="grid g2">
-      <div class="card"><h2>Per pola candle harian</h2>${(L.byPattern || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Pola</th>')}<tbody>${L.byPattern.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per pola candle harian</h2>${(L.byPattern || []).length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Pola</th>')}<tbody>${L.byPattern.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
     </div>
     <div class="grid g2">
-      <div class="card"><h2>Per saham</h2>${L.bySymbol.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Saham</th>')}<tbody>${L.bySymbol.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}</div>
+      <div class="card"><h2>Per saham</h2>${L.bySymbol.length ? `<div class="table-wrap"><table>${LIVE_HEAD.replace('<th></th>', '<th>Saham</th>')}<tbody>${L.bySymbol.map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data: kolom ini terisi dari sinyal live yang sudah selesai (kena target, stop, atau kedaluwarsa).</p>'}</div>
       <div class="card"><h2>Per tingkat keyakinan & bobot</h2>${L.byConfidence.length || L.byLearned.length ? `<div class="table-wrap"><table>${LIVE_HEAD}<tbody>${L.byConfidence.concat(L.byLearned).map(liveRow).join('')}</tbody></table></div>` : '<p class="muted">Belum ada data.</p>'}
       <p class="muted small">Jika sinyal "tinggi" tidak lebih sering menang daripada "rendah", berarti tingkat keyakinan belum berguna dan jangan diandalkan.</p></div>
     </div>
@@ -979,11 +995,21 @@ async function renderToday(market) {
     <p class="small muted" style="margin-top:0">Kesimpulan dari semua parameter mesin per saham: sinyal & kekompakan faktor, candlestick harian, tren, RSI, aliran dana, asing, kondisi pasar 20 tahun, isu berita lokal & global, uji 60 hari (dengan tunda data), rekam jejak live, dan hasil sinyal JTRADING di jam & hari yang sama.</p>
     <p class="small" style="margin:4px 0">${idx ? esc(idx) + ' · ' : ''}${c.vix ? 'VIX ' + fmt(c.vix.price) + ' · ' : ''}Isu berita: <b class="${er && er.level === 'tinggi' ? 'down' : ''}">${esc(er ? er.level : '–')}</b>${er && er.topics && er.topics.length ? ' (' + esc(er.topics.join(', ')) + ')' : ''}
       · ${esc(t.slot.label)}: ${t.slot.n ? `menang ${t.slot.winRate}% dari ${t.slot.n}` : 'belum ada riwayat'} · ${esc(t.weekday.label)}: ${t.weekday.n ? `menang ${t.weekday.winRate}% dari ${t.weekday.n}` : 'belum ada riwayat'}</p>
-    <div class="grid g4" style="margin:8px 0"><div class="stat"><span class="muted small">✅ Layak</span><b class="up">${cnt.LAYAK}</b></div><div class="stat"><span class="muted small">👀 Pantau</span><b>${cnt.PANTAU}</b></div><div class="stat"><span class="muted small">⛔ Hindari</span><b class="down">${cnt.HINDARI}</b></div><div class="stat"><span class="muted small">Dinilai</span><b>${t.items.length}</b></div></div>
+    <div class="grid g4" style="margin:8px 0"><div class="stat click" data-tv="LAYAK"><span class="muted small">✅ Layak ›</span><b class="up">${cnt.LAYAK}</b></div><div class="stat click" data-tv="PANTAU"><span class="muted small">👀 Pantau ›</span><b>${cnt.PANTAU}</b></div><div class="stat click" data-tv="HINDARI"><span class="muted small">⛔ Hindari ›</span><b class="down">${cnt.HINDARI}</b></div><div class="stat click" data-tv="ALL"><span class="muted small">Dinilai ›</span><b>${t.items.length}</b></div></div>
+    <div id="todaylist"></div>
     ${top.length ? `<div class="grid g2">${top.map(card).join('')}</div>` : '<p class="muted">⏸️ <b>Belum ada saham yang layak</b> menurut semua parameter. Tidak membeli juga keputusan yang baik.</p>'}
     ${watch.length ? `<details style="margin-top:8px"><summary class="small">👀 Pantau (${cnt.PANTAU})</summary><div class="grid g2" style="margin-top:8px">${watch.map(card).join('')}</div></details>` : ''}
     <p class="warn small" style="margin-bottom:0">"Layak" bukan jaminan untung. Sejauh ini sinyal live belum terbukti menang (lihat Akurasi). Tetap pakai stop-loss dan risiko maks. 1–2% modal per transaksi.</p>
   </div>`;
+  // Ketuk kartu ringkasan: tampilkan daftar sesuai pilihan langsung di bawahnya.
+  const VLBL = { LAYAK: '✅ Layak', PANTAU: '👀 Pantau', HINDARI: '⛔ Hindari', ALL: 'Semua yang dinilai' };
+  el.querySelectorAll('[data-tv]').forEach((b) => (b.onclick = () => {
+    const v = b.dataset.tv, box = el.querySelector('#todaylist');
+    const list = t.items.filter((x) => v === 'ALL' || x.verdict === v);
+    el.querySelectorAll('[data-tv]').forEach((o) => o.classList.toggle('sel', o === b));
+    box.innerHTML = `<div class="card" style="margin:0 0 8px"><h3 style="margin-top:0">${VLBL[v]} (${list.length})</h3>${list.length ? `<div class="grid g2">${list.map(card).join('')}</div>` : '<p class="muted small">Tidak ada untuk pilihan ini saat ini.</p>'}</div>`;
+    box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
 }
 
 async function renderBuyPlan(d) {

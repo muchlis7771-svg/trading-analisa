@@ -14,6 +14,7 @@ import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
 import { calibrate } from '../src/analysis/calibrate.ts';
 import { METHOD_IDS, stat, testEnsemble, testMethod, type MethodId, type MTrade } from '../src/analysis/methods.ts';
 import { targetStats } from '../src/analysis/targets.ts';
+import { exchangeSlot, WEEKDAYS } from '../src/analysis/today.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
 const out = process.argv[2] ?? 'latest.json';
@@ -213,6 +214,19 @@ try {
       }
       if (train.length + test.length < 40) continue;
       calibration[h][m] = calibrate(train, test);
+      if (h === 'day') {
+        // Hasil uji per jam & per hari (dipakai halaman Akurasi selagi hasil live belum ada).
+        const grp = (key: (x: any) => string) => {
+          const g = new Map<string, number[]>();
+          for (const x of [...train, ...test]) { const k = key(x); const a = g.get(k) ?? [0, 0, 0, 0]; a[0]++; if (x.pnl > 0) a[1]++; if (x.target) a[2]++; a[3] += x.pnl; g.set(k, a); }
+          return [...g.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, a]) => ({ key: k, n: a[0], winRate: Math.round((a[1] / a[0]) * 1000) / 10, target: a[2], totalPnl: Math.round(a[3] * 100) / 100 }));
+        };
+        calibration.breakdown ??= {};
+        calibration.breakdown[m] = {
+          byHour: grp((x) => String(exchangeSlot(x.ts, m).hour).padStart(2, '0') + '.00'),
+          byWeekday: grp((x) => exchangeSlot(x.ts, m).weekday + ' ' + WEEKDAYS[exchangeSlot(x.ts, m).weekday]).map((r) => ({ ...r, key: r.key.slice(2) })),
+        };
+      }
       console.log(`PELUANG ${h} ${m}: ` + calibration[h][m].map((b: any) => `skor ${b.min}..${b.max}: uji ${b.n}x menang ${b.winRate}% (latih ${b.trainN}x ${b.trainWin}%) rata² ${b.exp}%`).join(' | '));
     }
   }

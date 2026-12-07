@@ -119,6 +119,9 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       const cb = (arr: any) => (Array.isArray(arr) ? arr.slice(0, 12).map((b: any) => ({ min: num(b.min), max: num(b.max), n: num(b.n), winRate: num(b.winRate), targetRate: num(b.targetRate), exp: num(b.exp), trainN: num(b.trainN), trainWin: num(b.trainWin) })) : null);
       const cal: any = { trainedAt: j.trainedAt };
       for (const h of ['day', 'hour']) { cal[h] = {}; for (const m of ['IDX', 'US', 'CRYPTO']) cal[h][m] = cb(j.calibration?.[h]?.[m]); }
+      const rows = (a: any) => (Array.isArray(a) ? a.slice(0, 30).map((r: any) => ({ key: String(r.key).slice(0, 16), n: num(r.n), winRate: num(r.winRate), target: num(r.target), totalPnl: num(r.totalPnl) })) : []);
+      cal.breakdown = {};
+      for (const m of ['IDX', 'US', 'CRYPTO']) { const b = j.calibration?.breakdown?.[m]; if (b) cal.breakdown[m] = { byHour: rows(b.byHour), byWeekday: rows(b.byWeekday) }; }
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('calibration', ?, ?)").bind(JSON.stringify(cal), nowSec()));
     }
     if (j.targets && typeof j.targets === 'object') {

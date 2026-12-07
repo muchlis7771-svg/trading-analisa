@@ -514,6 +514,7 @@ route('GET', '/api/learning', async (req, env, ctx) => {
     runs: runs.results,
     online: Object.fromEntries(await loadOnline(env, sym ? [sym, marketOf(sym)] : ['IDX', 'US', 'CRYPTO', ...lw.results.map((r: any) => r.symbol)])),
     market: mk,
+    testBreakdown: mk ? await (async () => { const c = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>(); try { return c ? JSON.parse(c.data)?.breakdown?.[mk] ?? null : null; } catch { return null; } })() : null,
     marketTest: mk ? await (async () => {
       const ef = await env.DB.prepare("SELECT data, updated_at FROM market_context WHERE key = 'entry_filters'").first<{ data: string; updated_at: number }>();
       try { const t = ef ? JSON.parse(ef.data)?.[mk]?.test : null; return t ? { standard: t.standard ?? null, at: ef!.updated_at } : null; } catch { return null; }

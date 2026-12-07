@@ -79,11 +79,17 @@ a.btn.ghost-link { background: var(--panel2); color: var(--text); }
 .pay-info { background: var(--panel2); border-radius: 10px; padding: 12px; margin: 10px 0; font-size: 14px; white-space: normal; }
 .plan-card button { margin-top: 8px; }
 
-/* Nilai live: kedip hijau saat naik, merah saat turun; warna bertahan sampai berubah lagi */
-.tick-up { color: var(--buy) !important; }
-.tick-down { color: var(--sell) !important; }
+/* Nilai live: berdenyut pelan terus-menerus (hijau = terakhir naik, merah = terakhir turun),
+   berkedip cepat beberapa detik tepat setelah nilainya berubah. */
+.tick-up { color: var(--buy) !important; animation: pulseUp 2.4s ease-in-out infinite; border-radius: 6px; }
+.tick-down { color: var(--sell) !important; animation: pulseDown 2.4s ease-in-out infinite; border-radius: 6px; }
 .tick-up b, .tick-down b { color: inherit !important; }
-@keyframes blinkUp { 0%, 50% { background: rgba(34, 197, 94, 0.35); } 25%, 75% { background: transparent; } 100% { background: rgba(34, 197, 94, 0.12); } }
-@keyframes blinkDown { 0%, 50% { background: rgba(239, 68, 68, 0.35); } 25%, 75% { background: transparent; } 100% { background: rgba(239, 68, 68, 0.12); } }
-.blink-up { animation: blinkUp 1.6s ease-in-out 2; border-radius: 6px; }
-.blink-down { animation: blinkDown 1.6s ease-in-out 2; border-radius: 6px; }
+@keyframes pulseUp { 0%, 100% { background: rgba(34, 197, 94, 0.04); } 50% { background: rgba(34, 197, 94, 0.22); } }
+@keyframes pulseDown { 0%, 100% { background: rgba(239, 68, 68, 0.04); } 50% { background: rgba(239, 68, 68, 0.22); } }
+@keyframes blinkUp { 0%, 100% { background: rgba(34, 197, 94, 0.55); } 50% { background: transparent; } }
+@keyframes blinkDown { 0%, 100% { background: rgba(239, 68, 68, 0.55); } 50% { background: transparent; } }
+.blink-up { animation: blinkUp 0.35s linear 10 !important; border-radius: 6px; }
+.blink-down { animation: blinkDown 0.35s linear 10 !important; border-radius: 6px; }
+.stat.click { cursor: pointer; }
+.stat.sel { outline: 2px solid var(--accent, #3b82f6); }
+@media (prefers-reduced-motion: reduce) { .tick-up, .tick-down, .blink-up, .blink-down { animation: none !important; } }
