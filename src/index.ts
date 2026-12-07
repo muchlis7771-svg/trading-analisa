@@ -8,6 +8,7 @@ import { runScanner, UNIVERSE } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { combineWeights } from './analysis/online.ts';
+import { bayes, smoothSeries, smoothTrend } from './analysis/smooth.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
@@ -541,7 +542,10 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     for (const r of c.results) { const e = get(r.k); e.changes += r.n; if (r.kind === 'live') e.live += r.n; }
     for (const r of l.results) { const e = get(r.k); e.runs += r.n; e.accepted += r.acc ?? 0; e.iq = r.iq == null ? null : Math.round(r.iq * 10) / 10; }
     for (const r of o.results) { const e = get(r.k); e.outcomes += r.n; e.right += r.up ?? 0; }
-    return [...map.values()].sort((a, b) => (a.k < b.k ? 1 : -1)).slice(0, n);
+    const rows = [...map.values()].sort((a, b) => (a.k < b.k ? 1 : -1)).slice(0, n);
+    const sm = smoothSeries(rows);
+    rows.forEach((r, i) => { r.iqRaw = r.iq; r.iq = sm[i]; });
+    return rows;
   };
   const [changes, minute, hour, day, week, month, lw, onl, syms, lastSig, outs, runs2] = await Promise.all([
     env.DB.prepare(`SELECT id, at, scope, kind, title, before, after, result FROM algo_changes ${scopeSql} ORDER BY at DESC, id DESC LIMIT 80`).bind(...sb).all<any>(),
@@ -555,20 +559,18 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     env.DB.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE active = 1 ${mk ? 'AND market = ?' : ''}`).bind(...(mk ? [mk] : [])).first<{ n: number }>(),
     env.DB.prepare(`SELECT COUNT(*) AS n, MAX(g.generated_at) AS last FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE g.generated_at > ? ${mk ? 'AND s.market = ?' : ''}`).bind(nowSec() - 3600, ...(mk ? [mk] : [])).first<{ n: number; last: number }>(),
     env.DB.prepare(`SELECT h.symbol, CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END AS ok FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.closed_at > ? ${mk ? 'AND s.market = ?' : ''} ORDER BY h.closed_at`).bind(nowSec() - 365 * 86400, ...(mk ? [mk] : [])).all<{ symbol: string; ok: number }>(),
-    env.DB.prepare(`SELECT symbol, iq, rn FROM (SELECT symbol, CASE WHEN accepted = 1 THEN new_win ELSE base_win END AS iq, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY id DESC) AS rn FROM learning_runs) WHERE rn <= 2`).all<{ symbol: string; iq: number | null; rn: number }>(),
+    env.DB.prepare(`SELECT symbol, iq, rn FROM (SELECT symbol, CASE WHEN accepted = 1 THEN new_win ELSE base_win END AS iq, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY id DESC) AS rn FROM learning_runs) WHERE rn <= 6`).all<{ symbol: string; iq: number | null; rn: number }>(),
   ]);
-  // Perubahan kecerdasan live: % arah benar pada separuh sinyal terbaru dibanding separuh sebelumnya (maks 20 vs 20).
-  const liveTrend = (oks: number[]) => {
-    if (oks.length < 4) return { n: oks.length, now: oks.length ? Math.round((oks.reduce((a, b) => a + b, 0) / oks.length) * 1000) / 10 : null, prev: null, delta: null };
-    const h = Math.min(20, Math.floor(oks.length / 2));
-    const a = oks.slice(-h), b = oks.slice(-2 * h, -h);
-    const pc = (x: number[]) => Math.round((x.reduce((s, v) => s + v, 0) / x.length) * 1000) / 10;
-    return { n: oks.length, now: pc(a), prev: pc(b), delta: Math.round((pc(a) - pc(b)) * 10) / 10, window: h };
-  };
+  // Perubahan kecerdasan live yang dihaluskan (rata-rata Bayes): skor sekarang vs sebelum 10 sinyal terakhir.
+  const liveTrend = (oks: number[]) => smoothTrend(oks, 10);
   const bySym = new Map<string, number[]>();
   for (const o of outs.results) (bySym.get(o.symbol) ?? bySym.set(o.symbol, []).get(o.symbol)!).push(o.ok);
+  // Per aset: rata-rata 3 latihan terakhir vs 3 sebelumnya (bukan 1 vs 1), supaya tidak melonjak tajam.
   const runIq = new Map<string, { now: number | null; prev: number | null }>();
-  for (const r of runs2.results) { const e = runIq.get(r.symbol) ?? { now: null, prev: null }; if (r.rn === 1) e.now = r.iq; else e.prev = r.iq; runIq.set(r.symbol, e); }
+  const acc = new Map<string, { a: number[]; b: number[] }>();
+  for (const r of runs2.results) { if (r.iq == null) continue; const e = acc.get(r.symbol) ?? { a: [], b: [] }; (r.rn <= 3 ? e.a : e.b).push(r.iq); acc.set(r.symbol, e); }
+  const avg = (x: number[]) => (x.length ? x.reduce((p, v) => p + v, 0) / x.length : null);
+  for (const [k, e] of acc) runIq.set(k, { now: avg(e.a), prev: e.b.length ? avg(e.b) : null });
   const online = new Map(onl.results.map((r) => [r.scope, { adj: JSON.parse(r.adj || '{}'), n: r.n, wins: r.wins, pnl: r.pnl, last: r.last, at: r.updated_at }]));
   const profiles = lw.results.map((r) => {
     const st = (() => { try { return JSON.parse(r.stats || '{}'); } catch { return {}; } })();
@@ -633,7 +635,7 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
     const n = list.length;
     const dir = list.filter((r) => r.move > 0).length, win = list.filter((r) => r.pnl > 0).length;
     return {
-      n, direction: n ? Math.round((dir / n) * 1000) / 10 : null, profit: n ? Math.round((win / n) * 1000) / 10 : null,
+      n, direction: bayes(dir, n), directionRaw: n ? Math.round((dir / n) * 1000) / 10 : null, profit: bayes(win, n), profitRaw: n ? Math.round((win / n) * 1000) / 10 : null,
       target: list.filter((r) => r.outcome === 'target').length,
       avgMove: n ? Math.round((list.reduce((a, r) => a + r.move, 0) / n) * 100) / 100 : null,
       pnl: Math.round(list.reduce((a, r) => a + r.pnl, 0) * 100) / 100,
@@ -650,6 +652,7 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
   return json({
     live: sum(rows),
     last20: sum(rows.slice(-20)),
+    trend: smoothTrend(rows.map((r) => (r.move > 0 ? 1 : 0)), 10),
     byMarket: { IDX: sum(rows.filter((r) => r.market === 'IDX')), US: sum(rows.filter((r) => r.market === 'US')), CRYPTO: sum(rows.filter((r) => r.market === 'CRYPTO')) },
     byDay: [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14).map(([d, l]) => ({ day: d, ...sum(l) })),
     open: { n: openRows.length, rightSoFar: openRows.filter((r) => r.move > 0).length, avgMove: openRows.length ? Math.round((openRows.reduce((a, r) => a + r.move, 0) / openRows.length) * 100) / 100 : null, at: nowSec() },

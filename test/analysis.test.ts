@@ -432,3 +432,16 @@ test('evolusi: catat bobot & parameter yang berubah', () => {
   const m = marketChanges({ risk: r }, { risk: { ...r, rewardRisk: 1.2 } });
   assert.equal(m.length, 1); assert.ok(m[0].before!.includes('target (×risiko): 1.5') && m[0].after!.includes('1.2'));
 });
+
+import { bayes, smoothSeries, smoothTrend } from '../src/analysis/smooth.ts';
+test('kecerdasan dihaluskan: 1–2 sinyal tidak membuat lonjakan tajam, tetap jujur', () => {
+  assert.equal(bayes(1, 1), 52.4); // 1 benar dari 1: bukan 100%
+  assert.equal(bayes(0, 2), 45.5);
+  assert.equal(bayes(80, 100), 75); // data banyak -> dekat angka nyata 80%
+  const t = smoothTrend([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+  assert.ok(Math.abs(t.delta!) < 5);
+  const bad = smoothTrend([1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
+  assert.ok(bad.delta! < 0); // turun tetap ditampilkan turun
+  const s = smoothSeries([{ iq: 20, runs: 3 }, { iq: 45, runs: 100 }, { iq: 44, runs: 100 }]);
+  assert.ok(s[0]! > 40 && s[0]! < 45); // periode dengan 3 aset tidak membuat anjlok 25 poin
+});
