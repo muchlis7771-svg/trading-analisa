@@ -109,6 +109,7 @@ async function router() {
       me = null;
       if (/^#?\/?$/.test(h)) {
         renderNav();
+        trackVisit();
         return viewLanding();
       }
       location.hash = '#/login';
@@ -116,6 +117,7 @@ async function router() {
     }
   }
   renderNav();
+  trackVisit();
   for (const [re, fn] of routes) {
     const m = h.match(re);
     if (m) {
@@ -134,7 +136,26 @@ async function router() {
   }
   $app.innerHTML = '<p class="center muted">Halaman tidak ditemukan</p>';
 }
+// Sumber kunjungan: ?ref=lynkid / ?ref=hometech di link, atau situs asal (dicatat sekali per kunjungan).
+const visitRef = new URLSearchParams(location.search).get('ref') || document.referrer || '';
 if (/^\/(daftar|register)\/?$/i.test(location.pathname)) history.replaceState(null, '', '/#/register');
+else if (location.search) history.replaceState(null, '', '/' + location.hash);
+let lastVisit = { k: '', at: 0 }, refSent = false;
+function trackVisit() {
+  try {
+    let vid = localStorage.getItem('jt_vid');
+    if (!vid) { vid = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('jt_vid', vid); }
+    const h = location.hash || '#/';
+    const m = h.match(/^#\/stock\/(.+)$/);
+    const path = m ? '#/stock' : h === '#/' || h === '#' ? (me ? '#/ (dashboard)' : '#/ (beranda)') : h.split('?')[0].slice(0, 30);
+    const k = path + (m ? m[1] : '');
+    if (k === lastVisit.k && Date.now() - lastVisit.at < 30000) return;
+    lastVisit = { k, at: Date.now() };
+    fetch('/api/public/visit', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', keepalive: true,
+      body: JSON.stringify({ vid, path, detail: m ? decodeURIComponent(m[1]) : null, ref: refSent ? '' : visitRef, screen: screen.width + 'x' + screen.height }) }).catch(() => {});
+    refSent = true;
+  } catch { /* monitoring opsional */ }
+}
 window.addEventListener('hashchange', router);
 window.addEventListener('DOMContentLoaded', router);
 
@@ -239,7 +260,8 @@ function viewAuth(mode) {
       <p><button style="width:100%" id="go">${reg ? '🚀 Buat akun gratis' : 'Masuk'}</button></p>
     </form>
     <p class="muted small center">${reg ? 'Sudah punya akun? <a href="#/login">Masuk</a>' : 'Belum punya akun? <a href="#/register">Daftar gratis</a>'}</p>
-    <p class="muted small center">Sekali masuk, Anda tetap login selama 30 hari di perangkat ini.</p></div>`;
+    <p class="muted small center">Sekali masuk, Anda tetap login selama 30 hari di perangkat ini.</p>
+    ${reg ? '<p class="muted small center" style="font-size:11px">🔒 Privasi: kami mencatat halaman yang dibuka, jenis perangkat/browser, dan perkiraan kota/negara untuk statistik penggunaan. Alamat IP tidak disimpan dan data tidak dijual.</p>' : ''}</div>`;
   $app.innerHTML = reg ? regLayout(formCard) : formCard;
   if (reg) loadRegStats();
   $app.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => (location.hash = '#/' + b.dataset.go)));
@@ -1516,6 +1538,45 @@ async function viewWatchlist() {
 }
 
 // ===== Headadmin =====
+// ===== Monitoring pengunjung & penggunaan (khusus headadmin) =====
+const PATH_LABEL = { '#/ (beranda)': 'Beranda publik', '#/register': 'Halaman daftar', '#/login': 'Halaman masuk', '#/ (dashboard)': 'Dashboard', '#/stock': 'Detail saham', '#/scanner': 'Pemindai', '#/akurasi': 'Akurasi', '#/panduan': 'Panduan', '#/watchlist': 'Watchlist', '#/admin': 'Headadmin' };
+async function renderVisitors(days) {
+  const el = document.getElementById('visitors');
+  if (!el) return;
+  let v;
+  try { v = await api('/admin/visitors?days=' + days); } catch (e) { el.innerHTML = `<p class="muted small">Data pengunjung gagal dimuat: ${esc(e.message)}</p>`; return; }
+  const t = v.total || { views: 0, visitors: 0, users: 0 };
+  const tbl = (title, rows, label = (k) => k) => `<div class="card" style="margin:0"><h2>${title}</h2>${rows.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>Pengunjung</th><th>Dibuka</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(label(r.k ?? '–'))}</td><td>${r.visitors}</td><td>${r.views}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted small">Belum ada data.</p>'}</div>`;
+  const conv = v.funnel.registerPage ? Math.round((v.funnel.newUsers / v.funnel.registerPage) * 100) : null;
+  el.innerHTML = `<div class="card">
+    <h2 style="margin-top:0">👥 Pengunjung & penggunaan <span class="pill">khusus headadmin</span></h2>
+    <div class="tabs">${[1, 7, 30, 90].map((d) => `<button class="${d === days ? '' : 'ghost'}" data-vd="${d}">${d === 1 ? 'Hari ini' : d + ' hari'}</button>`).join('')}</div>
+    <div class="grid g4" style="margin-bottom:12px">
+      <div class="stat"><span class="muted small">Pengunjung unik</span><b>${t.visitors}</b></div>
+      <div class="stat"><span class="muted small">Halaman dibuka</span><b>${t.views}</b></div>
+      <div class="stat"><span class="muted small">Buka halaman daftar → akun baru</span><b>${v.funnel.registerPage} → ${v.funnel.newUsers}</b><span class="small muted">${conv === null ? '' : 'konversi ±' + conv + '%'}</span></div>
+      <div class="stat"><span class="muted small">User login yang aktif</span><b>${t.users}</b></div>
+    </div>
+    <div class="grid g3" style="margin-bottom:12px">
+      ${tbl('📅 Per hari', v.byDay)}
+      ${tbl('🧭 Halaman & fitur dipakai', v.byPath, (k) => PATH_LABEL[k] || k)}
+      ${tbl('🔗 Sumber link', v.byRef)}
+    </div>
+    <div class="grid g3" style="margin-bottom:12px">
+      ${tbl('📱 Perangkat', v.byDevice)}
+      ${tbl('💻 Sistem & browser', v.byOs.map((r) => ({ ...r })).concat(v.byBrowser))}
+      ${tbl('📍 Kota', v.byCity)}
+    </div>
+    <div class="grid g3" style="margin-bottom:12px">
+      ${tbl('🌍 Negara', v.byCountry)}
+      ${tbl('📈 Saham paling sering dibuka', v.byStock, (k) => k.replace('.JK', ''))}
+    </div>
+    <details><summary class="small">Kunjungan terbaru (${v.recent.length})</summary><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Pengunjung</th><th>Halaman</th><th>Perangkat</th><th>Lokasi</th><th>Sumber</th></tr></thead><tbody>${v.recent.map((r) => `<tr><td class="small">${esc(new Date(r.at * 1000).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }))}</td><td class="small">${r.email ? esc(r.email) : 'Tamu #' + esc(r.vid.slice(-5))}</td><td class="small">${esc(PATH_LABEL[r.path] || r.path)}${r.detail ? ' · ' + esc(r.detail.replace('.JK', '')) : ''}</td><td class="small">${esc(r.device || '')}<div class="muted">${esc(r.os || '')} · ${esc(r.browser || '')}</div></td><td class="small">${esc([r.city, r.region, r.country].filter(Boolean).join(', ') || '–')}</td><td class="small">${esc(r.ref || '–')}</td></tr>`).join('')}</tbody></table></div></details>
+    <p class="small muted" style="margin-bottom:0">Lokasi adalah perkiraan kota dari jaringan (bukan alamat rumah/GPS); alamat IP tidak disimpan. Bot dan pratinjau link (WhatsApp, Telegram) tidak dihitung. Tip: pakai link dengan sumber, mis. <b>…/daftar?ref=lynkid</b> atau <b>…/daftar?ref=hometech</b>, agar terlihat asal pengunjung.</p>
+  </div>`;
+  el.querySelectorAll('[data-vd]').forEach((b) => (b.onclick = () => renderVisitors(Number(b.dataset.vd))));
+}
+
 // ===== Skor kecerdasan JTRADING (khusus headadmin) =====
 async function renderIntelligence() {
   const el = document.getElementById('iq');
@@ -1557,7 +1618,8 @@ async function viewAdmin() {
   const cnt = (st) => (stats.users.find((u) => u.status === st) || { n: 0 }).n;
   const planOpts = pl.plans.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)} (${rupiah(p.price_idr)}/${p.duration_days} hr)</option>`).join('');
   setTimeout(renderIntelligence, 0);
-  $app.innerHTML = `<h1>Dashboard Headadmin</h1><div id="iq"><p class="muted small">Menghitung skor kecerdasan JTRADING…</p></div>
+  setTimeout(() => renderVisitors(7), 0);
+  $app.innerHTML = `<h1>Dashboard Headadmin</h1><div id="iq"><p class="muted small">Menghitung skor kecerdasan JTRADING…</p></div><div id="visitors"></div>
     <div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">User aktif</span><b>${cnt('active')}</b></div>
       <div class="stat"><span class="muted small">Menunggu aktivasi</span><b class="${cnt('pending') ? 'down' : ''}">${cnt('pending')}</b></div>

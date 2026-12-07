@@ -642,6 +642,60 @@ route('POST', '/api/admin/analyze/:symbol', async (_req, env, ctx, p) => {
   const s = await symbolRow(env, p.symbol);
   return json(await analyzeSymbol(env, s));
 });
+// ---------- Monitoring pengunjung (tanpa IP) ----------
+function parseUA(ua: string) {
+  const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iOS' : /Windows/i.test(ua) ? 'Windows' : /Mac OS/i.test(ua) ? 'Mac' : /CrOS/i.test(ua) ? 'ChromeOS' : /Linux/i.test(ua) ? 'Linux' : 'Lainnya';
+  const browser = /; wv\)|JTRADING/i.test(ua) ? 'Aplikasi JTRADING' : /Edg\//i.test(ua) ? 'Edge' : /OPR\/|Opera/i.test(ua) ? 'Opera' : /SamsungBrowser/i.test(ua) ? 'Samsung Internet' : /Chrome\//i.test(ua) ? 'Chrome' : /Firefox\//i.test(ua) ? 'Firefox' : /Safari\//i.test(ua) ? 'Safari' : 'Lainnya';
+  const device = /iPad|Tablet/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua)) ? 'Tablet' : /Mobi|Android|iPhone/i.test(ua) ? 'HP' : 'Komputer';
+  // Merek/model HP Android bila tersedia di user-agent (mis. "SM-A515F", "Redmi Note 9").
+  const m = ua.match(/Android [\d.]+; (?:[a-z]{2}-[a-z]{2}; )?([^;)]+?)(?: Build|\))/i);
+  const model = m && !/^K$/.test(m[1].trim()) ? m[1].trim().slice(0, 40) : null;
+  return { os, browser, device: model ? `${device} · ${model}` : device };
+}
+const BOT = /bot|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|telegram|headless|lighthouse|curl|python|firecrawl/i;
+
+route('POST', '/api/public/visit', async (req, env, ctx) => {
+  const ua = req.headers.get('User-Agent') ?? '';
+  if (BOT.test(ua)) return json({ ok: true });
+  const b = await body<any>(req).catch(() => ({}));
+  const vid = String(b?.vid ?? '').replace(/[^a-z0-9]/gi, '').slice(0, 24);
+  const path = String(b?.path ?? '').slice(0, 40);
+  if (!vid || !path) return json({ ok: true });
+  const cf = (req as any).cf ?? {};
+  const u = parseUA(ua);
+  let ref = String(b?.ref ?? '').slice(0, 60);
+  try { if (/^https?:/.test(ref)) ref = new URL(ref).hostname.replace(/^www\./, ''); } catch { ref = ''; }
+  if (ref && /muchlis7771\.workers\.dev$/.test(ref) && ref.startsWith('trading-analisa')) ref = '';
+  await env.DB.prepare(
+    'INSERT INTO visits (at, vid, user_id, path, detail, os, browser, device, country, region, city, ref, screen) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+  ).bind(nowSec(), vid, ctx?.user.id ?? null, path, String(b?.detail ?? '').slice(0, 30) || null, u.os, u.browser, u.device,
+    String(cf.country ?? ''), String(cf.region ?? ''), String(cf.city ?? ''), ref || null, String(b?.screen ?? '').slice(0, 12) || null).run();
+  return json({ ok: true });
+});
+
+route('GET', '/api/admin/visitors', async (req, env, ctx) => {
+  requireAdmin(ctx);
+  const days = Math.min(90, Math.max(1, Number(new URL(req.url).searchParams.get('days')) || 7));
+  const since = nowSec() - days * 86400;
+  const q = (sql: string) => env.DB.prepare(sql).bind(since).all<any>().then((r) => r.results);
+  const grp = (col: string, extra = '') => q(`SELECT ${col} AS k, COUNT(*) AS views, COUNT(DISTINCT vid) AS visitors FROM visits WHERE at > ? ${extra} GROUP BY 1 ORDER BY visitors DESC, views DESC LIMIT 15`);
+  const [tot, byDay, byPath, byDevice, byOs, byBrowser, byCity, byCountry, byRef, byStock, recent, reg, newUsers] = await Promise.all([
+    q('SELECT COUNT(*) AS views, COUNT(DISTINCT vid) AS visitors, COUNT(DISTINCT user_id) AS users FROM visits WHERE at > ?'),
+    q("SELECT date(at + 28800, 'unixepoch') AS k, COUNT(*) AS views, COUNT(DISTINCT vid) AS visitors FROM visits WHERE at > ? GROUP BY 1 ORDER BY 1 DESC"),
+    grp('path'), grp('device'), grp('os'), grp('browser'),
+    grp("COALESCE(NULLIF(city,''),'?') || ', ' || COALESCE(NULLIF(country,''),'?')"),
+    grp("COALESCE(NULLIF(country,''),'?')"),
+    grp("COALESCE(ref,'langsung / tidak diketahui')"),
+    grp('detail', "AND path = '#/stock' AND detail IS NOT NULL"),
+    q(`SELECT v.at, v.vid, v.path, v.detail, v.os, v.browser, v.device, v.city, v.region, v.country, v.ref, u.email FROM visits v LEFT JOIN users u ON u.id = v.user_id WHERE v.at > ? ORDER BY v.id DESC LIMIT 60`),
+    q("SELECT COUNT(DISTINCT vid) AS n FROM visits WHERE at > ? AND path = '#/register'"),
+    q("SELECT COUNT(*) AS n FROM users WHERE created_at > datetime(?, 'unixepoch')"),
+  ]);
+  // Bersihkan data lama (>180 hari) sesekali agar database tetap kecil.
+  if (Math.random() < 0.1) await env.DB.prepare('DELETE FROM visits WHERE at < ?').bind(nowSec() - 180 * 86400).run();
+  return json({ days, total: tot[0], byDay, byPath, byDevice, byOs, byBrowser, byCity, byCountry, byRef, byStock, recent, funnel: { registerPage: reg[0]?.n ?? 0, newUsers: newUsers[0]?.n ?? 0 } });
+});
+
 route('GET', '/api/admin/stats', async (_req, env, ctx) => {
   requireAdmin(ctx);
   const [users, lic, revenue, acc, audits, activity] = await Promise.all([
