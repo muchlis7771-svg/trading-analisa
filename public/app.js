@@ -321,6 +321,7 @@ function viewAuth(mode) {
 // Teks kartu ditulis untuk saham; di tab Kripto ganti istilahnya (termasuk kartu yang dimuat belakangan).
 const CRYPTO_WORDS = [
   ['Data harga tertunda ±10–15 menit.', 'Harga kripto hampir real-time (dicek ulang ±tiap 4 menit).'],
+  ['Harga gratis tertunda ±10–15 menit', 'Harga kripto hampir real-time'],
   ['data tertunda ±10–15 menit', 'data ±4 menit'],
   ['dengan tunda data', 'dengan jeda data'],
   ['uji 60 hari', 'uji 30 hari'], ['Uji 60 hari', 'Uji 30 hari'], ['60 hari terakhir', '30 hari terakhir'],
@@ -362,25 +363,13 @@ function renderChance(d) {
 // ===== Dashboard =====
 let currentMarket = localStorage.getItem('jt_m_dash') || 'IDX';
 
-async function viewDashboard() {
-  const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
-  if (!markets.length) return viewNoLicense();
-  if (!markets.includes(currentMarket)) currentMarket = markets[0];
-  $app.innerHTML = `<h1>Sinyal terbaru</h1>
-    <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
-    <div id="sig"><p class="muted">Memuat sinyal…</p></div>`;
-  $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), localStorage.setItem('jt_m_dash', currentMarket), window.scrollTo(0, 0), viewDashboard())));
-  const [d, cx] = await Promise.all([api('/signals?market=' + currentMarket), api('/context').catch(() => null)]);
+function sigTableHtml(d) {
   const acc = d.accuracy
     ? `Akurasi sinyal yang sudah selesai: <b>${d.accuracy.winRate}%</b> kena target (${d.accuracy.wins} dari ${d.accuracy.closed}).`
     : 'Akurasi sinyal akan tampil setelah ada sinyal yang selesai (kena target atau stop).';
   const counts = { BUY: 0, SELL: 0, HOLD: 0 };
   d.items.forEach((r) => r.action && counts[r.action]++);
-  document.getElementById('sig').innerHTML = `
-    <div id="today"></div>
-    <div id="plan"></div>
-    ${(lastCtx = cx && cx.context, '')}${contextStrip(cx)}
-    <div class="grid g4" style="margin-bottom:16px">
+  return `<div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">Beli</span><b class="up">${counts.BUY}</b></div>
       <div class="stat"><span class="muted small">Jual / hindari</span><b class="down">${counts.SELL}</b></div>
       <div class="stat"><span class="muted small">Tunggu</span><b>${counts.HOLD}</b></div>
@@ -396,15 +385,65 @@ async function viewDashboard() {
           const ch = pct(r.price, r.prev_close);
           return `<tr class="click" data-s="${esc(r.symbol)}">
             <td><b>${esc(r.symbol.replace('.JK', ''))}</b><div class="muted small">${esc(r.name)}</div></td>
-            <td>${fmt(r.price)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.price)}</div>` : ''}</td>
-            <td class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
+            <td data-k="${esc(r.symbol)}|p" data-v="${r.price ?? ''}">${fmt(r.price)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.price)}</div>` : ''}</td>
+            <td data-k="${esc(r.symbol)}|c" data-v="${ch ?? ''}" class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
             <td>${r.action ? `<span class="badge ${r.action}">${labelAction(r.action, r.market)}</span>` : '<span class="muted small">belum ada data</span>'}</td>
-            <td>${fmt(r.score, 0)}</td>${d.calibration ? `<td>${r.prob != null ? `<b class="${r.prob >= 50 ? 'up' : 'down'}">${fmt(r.prob, 0)}%</b><div class="muted small">${r.prob_n} uji</div>` : '<span class="muted small">–</span>'}</td>` : ''}<td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
+            <td data-k="${esc(r.symbol)}|s" data-v="${r.score ?? ''}">${fmt(r.score, 0)}</td>${d.calibration ? `<td data-k="${esc(r.symbol)}|o" data-v="${r.prob ?? ''}">${r.prob != null ? `<b class="${r.prob >= 50 ? 'up' : 'down'}">${fmt(r.prob, 0)}%</b><div class="muted small">${r.prob_n} uji</div>` : '<span class="muted small">–</span>'}</td>` : ''}<td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
             <td class="muted small">${timeStr(r.generated_at)}</td></tr>`;
         })
         .join('')}</tbody></table></div></div>`;
-  document.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+}
+
+// Kedip hijau bila nilai naik, merah bila turun; warna bertahan sampai nilai berubah lagi (disimpan per sesi).
+const FLASH_KEY = 'jt_flash';
+function applyFlash(root) {
+  let st = {};
+  try { st = JSON.parse(sessionStorage.getItem(FLASH_KEY) || '{}'); } catch { /* baru */ }
+  root.querySelectorAll('[data-k]').forEach((el) => {
+    const k = el.dataset.k, v = el.dataset.v === '' ? null : Number(el.dataset.v);
+    if (v === null || !isFinite(v)) return;
+    const prev = st[k];
+    let dir = prev ? prev.d : 0;
+    if (prev && prev.v !== v) dir = v > prev.v ? 1 : -1;
+    if (prev && prev.v !== v) el.classList.add(dir > 0 ? 'blink-up' : 'blink-down');
+    if (dir) el.classList.add(dir > 0 ? 'tick-up' : 'tick-down');
+    st[k] = { v, d: dir };
+  });
+  sessionStorage.setItem(FLASH_KEY, JSON.stringify(st));
+}
+let sigTimer = 0;
+
+async function viewDashboard() {
+  const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
+  if (!markets.length) return viewNoLicense();
+  if (!markets.includes(currentMarket)) currentMarket = markets[0];
+  $app.innerHTML = `<h1>Sinyal terbaru</h1>
+    <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
+    <div id="sig"><p class="muted">Memuat sinyal…</p></div>`;
+  $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), localStorage.setItem('jt_m_dash', currentMarket), window.scrollTo(0, 0), viewDashboard())));
+  const [d, cx] = await Promise.all([api('/signals?market=' + currentMarket), api('/context').catch(() => null)]);
+  document.getElementById('sig').innerHTML = `
+    <div id="today"></div>
+    <div id="plan"></div>
+    ${(lastCtx = cx && cx.context, '')}${contextStrip(cx)}
+    <div id="sigtbl">${sigTableHtml(d)}</div>`;
+  const bindRows = () => document.querySelectorAll('#sigtbl tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
+  bindRows();
+  applyFlash(document.getElementById('sigtbl'));
   if (d.market === 'CRYPTO') cryptoWords(document.getElementById('sig'));
+  // Live: perbarui tabel tiap 30 detik (kripto) / 60 detik (saham) selama halaman ini terbuka.
+  clearInterval(sigTimer);
+  const mk = d.market;
+  sigTimer = setInterval(async () => {
+    const box = document.getElementById('sigtbl');
+    if (!box || currentMarket !== mk) return clearInterval(sigTimer);
+    if (document.hidden) return;
+    const nd = await api('/signals?market=' + mk).catch(() => null);
+    if (!nd || !document.getElementById('sigtbl')) return;
+    box.innerHTML = sigTableHtml(nd);
+    bindRows();
+    applyFlash(box);
+  }, mk === 'CRYPTO' ? 30000 : 60000);
   renderToday(d.market);
   renderBuyPlan(d);
   if (isAdmin()) setTimeout(() => autoLearn(false), 8000);
@@ -1383,11 +1422,12 @@ async function renderStrategies(market) {
 async function viewScanner() {
   clearInterval(scanTimer);
   if (!has('signals_idx')) scanMarket = has('signals_global') ? 'US' : 'CRYPTO';
-  $app.innerHTML = `<h1>📡 Pemindai saham</h1>
+  $app.innerHTML = `<h1>📡 Pemindai ${scanMarket === 'CRYPTO' ? 'kripto' : 'saham'}</h1>
     <div class="tabs">${has('signals_idx') ? `<button data-m="IDX" class="${scanMarket === 'IDX' ? '' : 'ghost'}">IDX</button>` : ''}${has('signals_global') ? `<button data-m="US" class="${scanMarket === 'US' ? '' : 'ghost'}">AS</button>` : ''}${has('signals_crypto') ? `<button data-m="CRYPTO" class="${scanMarket === 'CRYPTO' ? '' : 'ghost'}">🪙 Kripto</button>` : ''}</div>
     <div id="scan"><p class="muted">Memindai…</p></div>
     <div id="strats" class="card"><h2>🧭 Strategi siap pakai</h2><p class="muted">Menghitung dari riwayat harian semua saham…</p></div>`;
   renderStrategies(scanMarket);
+  if (scanMarket === 'CRYPTO') { cryptoWords(document.getElementById('scan')); cryptoWords(document.getElementById('strats')); }
   $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => { scanMarket = b.dataset.m; localStorage.setItem('jt_m_scan', scanMarket); viewScanner(); }));
   let colDay = 'Hari ini', col30 = '30 mnt';
   const table = (rows, kind) =>
