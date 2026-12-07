@@ -196,7 +196,7 @@ async function viewLanding() {
       <h1 style="font-size:28px;margin-bottom:6px">Analisa saham IDX & AS, <span style="color:var(--accent)">dalam satu layar</span></h1>
       <p class="muted" style="margin-top:0">JTRADING memantau harga, pola candlestick, aliran dana (akumulasi/distribusi), berita, dan kondisi IHSG/Wall Street,
       lalu memberi rencana entry, target, dan stop-loss untuk horizon 1 jam sampai 1 hari.</p>
-      <p><a class="btn reg-cta" href="#/register">🚀 Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a></p>
+      <p><a class="btn reg-cta" href="#/register">🚀 Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a> <a class="btn ghost-link" href="/panduan.pdf" target="_blank" rel="noopener">📖 Panduan PDF</a></p>
     </section>
     <div class="card"><h2>🔥 Saham dengan skor beli tertinggi saat ini</h2><div id="top"><p class="muted">Memuat…</p></div>
       <p class="small muted">Entry, target, stop-loss, proyeksi 1–5 jam, dan uji akurasi tersedia setelah masuk.</p></div>
@@ -805,6 +805,7 @@ async function viewGuide() {
   const sec = (t, body) => `<div class="card"><h2>${t}</h2>${body}</div>`;
   $app.innerHTML = `<h1>📖 Panduan JTRADING</h1>
   <p class="muted">JTRADING membantu memilih saham Indonesia (IDX), saham AS, dan kripto untuk trading jangka pendek (1–2 jam sampai 1 hari). Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
+  <p><a class="btn" href="/panduan.pdf" target="_blank" rel="noopener">📥 Unduh panduan lengkap (PDF, 16 halaman)</a> <span class="small muted">Semua tombol dijelaskan dengan gambar.</span></p>
   ${sec('🎯 Seberapa sering JTRADING benar? (angka nyata)', `
     <div class="grid g4" style="margin-bottom:8px">
       <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${all.n}</b></div>
