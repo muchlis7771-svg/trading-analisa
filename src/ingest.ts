@@ -374,6 +374,8 @@ export interface IngestReport {
 export async function runIngest(env: Env, force = false): Promise<IngestReport> {
   const report: IngestReport = { processed: [], errors: [], fetches: 0 };
   const markets = (['IDX', 'US'] as Market[]).filter((m) => force || marketOpen(m));
+  // Cron jalan tiap menit. Saat semua bursa tutup, cukup bekerja tiap 5 menit (hemat kuota gratis).
+  if (!force && !markets.length && new Date().getUTCMinutes() % 5 !== 0) return report;
   const rows = await env.DB.prepare(
     `SELECT symbol, name, market, last_intraday_at, last_daily_at, last_news_at, history_backfilled FROM symbols
      WHERE active = 1 ORDER BY COALESCE(last_intraday_at, '1970-01-01') ASC`,
@@ -466,11 +468,13 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
       report.processed.push(s.symbol);
     } catch (e) {
       report.errors.push(`${s.symbol}: ${String(e)}`);
+      // Jangan macet: saham yang gagal digilir ke belakang antrian, dicoba lagi di putaran berikutnya.
+      await env.DB.prepare("UPDATE symbols SET last_intraday_at = datetime('now') WHERE symbol = ?").bind(s.symbol).run().catch(() => {});
     }
   }
 
   // Bersihkan data lama supaya tetap di bawah kuota D1 gratis.
-  if (new Date().getUTCMinutes() < 10) {
+  if (new Date().getUTCMinutes() === 7) {
     await env.DB.batch([
       env.DB.prepare("DELETE FROM price_bars WHERE interval = '15m' AND ts < ?").bind(nowSec() - 90 * 86400),
       env.DB.prepare('DELETE FROM news_items WHERE published_at < ?').bind(nowSec() - 30 * 86400),

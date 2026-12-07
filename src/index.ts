@@ -169,7 +169,9 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
-  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights });
+  const sr = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'strict_rules'").first<{ data: string }>();
+  const tuned = sr ? JSON.parse(sr.data)?.[interval === '15m' ? 'day' : 'hour']?.[s.market] ?? null : null;
+  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------

@@ -27,6 +27,30 @@ function cleanDaily(d: any) {
   };
 }
 
+/** Aturan Mode Ketat hasil setelan otomatis: hanya angka dalam batas wajar yang diterima. */
+export function cleanStrictRules(x: any) {
+  if (!x || typeof x !== 'object') return null;
+  const lim = (v: any, lo: number, hi: number, d: number) => (typeof v === 'number' && v >= lo && v <= hi ? v : d);
+  const out: any = { day: {}, hour: {} };
+  for (const h of ['day', 'hour'])
+    for (const m of ['IDX', 'US']) {
+      const e = x?.[h]?.[m];
+      if (!e?.rules) continue;
+      const r = e.rules;
+      out[h][m] = {
+        accepted: !!e.accepted,
+        rules: e.accepted ? {
+          minScore: lim(r.minScore, 35, 90, 55), minAgreement: lim(r.minAgreement, 60, 95, 75), maxConflicts: lim(r.maxConflicts, 0, 3, 1),
+          needDailyUptrend: r.needDailyUptrend !== false, noDistribution: r.noDistribution !== false, maxRsi: lim(r.maxRsi, 55, 85, 70),
+          minRewardFee: lim(r.minRewardFee, 1.5, 6, 3), minDailyValue: { IDX: 5e9, US: 5e7 },
+        } : null,
+        test: e.test ?? null,
+        train: e.train ?? null,
+      };
+    }
+  return out;
+}
+
 function cleanStrict(x: any) {
   if (!x || typeof x !== 'object') return null;
   const one = (r: any) => (r ? { trades: num(r.trades), wins: num(r.wins), winRate: num(r.winRate), totalPnlPct: num(r.totalPnlPct), maxDrawdownPct: num(r.maxDrawdownPct) } : null);
@@ -81,6 +105,8 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       try { stmts.push(...learningStatements(env, sym, r)); stored++; } catch { /* lewati data rusak */ }
     }
     stmts.push(env.DB.prepare("DELETE FROM learning_runs WHERE trained_at < datetime('now', '-400 days')"));
+    const sr = cleanStrictRules(j.strictRules);
+    if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));
     await env.DB.batch(stmts);
     m.trainedAt = j.trainedAt;
     m.error = null;

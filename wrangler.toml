@@ -20,13 +20,15 @@ database_name = "trading"
 migrations_dir = "migrations"
 
 [triggers]
-# Tiap 5 menit. Worker sendiri yang cek bursa mana yang sedang buka; di luar jam bursa
-# hanya mengisi data awal, data harian, dan berita yang sudah lama.
-crons = ["*/5 * * * *"]
+# Tiap menit. Saat bursa buka, 5 saham diperbarui per menit (20 saham ±4 menit sekali).
+# Saat semua bursa tutup, Worker hanya bekerja tiap 5 menit (data awal, harian, berita, arsip).
+crons = ["* * * * *"]
 
 [vars]
 # Email yang otomatis menjadi headadmin. Jika dikosongkan, orang PERTAMA yang
 # mendaftar menjadi headadmin, jadi segera daftar setelah deploy.
 ADMIN_EMAIL = ""
+# Saham yang diperbarui per eksekusi (per menit). Dijaga agar baca/tulis D1 tetap di bawah kuota gratis.
+BATCH_SIZE = "5"
 # Hasil mesin belajar harian dari GitHub Actions (.github/workflows/learn.yml)
 LEARNING_URL = "https://raw.githubusercontent.com/muchlis7771-svg/trading-analisa/data/learning/latest.json"

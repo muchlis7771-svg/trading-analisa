@@ -524,14 +524,16 @@ async function strictEval(symbol, market, profile = 'day') {
   // Uji dengan data tertunda 15 menit + antrian beli 30 menit (seperti kondisi nyata data gratis).
   const dly = profile === 'day' ? { delayBars: 1, fillBars: 2 } : { delayBars: 3, fillBars: 6 };
   const bt = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, ...dly });
-  const bs = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, strict: JT.STRICT, ...dly });
+  // Aturan Mode Ketat hasil setelan otomatis mesin (bila lolos uji di data baru), selain itu aturan standar.
+  const rules = b.strict && b.strict.accepted && b.strict.rules ? b.strict.rules : JT.STRICT;
+  const bs = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, strict: rules, ...dly });
   const ivMin = profile === 'day' ? 15 : 5;
   const delayMin = dataDelay(market, b.bars.length ? b.bars[b.bars.length - 1].ts : null, ivMin);
   const perDay = (market === 'IDX' ? 24 : 26) * (profile === 'day' ? 1 : 3);
   const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
-  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }) : [];
+  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
   const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
-  const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, interval: profile === 'day' ? 15 : 5 };
+  const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, interval: profile === 'day' ? 15 : 5, tuned: rules !== JT.STRICT, tune: b.strict };
   evalCache[k] = { at: Date.now(), v };
   return v;
 }
@@ -542,7 +544,9 @@ function strictBox(ev, short) {
     ? '<p class="up" style="margin:6px 0 0"><b>✅ Lolos Mode Ketat</b> (semua syarat terpenuhi)</p>'
     : `<p class="muted" style="margin:6px 0 0"><b>⏸️ TUNGGU</b>: ${bad.slice(0, short ? 2 : 9).map((c) => esc(c.label.toLowerCase()) + ' (' + esc(c.detail) + ')').join('; ')}${short && bad.length > 2 ? ` +${bad.length - 2} lagi` : ''}</p>`;
   const cmp = `<p class="small muted" style="margin:4px 0 0">Uji 60 hari dengan data tertunda 15 menit & antrian beli: biasa ${ev.bt.trades} transaksi, menang ${fmt(ev.bt.winRate)}%, ${sgn(ev.bt.totalPnlPct)} · Mode Ketat ${ev.bs.trades} transaksi, menang ${fmt(ev.bs.winRate)}%, ${sgn(ev.bs.totalPnlPct)}</p>`;
-  return head + freshLine(ev) + cmp;
+  const t = ev.tune && ev.tune.test;
+  const tuneLine = t ? `<p class="small muted" style="margin:2px 0 0">⚙️ ${ev.tuned ? '<b>Aturan disetel otomatis oleh mesin</b>' : 'Aturan standar (setelan otomatis belum lebih baik)'}: uji di data baru, standar ${t.standard.trades} transaksi rata² ${t.standard.exp ?? '–'}% → setelan ${t.chosen.trades} transaksi rata² ${t.chosen.exp ?? '–'}% per transaksi.</p>` : '';
+  return head + freshLine(ev) + cmp + tuneLine;
 }
 
 /** Kesegaran data: kapan bar terakhir & berapa menit terlambat dibanding jam HP (sesi live hari ini). */
