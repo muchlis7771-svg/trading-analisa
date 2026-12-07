@@ -344,6 +344,21 @@ function cryptoWords(root, keepDays) {
   new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => (n.nodeType === 1 ? fix(n) : n.nodeType === 3 && fix(n.parentNode))))).observe(root, { childList: true, subtree: true });
 }
 
+/** Peluang terkalibrasi: % sinyal BELI dengan skor serupa yang untung setelah biaya di data uji. */
+function renderChance(d) {
+  const cal = d.calibration && d.calibration.day;
+  if (!cal) return '';
+  const hot = d.items.filter((r) => r.action === 'BUY' && r.prob != null && r.prob >= 50 && r.entry);
+  const rows = cal.filter((b) => b.n + b.trainN > 0);
+  const lbl = (b) => (b.min <= -1000 ? `< ${b.max}` : b.max >= 1000 ? `≥ ${b.min}` : `${b.min}–${b.max - 1}`);
+  return `<div class="card"><h2>🎯 Peluang ≥50% (dari uji mesin)</h2>
+    ${hot.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Peluang</th><th>Masuk</th><th>Ambil untung</th><th>Stop-loss</th></tr></thead><tbody>${hot.map((r) => `<tr class="click" data-s="${esc(r.symbol)}"><td><b>${esc(r.symbol.replace('.JK', ''))}</b></td><td class="up"><b>${fmt(r.prob, 0)}%</b></td><td>${fmt(r.entry)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.entry)}</div>` : ''}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="small">⏸️ <b>Belum ada sinyal dengan peluang ≥50%</b> saat ini. Mesin terus memeriksa; bila muncul, tampil di sini (dan dikirim ke Telegram untuk kripto).</p>'}
+    <details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
+    <div class="table-wrap"><table><thead><tr><th>Skor</th><th>Uji</th><th>Untung</th><th>Kena target</th><th>Rata²/transaksi</th><th>Latih</th></tr></thead><tbody>${rows.map((b) => `<tr><td>${lbl(b)}</td><td>${b.n}</td><td class="${b.winRate >= 50 ? 'up' : 'down'}"><b>${fmt(b.winRate, 1)}%</b></td><td>${fmt(b.targetRate, 1)}%</td><td class="${b.exp > 0 ? 'up' : 'down'}">${sgn(b.exp)}</td><td class="muted">${b.trainN}× ${fmt(b.trainWin, 1)}%</td></tr>`).join('')}</tbody></table></div>
+    <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang tiap jam. Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
+}
+
 // ===== Dashboard =====
 let currentMarket = localStorage.getItem('jt_m_dash') || 'IDX';
 
@@ -372,9 +387,10 @@ async function viewDashboard() {
       <div class="stat"><span class="muted small">Saham dipantau</span><b>${d.items.length}</b></div>
     </div>
     ${marketBanner(d.market)}
+    ${renderChance(d)}
     <div class="card"><p class="muted small" style="margin-top:0">${acc} Data harga tertunda ±10–15 menit.</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>Saham</th><th>Harga</th><th>${dayCol(d.market)}</th><th>Sinyal</th><th>Skor</th><th>Aliran dana</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
+      <thead><tr><th>Saham</th><th>Harga</th><th>${dayCol(d.market)}</th><th>Sinyal</th><th>Skor</th>${d.calibration ? '<th>Peluang (uji)</th>' : ''}<th>Aliran dana</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
       <tbody>${d.items
         .map((r) => {
           const ch = pct(r.price, r.prev_close);
@@ -383,7 +399,7 @@ async function viewDashboard() {
             <td>${fmt(r.price)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.price)}</div>` : ''}</td>
             <td class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
             <td>${r.action ? `<span class="badge ${r.action}">${labelAction(r.action, r.market)}</span>` : '<span class="muted small">belum ada data</span>'}</td>
-            <td>${fmt(r.score, 0)}</td><td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
+            <td>${fmt(r.score, 0)}</td>${d.calibration ? `<td>${r.prob != null ? `<b class="${r.prob >= 50 ? 'up' : 'down'}">${fmt(r.prob, 0)}%</b><div class="muted small">${r.prob_n} uji</div>` : '<span class="muted small">–</span>'}</td>` : ''}<td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
             <td class="muted small">${timeStr(r.generated_at)}</td></tr>`;
         })
         .join('')}</tbody></table></div></div>`;

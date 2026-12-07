@@ -74,6 +74,8 @@ export type CryptoAlert = {
   rsi: number | null; patterns: string[]; reasons: string[]; usdidr: number | null;
   marketTest: { trades: number; winRate: number; exp: number } | null;
   live: { n: number; wins: number } | null;
+  prob?: { p: number; n: number; exp: number } | null;
+  strictOk?: boolean;
 };
 
 export function cryptoAlertText(a: CryptoAlert, site: string) {
@@ -84,7 +86,9 @@ export function cryptoAlertText(a: CryptoAlert, site: string) {
     : 'Uji pasar kripto belum cukup data.';
   const lv = a.live && a.live.n ? `Rekam jejak live ${a.symbol.replace('-USD', '')}: ${a.live.wins}/${a.live.n} untung.` : '';
   return [
-    `🪙 <b>Peluang BELI ${a.symbol.replace('-USD', '')}</b> (JTRADING)`,
+    `🪙 <b>Peluang BELI ${a.symbol.replace('-USD', '')}</b> (JTRADING)${a.prob ? ` · peluang ${Math.round(a.prob.p)}% (uji)` : ''}`,
+    a.strictOk ? '✅ Lolos Mode Ketat' : '⚠️ <b>Bukan BELI Mode Ketat</b> (ada syarat yang belum lolos / uji pasar masih rugi): modal kecil saja.',
+    a.prob ? `Peluang untung setelah biaya: <b>${Math.round(a.prob.p)}%</b> dari ${a.prob.n} sinyal serupa di uji (rata-rata ${a.prob.exp >= 0 ? '+' : ''}${pc(a.prob.exp)}%/transaksi).` : '',
     `Harga: $${f(a.price)}${idr(a.price)}`,
     '',
     `🟢 Masuk (limit): <b>$${f(a.entry)}</b>${idr(a.entry)}`,
@@ -104,16 +108,23 @@ export function cryptoAlertText(a: CryptoAlert, site: string) {
   ].filter((x, i, arr) => x !== '' || arr[i - 1] !== '').join('\n');
 }
 
-// Dipanggil ingest saat sinyal BELI kripto baru tercatat. Hanya bila lolos filter inti Mode Ketat.
+// Dipanggil ingest tiap analisa kripto. Kirim bila peluang terkalibrasi >= 50% atau lolos filter inti Mode Ketat.
+// Maks. 1 pesan per koin tiap 3 jam supaya tidak banjir.
 export async function maybeAlertCrypto(env: Env, a: CryptoAlert, dailyUp: boolean) {
-  if (a.score < 55 || a.agreement < 75 || !dailyUp || (a.rsi != null && a.rsi > 70)) return false;
   if (!(a.entry > a.stop && a.target > a.entry)) return false;
+  const core = a.score >= 55 && a.agreement >= 75 && dailyUp && !(a.rsi != null && a.rsi > 70);
+  const good = !!a.prob && a.prob.p >= 50;
+  if (!core && !good) return false;
+  a.strictOk = core && !!a.marketTest && a.marketTest.trades >= 100 && a.marketTest.exp > 0;
   const t = await getTg(env);
   if (!t.token || !t.chat) return false;
+  const key = 'tg_last:' + a.symbol;
+  const last = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first<{ value: string }>();
+  if (last && nowSec() - Number(last.value) < 3 * 3600) return false;
   const site = env.PUBLIC_URL || 'https://trading-analisa.muchlis7771.workers.dev';
   try {
     await tgSend(env, cryptoAlertText(a, site));
-    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('tg_last', ?)").bind(String(nowSec())).run();
+    await env.DB.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(key, String(nowSec())).run();
     return true;
   } catch {
     return false;

@@ -220,7 +220,7 @@ route('GET', '/api/public/archive/:symbol', async (req, env, _ctx, p) => {
 route('GET', '/api/public/top', async (_req, env) => {
   const r = await env.DB.prepare(
     `SELECT s.symbol, s.name, s.market, g.price, g.action, g.score, g.confidence, g.generated_at,
-            json_extract(g.details, '$.flow.status') AS flow,
+            json_extract(g.details, '$.flow.status') AS flow, json_extract(g.details, '$.prob.p') AS prob, json_extract(g.details, '$.prob.n') AS prob_n,
             (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
      FROM signals g JOIN symbols s ON s.symbol = g.symbol
      WHERE s.active = 1 AND g.action = 'BUY' ORDER BY g.score DESC LIMIT 8`,
@@ -248,8 +248,12 @@ route('GET', '/api/signals', async (req, env, ctx) => {
   )
     .bind(market)
     .first<{ n: number; wins: number; losses: number }>();
+  const calRow = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>();
+  let calibration: any = null;
+  try { const c = calRow ? JSON.parse(calRow.data) : null; calibration = c ? { day: c.day?.[market] ?? null, hour: c.hour?.[market] ?? null, trainedAt: c.trainedAt } : null; } catch { /* lama */ }
   return json({
     market,
+    calibration,
     marketOpen: marketOpen(market as Market),
     items: rows.results,
     accuracy: acc && acc.n ? { closed: acc.n, wins: acc.wins, losses: acc.losses, winRate: Math.round((acc.wins / acc.n) * 1000) / 10 } : null,

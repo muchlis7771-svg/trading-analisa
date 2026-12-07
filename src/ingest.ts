@@ -19,6 +19,7 @@ import { fetchChart } from './data/yahoo.ts';
 import { fetchIdxSummary } from './data/idx.ts';
 import { syncLearning } from './learning.ts';
 import { maybeAlertCrypto } from './telegram.ts';
+import { probFor } from './analysis/calibrate.ts';
 import { foreignStats } from './analysis/foreign.ts';
 import type { ForeignRow, ForeignStats } from './analysis/foreign.ts';
 import { Env, nowSec } from './lib/http.ts';
@@ -357,13 +358,21 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       }
     }
   }
+  // Peluang terkalibrasi dari uji mesin belajar (khusus sinyal BELI).
+  let prob: ReturnType<typeof probFor> = null;
+  if (sig.action === 'BUY') {
+    try {
+      const cal = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>();
+      prob = cal ? probFor(JSON.parse(cal.data)?.day?.[s.market], sig.score) : null;
+    } catch { /* belum ada kalibrasi */ }
+  }
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
   const stmts = [
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
   const recent = sig.action !== 'HOLD'
@@ -387,19 +396,19 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
           mId: context?.macroId ?? null, mGl: context?.macroGlobal ?? null,
         } })),
     );
-    if (s.market === 'CRYPTO' && sig.action === 'BUY' && sig.entry && sig.target && sig.stopLoss) {
-      // Notifikasi Telegram headadmin (bila sudah dihubungkan) untuk peluang beli kripto yang lolos filter inti.
-      try {
-        const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
-        const mt = ef ? JSON.parse(ef.data)?.CRYPTO?.test?.standard ?? null : null;
-        const lv = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(exit_price > entry) AS wins FROM signal_history WHERE symbol = ? AND outcome IS NOT NULL").bind(s.symbol).first<{ n: number; wins: number | null }>();
-        await maybeAlertCrypto(env, {
-          symbol: s.symbol, price: sig.price, entry: sig.entry, target: sig.target, stop: sig.stopLoss, score: sig.score, agreement: sig.agreement,
-          rsi: sig.indicators.rsi ?? null, patterns: [...sig.patterns.daily, ...sig.patterns.intraday], reasons: sig.reasons,
-          usdidr: context?.usdidr?.price ?? null, marketTest: mt, live: lv ? { n: lv.n, wins: lv.wins ?? 0 } : null,
-        }, (sig.indicators.dailyEma20 ?? 0) > (sig.indicators.dailyEma50 ?? 0));
-      } catch { /* notifikasi gagal tidak boleh menghentikan analisa */ }
-    }
+  }
+  if (s.market === 'CRYPTO' && sig.action === 'BUY' && sig.entry && sig.target && sig.stopLoss) {
+    // Notifikasi Telegram headadmin (bila dihubungkan): peluang terkalibrasi >= 50% atau lolos filter inti.
+    try {
+      const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
+      const mt = ef ? JSON.parse(ef.data)?.CRYPTO?.test?.standard ?? null : null;
+      const lv = await env.DB.prepare('SELECT COUNT(*) AS n, SUM(exit_price > entry) AS wins FROM signal_history WHERE symbol = ? AND outcome IS NOT NULL').bind(s.symbol).first<{ n: number; wins: number | null }>();
+      await maybeAlertCrypto(env, {
+        symbol: s.symbol, price: sig.price, entry: sig.entry, target: sig.target, stop: sig.stopLoss, score: sig.score, agreement: sig.agreement,
+        rsi: sig.indicators.rsi ?? null, patterns: [...sig.patterns.daily, ...sig.patterns.intraday], reasons: sig.reasons,
+        usdidr: context?.usdidr?.price ?? null, marketTest: mt, live: lv ? { n: lv.n, wins: lv.wins ?? 0 } : null, prob,
+      }, (sig.indicators.dailyEma20 ?? 0) > (sig.indicators.dailyEma50 ?? 0));
+    } catch { /* notifikasi gagal tidak boleh menghentikan analisa */ }
   }
   const open = await env.DB.prepare(
     'SELECT id, generated_at, action, entry, target, stop_loss, factors FROM signal_history WHERE symbol = ? AND outcome IS NULL AND target IS NOT NULL',

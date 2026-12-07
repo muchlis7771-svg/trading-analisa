@@ -113,6 +113,14 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       const clean = (x: any) => (x && typeof x === 'object' ? { accepted: !!x.accepted, filters: x.accepted && x.filters ? { indexTrend: !!x.filters.indexTrend, skipOpenMin: Math.min(120, Math.max(0, Number(x.filters.skipOpenMin) || 0)), skipCloseMin: Math.min(120, Math.max(0, Number(x.filters.skipCloseMin) || 0)), aboveDayOpen: !!x.filters.aboveDayOpen } : null, test: x.test ?? null } : null);
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('entry_filters', ?, ?)").bind(JSON.stringify({ IDX: clean(ef.IDX), US: clean(ef.US), CRYPTO: clean(ef.CRYPTO), trainedAt: j.trainedAt }), nowSec()));
     }
+    if (j.calibration && typeof j.calibration === 'object') {
+      // Peluang terkalibrasi per pasar & horizon (angka saja, dibatasi ukurannya).
+      const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+      const cb = (arr: any) => (Array.isArray(arr) ? arr.slice(0, 12).map((b: any) => ({ min: num(b.min), max: num(b.max), n: num(b.n), winRate: num(b.winRate), targetRate: num(b.targetRate), exp: num(b.exp), trainN: num(b.trainN), trainWin: num(b.trainWin) })) : null);
+      const cal: any = { trainedAt: j.trainedAt };
+      for (const h of ['day', 'hour']) { cal[h] = {}; for (const m of ['IDX', 'US', 'CRYPTO']) cal[h][m] = cb(j.calibration?.[h]?.[m]); }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('calibration', ?, ?)").bind(JSON.stringify(cal), nowSec()));
+    }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));
     await env.DB.batch(stmts);

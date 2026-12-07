@@ -576,6 +576,8 @@ export function backtest(
     exitMode?: 'fixed' | 'partial' | 'trail';
     /** Bila diisi: catat gerak terbaik tiap transaksi (dalam R) untuk analisa. */
     mfe?: number[];
+    /** Catatan per transaksi untuk kalibrasi peluang (skor, kekompakan, hasil). */
+    log?: { score: number; agree: number; pnl: number; target: boolean; ts: number }[];
     /** Filter masuk tambahan (tren indeks, jam sesi, di atas harga buka). */
     filters?: EntryFilters | null;
     /** Data harian indeks (IHSG / S&P 500) untuk filter tren indeks. */
@@ -659,6 +661,7 @@ export function backtest(
     if (banked && outcome === 'stop') outcome = 'expired'; // sebagian untung, sisanya impas
     const gross = long ? (exit - entryPx) / entryPx : (entryPx - exit) / entryPx;
     trades.push({ ts: intraday[i].ts, action: sig.action, entry: entryPx, exit, outcome, pnlPct: gross * 100 - feePct });
+    if (long) opts.log?.push({ score: sig.score, agree: sig.agreement, pnl: gross * 100 - feePct, target: outcome === 'target', ts: intraday[i].ts });
     i = j + 1;
   }
   const wins = trades.filter((t) => t.pnlPct > 0).length;

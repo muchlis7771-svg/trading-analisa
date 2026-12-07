@@ -387,3 +387,14 @@ test('telegram crypto alert text has entry/stop/target and disclaimer', async ()
   assert.ok(t.includes('$89,800') && t.includes('$88,600') && t.includes('$91,600'));
   assert.ok(t.includes('tidak menjamin') && t.includes('Masih rugi') && !t.includes('<naik>'));
 });
+
+test('calibrated chance uses the lower of train/test and needs enough samples', async () => {
+  const { calibrate, probFor } = await import('../src/analysis/calibrate.ts');
+  const mk = (score: number, win: boolean) => ({ score, agree: 80, pnl: win ? 1 : -1, target: win });
+  const train = [...Array(30)].map((_, i) => mk(65, i < 18)); // 60%
+  const test = [...Array(25)].map((_, i) => mk(66, i < 13)); // 52%
+  const cal = calibrate(train, test);
+  const p = probFor(cal, 64)!;
+  assert.equal(p.p, 52);
+  assert.equal(probFor(cal, 45), null);
+});

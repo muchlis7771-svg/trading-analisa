@@ -11,6 +11,7 @@ import { tuneStrict, type TuneInput } from '../src/analysis/tune.ts';
 import { UNIVERSE } from '../src/scanner.ts';
 import { learnDaily } from '../src/analysis/dailylearn.ts';
 import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
+import { calibrate } from '../src/analysis/calibrate.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
 const out = process.argv[2] ?? 'latest.json';
@@ -186,7 +187,29 @@ try {
     console.log(`SETEL FILTER ${m}: ${accepted ? 'DIPAKAI' : 'tetap standar'} ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
   }
 } catch (e) { console.error('filter', String(e)); }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters }));
+// Kalibrasi peluang per pasar & horizon: % sinyal BELI per kelompok skor yang untung setelah biaya (uji 40% terakhir).
+const calibration: any = {};
+try {
+  const rp = riskParams?.accepted ? { dailyAtrFrac: riskParams.dailyAtrFrac, rewardRisk: riskParams.rewardRisk, exitMode: riskParams.exitMode } : { dailyAtrFrac: 0.4, rewardRisk: 1.5, exitMode: 'fixed' };
+  for (const h of ['day', 'hour'] as const) {
+    calibration[h] = {};
+    for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
+      const train: any[] = [], test: any[] = [];
+      for (const it of pool[h][m]) {
+        if (it.bars.length < 100) continue;
+        const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
+        const log: any[] = [];
+        backtest(it.bars, it.daily, m, { ...(h === 'day' ? PROFILES.day : PROFILES.hour), dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk }, undefined,
+          { weights: it.weights, delayBars: h === 'day' ? 1 : 3, fillBars: h === 'day' ? 2 : 6, exitMode: rp.exitMode as any, log });
+        for (const x of log) (x.ts < cut ? train : test).push(x);
+      }
+      if (train.length + test.length < 40) continue;
+      calibration[h][m] = calibrate(train, test);
+      console.log(`PELUANG ${h} ${m}: ` + calibration[h][m].map((b: any) => `skor ${b.min}..${b.max}: uji ${b.n}x menang ${b.winRate}% (latih ${b.trainN}x ${b.trainWin}%) rata² ${b.exp}%`).join(' | '));
+    }
+  }
+} catch (e) { console.error('kalibrasi', String(e)); }
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);
