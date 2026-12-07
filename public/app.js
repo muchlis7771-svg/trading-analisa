@@ -77,7 +77,7 @@ function renderNav() {
     link('#/akurasi', 'Akurasi') +
     link('#/panduan', 'Panduan') +
     (has('watchlist') ? link('#/watchlist', 'Watchlist') : '') +
-    (isAdmin() ? link('#/admin', 'Headadmin') : '') +
+    (isAdmin() ? link('#/admin', 'Headadmin' + (me.inbox ? ` <span class="badge SELL">${me.inbox}</span>` : '')) : link('#/langganan', 'Langganan')) +
     `<button id="logout">Keluar</button>`;
   document.getElementById('logout').onclick = async () => {
     await api('/auth/logout', { method: 'POST' });
@@ -91,12 +91,14 @@ function renderNav() {
 const routes = [
   [/^#\/login$/, () => viewAuth('login')],
   [/^#\/register$/, () => viewAuth('register')],
+  [/^#\/kontak$/, viewContact],
   [/^#\/stock\/(.+)$/, viewStock],
   [/^#\/watchlist$/, viewWatchlist],
   [/^#\/scanner$/, viewScanner],
   [/^#\/akurasi$/, viewAccuracy],
   [/^#\/panduan$/, viewGuide],
   [/^#\/admin$/, viewAdmin],
+  [/^#\/langganan$/, viewSubscription],
   [/^#?\/?$/, viewDashboard],
 ];
 
@@ -110,6 +112,7 @@ async function router() {
       if (/^#?\/?$/.test(h)) {
         renderNav();
         trackVisit();
+        renderContactFab();
         return viewLanding();
       }
       location.hash = '#/login';
@@ -118,6 +121,7 @@ async function router() {
   }
   renderNav();
   trackVisit();
+  renderContactFab();
   for (const [re, fn] of routes) {
     const m = h.match(re);
     if (m) {
@@ -227,7 +231,7 @@ function regLayout(formCard) {
   <h2 class="reg-h">Mulai dalam 3 langkah</h2>
   <div class="reg-steps"><div><b>1</b>Daftar dengan email, 30 detik</div><div><b>2</b>Atur modal & batas risiko Anda</div><div><b>3</b>Buka kartu "Layak trading hari ini" tiap pagi</div></div>
   <div class="reg-grid reg-faq">
-    <details class="card"><summary><b>Apakah gratis?</b></summary><p class="small muted">Daftar gratis. Akses fitur diatur oleh admin JTRADING.</p></details>
+    <details class="card"><summary><b>Apakah gratis? Bagaimana berlangganan?</b></summary><p class="small muted">Daftar gratis. Setelah masuk, buka menu <b>Langganan</b>: pilih paket, transfer/QRIS, kirim foto bukti, dan lisensi aktif setelah dicek admin. Ada pertanyaan? <a href="#/kontak">Hubungi admin</a>.</p></details>
     <details class="card"><summary><b>Apakah pasti untung?</b></summary><p class="small muted">Tidak. Tidak ada analisa yang menang 100%. JTRADING membantu Anda disiplin: masuk dengan rencana, pasang stop-loss, dan batasi risiko.</p></details>
     <details class="card"><summary><b>Datanya live?</b></summary><p class="small muted">Data bursa gratis tertunda ±10–15 menit; saran sudah memperhitungkan tundaan ini.</p></details>
     <details class="card"><summary><b>Ada aplikasi Android?</b></summary><p class="small muted">Ada. Setelah masuk, aplikasi bisa diunduh dari menu yang tersedia.</p></details>
@@ -976,6 +980,7 @@ function labelAction(a, market) {
 }
 
 async function viewNoLicense() {
+  return viewSubscription(true);
   const plans = await api('/plans');
   const status = me.user.status === 'pending' ? 'Akun Anda menunggu aktivasi headadmin.' : 'Lisensi Anda belum aktif atau sudah habis.';
   $app.innerHTML = `<div class="card"><h1>Halo, ${esc(me.user.name)}</h1><p>${status} Pilih paket di bawah, lalu hubungi headadmin untuk pembayaran dan aktivasi.</p></div>
@@ -985,6 +990,130 @@ async function viewNoLicense() {
         <ul>${p.features.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div>`,
       )
       .join('')}</div>`;
+}
+
+// ===== Kontak WA headadmin, langganan & pembelian lisensi =====
+let contactInfo = null;
+async function getContact() {
+  if (!contactInfo) contactInfo = await api('/public/contact').catch(() => ({ wa: '', payInfo: '', qris: false }));
+  return contactInfo;
+}
+function waLink(text) {
+  return contactInfo && contactInfo.wa ? `https://wa.me/${contactInfo.wa}?text=${encodeURIComponent(text)}` : null;
+}
+async function renderContactFab() {
+  const c = await getContact();
+  let fab = document.getElementById('wafab');
+  if (!c.wa || isAdmin()) { if (fab) fab.remove(); return; }
+  if (!fab) { fab = document.createElement('a'); fab.id = 'wafab'; fab.className = 'wafab'; fab.target = '_blank'; fab.rel = 'noopener'; document.body.appendChild(fab); }
+  fab.href = waLink(me ? `Halo admin JTRADING, saya ${me.user.name || ''} (${me.user.email}). Saya ingin bertanya.` : 'Halo admin JTRADING, saya ingin tahu cara daftar dan berlangganan.');
+  fab.innerHTML = '💬 <span>Chat WA admin</span>';
+  // Pengingat perpanjangan lisensi (≤5 hari lagi).
+  const old = document.getElementById('renewbar');
+  if (old) old.remove();
+  if (me && !isAdmin() && me.license && me.license.expires_at) {
+    const d = Math.ceil((Date.parse((me.license.until || me.license.expires_at).replace(' ', 'T') + 'Z') - Date.now()) / 86400000);
+    if (d <= 5) {
+      const bar = document.createElement('div');
+      bar.id = 'renewbar'; bar.className = 'warn small'; bar.style.margin = '8px 16px 0';
+      bar.innerHTML = `⏳ Lisensi ${esc(me.license.plan || '')} habis ${d <= 0 ? 'hari ini' : 'dalam ' + d + ' hari'}. <a href="#/langganan"><b>Perpanjang sekarang</b></a> agar akses tidak terputus.`;
+      $app.parentNode.insertBefore(bar, $app);
+    }
+  }
+}
+
+const ORDER_LABEL = { menunggu_bayar: ['⏳ Menunggu pembayaran', ''], menunggu_cek: ['🔎 Sedang dicek admin', ''], disetujui: ['✅ Disetujui, lisensi aktif', 'up'], ditolak: ['❌ Ditolak', 'down'], batal: ['Dibatalkan', 'muted'] };
+async function viewSubscription(noLicense) {
+  const [plans, mine, c] = await Promise.all([api('/plans'), api('/orders'), getContact()]);
+  const L = me.license;
+  const until = L ? L.until || L.expires_at : null;
+  const left = until ? Math.ceil((Date.parse(until.replace(' ', 'T') + 'Z') - Date.now()) / 86400000) : null;
+  const status = noLicense === true ? (me.user.status === 'pending' ? 'Akun Anda belum aktif.' : 'Lisensi Anda belum aktif atau sudah habis.') : '';
+  const pending = mine.orders.filter((o) => ['menunggu_bayar', 'menunggu_cek', 'ditolak'].includes(o.status));
+  $app.innerHTML = `<h1>💳 Langganan JTRADING</h1>
+    <div class="card"><p style="margin:0">${status ? '<b>' + esc(status) + '</b> ' : ''}${L ? `Paket aktif: <b>${esc(L.plan || '')}</b>, berlaku sampai <b>${esc(new Date(until.replace(' ', 'T') + 'Z').toLocaleDateString('id-ID', { dateStyle: 'long' }))}</b> (${left} hari lagi).` : 'Belum ada paket aktif.'}</p>
+    <p class="small muted" style="margin-bottom:0">Cara beli: 1) pilih paket, 2) transfer sesuai nominal (termasuk 3 digit kode unik), 3) kirim foto bukti, 4) admin mengecek lalu lisensi aktif otomatis. Perpanjangan ditambahkan setelah masa aktif sekarang, jadi tidak ada hari yang hangus.</p></div>
+    ${pending.map((o) => orderCard(o, c)).join('')}
+    <div class="grid g3">${plans.map((p) => `<div class="card plan-card"><h2>${esc(p.name)}</h2><p><b style="font-size:24px">${rupiah(p.price_idr)}</b> <span class="muted">/ ${p.duration_days} hari</span></p>
+      <ul class="small">${p.features.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+      <button style="width:100%" data-buy="${p.id}">${L ? 'Perpanjang / beli' : 'Pilih paket ini'}</button></div>`).join('')}</div>
+    ${mine.orders.length || mine.licenses.length ? `<div class="card"><h2>🧾 Riwayat pembayaran & lisensi</h2><div class="table-wrap"><table><thead><tr><th>#</th><th>Paket</th><th>Nominal</th><th>Status</th><th>Tanggal</th></tr></thead><tbody>${mine.orders.map((o) => `<tr><td>${o.id}</td><td>${esc(o.plan)}</td><td>${rupiah(o.amount_idr)}</td><td class="${ORDER_LABEL[o.status][1]}">${ORDER_LABEL[o.status][0]}${o.admin_note ? `<div class="small muted">${esc(o.admin_note)}</div>` : ''}</td><td class="small">${esc(o.created_at)}</td></tr>`).join('')}</tbody></table></div>
+      ${mine.licenses.length ? `<p class="small muted">Lisensi: ${mine.licenses.map((l) => `${esc(l.plan)} s.d. ${esc(String(l.expires_at).slice(0, 10))}${l.status !== 'active' ? ' (dicabut)' : ''}`).join(' · ')}</p>` : ''}</div>` : ''}
+    <div class="card"><h2>✉️ Tanya admin</h2><p class="small muted" style="margin-top:0">Ada kendala daftar atau pembayaran? Kirim pesan, admin akan membalas lewat WA/email.</p>${contactForm()}</div>`;
+  $app.querySelectorAll('[data-buy]').forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api('/orders', { method: 'POST', body: { plan_id: Number(b.dataset.buy) } }); viewSubscription(noLicense); } catch (e) { alertBox(e.message); b.disabled = false; }
+  }));
+  bindOrderCards(() => viewSubscription(noLicense));
+  bindContactForm();
+}
+function alertBox(msg) {
+  const d = document.createElement('p'); d.className = 'down small'; d.textContent = msg; $app.prepend(d); window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function orderCard(o, c) {
+  const wa = waLink(`Halo admin JTRADING, saya ${me.user.email}. Saya sudah transfer untuk pesanan #${o.id} paket ${o.plan} sebesar ${rupiah(o.amount_idr)}. Mohon dicek.`);
+  return `<div class="card" style="border:1px solid var(--accent)"><h2 style="margin-top:0">🧾 Pesanan #${o.id}: ${esc(o.plan)}</h2>
+    <p class="${ORDER_LABEL[o.status][1]}"><b>${ORDER_LABEL[o.status][0]}</b>${o.admin_note ? ' · ' + esc(o.admin_note) : ''}</p>
+    <p style="margin:6px 0">Transfer tepat: <b style="font-size:22px">${rupiah(o.amount_idr)}</b> <button class="ghost small" data-copy="${o.amount_idr}">Salin</button></p>
+    <p class="small muted" style="margin:0">3 digit terakhir adalah kode unik agar pembayaran Anda mudah dicocokkan.</p>
+    ${c.payInfo ? `<div class="pay-info">${esc(c.payInfo).replace(/\n/g, '<br>')}</div>` : '<p class="small warn">Info rekening belum diisi admin. Hubungi admin lewat WA.</p>'}
+    ${c.qris ? `<p><img src="/api/public/qris" alt="QRIS" style="max-width:240px;width:100%;border-radius:12px;background:#fff;padding:8px"></p>` : ''}
+    ${o.status !== 'menunggu_cek' ? `<label>Foto bukti transfer</label><input type="file" accept="image/*" data-proof="${o.id}"><label>Keterangan (opsional, mis. nama pengirim/bank)</label><input data-note="${o.id}" maxlength="300">
+    <p class="row" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button data-confirm="${o.id}">Kirim konfirmasi pembayaran</button>${o.status === 'menunggu_bayar' ? `<button class="ghost" data-cancel="${o.id}">Batalkan</button>` : ''}</p>` : '<p class="small muted">Bukti sudah dikirim. Admin akan segera mengecek; lisensi aktif otomatis setelah disetujui.</p>'}
+    ${wa ? `<p style="margin-bottom:0"><a class="btn wa-btn" href="${wa}" target="_blank" rel="noopener">💬 Konfirmasi via WA admin</a></p>` : ''}</div>`;
+}
+function bindOrderCards(reload) {
+  $app.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => { navigator.clipboard && navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Tersalin'; }));
+  $app.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = async () => { await api(`/orders/${b.dataset.cancel}/cancel`, { method: 'POST' }); reload(); }));
+  $app.querySelectorAll('[data-confirm]').forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.confirm;
+    const file = $app.querySelector(`[data-proof="${id}"]`).files[0];
+    const note = $app.querySelector(`[data-note="${id}"]`).value;
+    b.disabled = true; b.textContent = 'Mengirim…';
+    try {
+      const proof = file ? await shrinkImage(file, 1200, 0.7) : '';
+      await api(`/orders/${id}/confirm`, { method: 'POST', body: { proof, note } });
+      reload();
+    } catch (e) { alertBox(e.message); b.disabled = false; b.textContent = 'Kirim konfirmasi pembayaran'; }
+  }));
+}
+/** Perkecil foto di HP sebelum dikirim (hemat kuota & database). */
+function shrinkImage(file, max, q) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      res(cv.toDataURL('image/jpeg', q)); URL.revokeObjectURL(img.src);
+    };
+    img.onerror = () => rej(new Error('Foto tidak bisa dibaca'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+function contactForm() {
+  return `<form id="cform"><div class="row" style="display:flex;gap:8px;flex-wrap:wrap">
+    ${me ? '' : '<div style="flex:1 1 160px"><label>Nama</label><input name="name" maxlength="60"></div><div style="flex:1 1 160px"><label>No. WA / email untuk dibalas</label><input name="contact" maxlength="60" required></div>'}
+    <div style="flex:1 1 160px"><label>Perihal</label><select name="topic"><option value="registrasi">Registrasi / akun</option><option value="pembayaran">Pembayaran / lisensi</option><option value="bantuan">Bantuan pemakaian</option><option value="umum">Lainnya</option></select></div></div>
+    <label>Pesan</label><textarea name="body" rows="3" maxlength="1500" required style="width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit"></textarea>
+    <p id="cmsg" class="small"></p><button>Kirim pesan</button></form>`;
+}
+function bindContactForm() {
+  const f = document.getElementById('cform');
+  if (!f) return;
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const m = document.getElementById('cmsg');
+    try { await api('/public/message', { method: 'POST', body: Object.fromEntries(new FormData(f)) }); f.reset(); m.className = 'small up'; m.textContent = 'Terkirim. Admin akan menghubungi Anda.'; }
+    catch (e) { m.className = 'small down'; m.textContent = e.message; }
+  };
+}
+async function viewContact() {
+  const c = await getContact();
+  const wa = waLink('Halo admin JTRADING, saya ingin bertanya.');
+  $app.innerHTML = `<div class="card" style="max-width:640px;margin:20px auto"><h1>✉️ Hubungi admin JTRADING</h1>
+    ${wa ? `<p><a class="btn wa-btn" href="${wa}" target="_blank" rel="noopener">💬 Chat WA admin</a></p><p class="small muted">Atau kirim pesan di bawah:</p>` : ''}${contactForm()}</div>`;
+  bindContactForm();
 }
 
 // ===== Detail saham =====
@@ -1538,6 +1667,46 @@ async function viewWatchlist() {
 }
 
 // ===== Headadmin =====
+// ===== Inbox headadmin: pesan & konfirmasi pembayaran =====
+async function renderInbox() {
+  const el = document.getElementById('inbox');
+  if (!el) return;
+  let d;
+  try { d = await api('/admin/inbox'); } catch (e) { el.innerHTML = ''; return; }
+  contactInfo = null;
+  await getContact();
+  const waTo = (contact, text) => {
+    if (!/^[+\d\s().-]{8,20}$/.test(String(contact || '').trim())) return null;
+    let n = String(contact || '').replace(/[^0-9]/g, '');
+    if (n.startsWith('0')) n = '62' + n.slice(1);
+    return n.length >= 9 && n.length <= 15 ? `https://wa.me/${n}?text=${encodeURIComponent(text)}` : null;
+  };
+  const check = d.orders.filter((o) => o.status === 'menunggu_cek');
+  const waiting = d.orders.filter((o) => o.status === 'menunggu_bayar');
+  const newMsg = d.messages.filter((m) => m.status === 'baru');
+  const orderRow = (o) => `<div class="card" style="margin:0 0 8px;padding:10px;${o.status === 'menunggu_cek' ? 'border-color:#22c55e' : ''}">
+    <div class="small"><b>#${o.id} · ${esc(o.plan)} · ${rupiah(o.amount_idr)}</b> · <span class="muted">${esc(o.created_at)}</span></div>
+    <div class="small">${esc(o.name || '')} · ${esc(o.email)}</div>
+    <div class="small ${ORDER_LABEL[o.status][1]}" style="margin:4px 0">${ORDER_LABEL[o.status][0]}${o.note ? ` · <span class="muted">"${esc(o.note)}"</span>` : ''}${o.admin_note ? ` · <span class="muted">${esc(o.admin_note)}</span>` : ''}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${o.has_proof ? `<a class="btn ghost-link" href="/api/admin/orders/${o.id}/proof" target="_blank">📎 Lihat bukti</a>` : ''}${o.status === 'menunggu_cek' || o.status === 'menunggu_bayar' ? `<button data-ok="${o.id}">✅ Setujui & aktifkan</button><button class="ghost" data-no="${o.id}">Tolak</button>` : ''}</div></div>`;
+  el.innerHTML = `<div class="card" style="border:1px solid ${check.length || newMsg.length ? '#22c55e' : 'var(--line)'}">
+    <h2 style="margin-top:0">📥 Inbox & pembayaran ${check.length + newMsg.length ? `<span class="badge SELL">${check.length + newMsg.length} baru</span>` : ''}</h2>
+    ${!contactInfo.wa ? '<p class="warn small">Nomor WA admin belum diisi. Isi di kartu "Kontak WA & info pembayaran" di bawah agar calon user bisa menghubungi Anda.</p>' : ''}
+    <div class="grid g4" style="margin-bottom:10px"><div class="stat"><span class="muted small">Perlu dicek</span><b class="${check.length ? 'up' : ''}">${check.length}</b></div><div class="stat"><span class="muted small">Belum bayar</span><b>${waiting.length}</b></div><div class="stat"><span class="muted small">Pesan baru</span><b>${newMsg.length}</b></div><div class="stat"><span class="muted small">Total pesanan</span><b>${d.orders.length}</b></div></div>
+    <h2>🧾 Pesanan lisensi</h2>${d.orders.length ? d.orders.filter((o) => o.status !== 'batal').slice(0, 25).map(orderRow).join('') : '<p class="muted small">Belum ada pesanan.</p>'}
+    <h2 style="margin-top:14px">✉️ Pesan</h2>
+    ${d.messages.length ? d.messages.slice(0, 30).map((m) => { const w = waTo(m.contact, `Halo ${m.name || ''}, ini admin JTRADING menanggapi pesan Anda: "${String(m.body).slice(0, 80)}"`); return `<div class="card" style="margin:0 0 8px;padding:10px">
+      <div class="small"><b>${esc(m.name || m.email || 'Tamu')}</b> · ${esc(m.contact || m.email || '')} · <span class="pill">${esc(m.topic)}</span> · <span class="muted">${esc(m.created_at)}</span></div>
+      <p style="margin:6px 0">${esc(m.body)}</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><select data-ms="${m.id}" style="width:auto">${['baru', 'diproses', 'selesai'].map((x) => `<option ${x === m.status ? 'selected' : ''}>${x}</option>`).join('')}</select>
+      <input data-mn="${m.id}" value="${esc(m.admin_note)}" placeholder="catatan follow-up" style="flex:1 1 160px">${w ? `<a class="btn wa-btn" href="${w}" target="_blank" rel="noopener">💬 Balas WA</a>` : m.contact && m.contact.includes('@') ? `<a class="btn ghost-link" href="mailto:${esc(m.contact)}">✉️ Email</a>` : ''}</div></div>`; }).join('') : '<p class="muted small">Belum ada pesan.</p>'}
+  </div>`;
+  el.querySelectorAll('[data-ok]').forEach((b) => (b.onclick = async () => { b.disabled = true; try { await api(`/admin/orders/${b.dataset.ok}/approve`, { method: 'POST', body: {} }); toast('Disetujui, lisensi aktif'); renderInbox(); } catch (e) { toast(e.message, true); b.disabled = false; } }));
+  el.querySelectorAll('[data-no]').forEach((b) => (b.onclick = async () => { const note = prompt('Alasan ditolak (dilihat pembeli):') || ''; await api(`/admin/orders/${b.dataset.no}/reject`, { method: 'POST', body: { admin_note: note } }); renderInbox(); }));
+  el.querySelectorAll('[data-ms]').forEach((sel) => (sel.onchange = () => api(`/admin/messages/${sel.dataset.ms}`, { method: 'PATCH', body: { status: sel.value } }).then(() => toast('Status disimpan'))));
+  el.querySelectorAll('[data-mn]').forEach((inp) => (inp.onchange = () => api(`/admin/messages/${inp.dataset.mn}`, { method: 'PATCH', body: { admin_note: inp.value } }).then(() => toast('Catatan disimpan'))));
+}
+
 // ===== Monitoring pengunjung & penggunaan (khusus headadmin) =====
 const PATH_LABEL = { '#/ (beranda)': 'Beranda publik', '#/register': 'Halaman daftar', '#/login': 'Halaman masuk', '#/ (dashboard)': 'Dashboard', '#/stock': 'Detail saham', '#/scanner': 'Pemindai', '#/akurasi': 'Akurasi', '#/panduan': 'Panduan', '#/watchlist': 'Watchlist', '#/admin': 'Headadmin' };
 async function renderVisitors(days) {
@@ -1619,7 +1788,8 @@ async function viewAdmin() {
   const planOpts = pl.plans.filter((p) => p.active).map((p) => `<option value="${p.id}">${esc(p.name)} (${rupiah(p.price_idr)}/${p.duration_days} hr)</option>`).join('');
   setTimeout(renderIntelligence, 0);
   setTimeout(() => renderVisitors(7), 0);
-  $app.innerHTML = `<h1>Dashboard Headadmin</h1><div id="iq"><p class="muted small">Menghitung skor kecerdasan JTRADING…</p></div><div id="visitors"></div>
+  setTimeout(renderInbox, 0);
+  $app.innerHTML = `<h1>Dashboard Headadmin</h1><div id="inbox"></div><div id="iq"><p class="muted small">Menghitung skor kecerdasan JTRADING…</p></div><div id="visitors"></div>
     <div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">User aktif</span><b>${cnt('active')}</b></div>
       <div class="stat"><span class="muted small">Menunggu aktivasi</span><b class="${cnt('pending') ? 'down' : ''}">${cnt('pending')}</b></div>
@@ -1657,6 +1827,14 @@ async function viewAdmin() {
         <div><label>Ref. pembayaran</label><input name="payment_ref" placeholder="mis. transfer BCA 06/12" /></div></div>
         <p><button>Aktifkan lisensi</button> <button type="button" class="ghost" id="grantCancel">Batal</button></p></form>
       <div id="licList"></div></div>
+
+    <div class="card"><h2>💬 Kontak WA & info pembayaran</h2>
+      <form id="payset"><label>Nomor WA headadmin (mis. 0812xxxx)</label><input name="admin_wa" inputmode="tel" value="${esc(settings.admin_wa ?? '')}" placeholder="08xxxxxxxxxx" />
+      <label>Info pembayaran yang dilihat pembeli (rekening, e-wallet, atas nama)</label><textarea name="pay_info" rows="4" maxlength="1000" style="width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit" placeholder="BCA 1234567890 a.n. ...&#10;DANA/OVO/GoPay 08xx a.n. ...">${esc(settings.pay_info ?? '')}</textarea>
+      <label>Gambar QRIS (opsional) ${settings.qris ? '· <span class="up">sudah ada</span> <a href="/api/public/qris" target="_blank">lihat</a>' : ''}</label><input type="file" accept="image/*" id="qrisfile" />
+      ${settings.qris ? '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qrisdel" style="width:auto"> Hapus QRIS</label>' : ''}
+      <p><button>Simpan</button></p></form>
+      <p class="muted small">Nomor WA dipakai untuk tombol "Chat WA admin" di semua halaman dan tombol konfirmasi pembayaran. Info pembayaran tampil di halaman Langganan setelah user memilih paket.</p></div>
 
     <div class="card"><h2>Trial untuk pendaftar baru</h2>
       <form id="trial" class="row"><div><label>Lama trial (hari, 0 = tanpa trial)</label><input name="trial_days" type="number" min="0" max="30" value="${esc(settings.trial_days ?? 0)}" /></div>
@@ -1723,6 +1901,16 @@ async function viewAdmin() {
         viewAdmin();
       }),
   );
+  document.getElementById('payset').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = Object.fromEntries(new FormData(ev.target));
+    const f = document.getElementById('qrisfile').files[0];
+    if (f) fd.qris = await shrinkImage(f, 900, 0.85);
+    else if (document.getElementById('qrisdel') && document.getElementById('qrisdel').checked) fd.qris = '';
+    await api('/admin/settings', { method: 'PUT', body: fd })
+      .then(() => { contactInfo = null; toast('Kontak & info pembayaran disimpan'); })
+      .catch((e) => toast(e.message, true));
+  };
   document.getElementById('trial').onsubmit = async (ev) => {
     ev.preventDefault();
     await api('/admin/settings', { method: 'PUT', body: Object.fromEntries(new FormData(ev.target)) })

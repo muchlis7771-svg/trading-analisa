@@ -35,9 +35,14 @@ async function symbolRow(env: Env, symbol: string) {
 route('POST', '/api/auth/register', (req, env) => register(req, env));
 route('POST', '/api/auth/login', (req, env) => login(req, env));
 route('POST', '/api/auth/logout', (req, env) => logout(req, env));
-route('GET', '/api/me', async (_req, _env, ctx) => {
+route('GET', '/api/me', async (_req, env, ctx) => {
   const c = requireAuth(ctx);
-  return json({ user: c.user, features: [...c.features], license: c.license });
+  const inbox = c.user.role === 'headadmin'
+    ? await env.DB.prepare("SELECT (SELECT COUNT(*) FROM messages WHERE status = 'baru') + (SELECT COUNT(*) FROM orders WHERE status = 'menunggu_cek') AS n").first<{ n: number }>()
+    : null;
+  // Lisensi perpanjangan yang sudah dibayar (mulai setelah yang sekarang habis).
+  const until = c.license ? await env.DB.prepare("SELECT MAX(expires_at) AS e FROM licenses WHERE user_id = ? AND status = 'active'").bind(c.user.id).first<{ e: string | null }>() : null;
+  return json({ user: c.user, features: [...c.features], license: c.license ? { ...c.license, until: until?.e ?? c.license.expires_at } : null, inbox: inbox?.n ?? 0 });
 });
 route('GET', '/api/plans', async (_req, env) => {
   const plans = await env.DB.prepare('SELECT id, code, name, price_idr, duration_days FROM plans WHERE active = 1 ORDER BY price_idr').all();
@@ -45,6 +50,134 @@ route('GET', '/api/plans', async (_req, env) => {
   return json(
     plans.results.map((p: any) => ({ ...p, features: pf.results.filter((x: any) => x.plan_id === p.id).map((x: any) => x.name) })),
   );
+});
+
+// ---------- Kontak WA, pembelian lisensi, inbox ----------
+async function setting(env: Env, key: string): Promise<string> {
+  const r = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first<{ value: string }>();
+  return r?.value ?? '';
+}
+const ORDER_STATUS = ['menunggu_bayar', 'menunggu_cek', 'disetujui', 'ditolak', 'batal'];
+route('GET', '/api/public/contact', async (_req, env) => {
+  const [wa, pay, qris] = await Promise.all([setting(env, 'admin_wa'), setting(env, 'pay_info'), setting(env, 'qris')]);
+  return json({ wa, payInfo: pay, qris: !!qris });
+});
+route('GET', '/api/public/qris', async (_req, env) => {
+  const q = await setting(env, 'qris');
+  const m = q.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/);
+  if (!m) throw new HttpError(404, 'QRIS belum diisi');
+  const bin = Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0));
+  return new Response(bin, { headers: { 'content-type': m[1], 'cache-control': 'public, max-age=300' } });
+});
+route('POST', '/api/public/message', async (req, env, ctx) => {
+  const b = await body<any>(req);
+  const text = String(b?.body ?? '').trim().slice(0, 1500);
+  if (text.length < 3) throw new HttpError(400, 'Pesan masih kosong');
+  const contact = String(b?.contact ?? '').trim().slice(0, 60);
+  if (!ctx && contact.length < 6) throw new HttpError(400, 'Isi nomor WA atau email agar admin bisa membalas');
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE created_at > datetime('now', '-1 hour')").first<{ n: number }>();
+  if ((recent?.n ?? 0) > 60) throw new HttpError(429, 'Terlalu banyak pesan, coba lagi nanti');
+  const topic = ['umum', 'registrasi', 'pembayaran', 'bantuan'].includes(b?.topic) ? b.topic : 'umum';
+  await env.DB.prepare('INSERT INTO messages (user_id, name, contact, topic, body) VALUES (?,?,?,?,?)')
+    .bind(ctx?.user.id ?? null, String(b?.name ?? ctx?.user.name ?? '').slice(0, 60), contact || (ctx?.user.email ?? ''), topic, text).run();
+  return json({ ok: true });
+});
+route('GET', '/api/orders', async (_req, env, ctx) => {
+  const c = requireAuth(ctx);
+  const [orders, lic] = await Promise.all([
+    env.DB.prepare('SELECT o.id, o.plan_id, p.name AS plan, p.duration_days, o.amount_idr, o.status, o.note, o.admin_note, o.created_at, o.paid_at, o.reviewed_at, o.proof IS NOT NULL AS has_proof FROM orders o JOIN plans p ON p.id = o.plan_id WHERE o.user_id = ? ORDER BY o.id DESC LIMIT 30').bind(c.user.id).all(),
+    env.DB.prepare("SELECT l.id, p.name AS plan, l.status, l.starts_at, l.expires_at, l.paid_idr FROM licenses l JOIN plans p ON p.id = l.plan_id WHERE l.user_id = ? ORDER BY l.id DESC LIMIT 30").bind(c.user.id).all(),
+  ]);
+  return json({ orders: orders.results, licenses: lic.results });
+});
+route('POST', '/api/orders', async (req, env, ctx) => {
+  const c = requireAuth(ctx);
+  const b = await body<{ plan_id: number }>(req);
+  const plan = await env.DB.prepare('SELECT id, price_idr FROM plans WHERE id = ? AND active = 1').bind(Number(b.plan_id)).first<{ id: number; price_idr: number }>();
+  if (!plan) throw new HttpError(400, 'Paket tidak ditemukan');
+  const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN ('menunggu_bayar','menunggu_cek')").bind(c.user.id).first<{ n: number }>();
+  if ((open?.n ?? 0) >= 3) throw new HttpError(400, 'Masih ada 3 pesanan yang belum selesai. Selesaikan atau batalkan dulu.');
+  // Kode unik 3 digit supaya transfer mudah dicocokkan di mutasi rekening.
+  const code = plan.price_idr > 0 ? 100 + Math.floor(Math.random() * 900) : 0;
+  const r = await env.DB.prepare('INSERT INTO orders (user_id, plan_id, amount_idr) VALUES (?,?,?) RETURNING id').bind(c.user.id, plan.id, plan.price_idr + code).first<{ id: number }>();
+  await audit(env, c.user.id, 'order.create', { id: r?.id, plan: plan.id });
+  return json({ id: r?.id });
+});
+async function myOrder(env: Env, ctx: AuthContext | null, id: string) {
+  const c = requireAuth(ctx);
+  const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?').bind(Number(id), c.user.id).first<any>();
+  if (!o) throw new HttpError(404, 'Pesanan tidak ditemukan');
+  return { c, o };
+}
+route('POST', '/api/orders/:id/confirm', async (req, env, ctx, p) => {
+  const { c, o } = await myOrder(env, ctx, p.id);
+  if (!['menunggu_bayar', 'menunggu_cek', 'ditolak'].includes(o.status)) throw new HttpError(400, 'Pesanan ini sudah diproses');
+  const b = await body<{ proof?: string; note?: string }>(req);
+  const proof = String(b.proof ?? '');
+  if (proof && (!/^data:image\/(jpeg|png|webp);base64,/.test(proof) || proof.length > 700000)) throw new HttpError(400, 'Foto bukti tidak valid atau terlalu besar');
+  if (!proof && !String(b.note ?? '').trim()) throw new HttpError(400, 'Lampirkan foto bukti transfer atau tulis keterangan pembayaran');
+  await env.DB.batch([
+    env.DB.prepare("UPDATE orders SET status = 'menunggu_cek', proof = COALESCE(?, proof), note = ?, paid_at = datetime('now') WHERE id = ?").bind(proof || null, String(b.note ?? '').slice(0, 300), o.id),
+    env.DB.prepare("INSERT INTO messages (user_id, name, contact, topic, body, order_id) VALUES (?,?,?,?,?,?)").bind(c.user.id, c.user.name, c.user.email, 'pembayaran', `Konfirmasi pembayaran pesanan #${o.id} (Rp ${o.amount_idr.toLocaleString('id-ID')}). ${String(b.note ?? '').slice(0, 300)}`, o.id),
+  ]);
+  return json({ ok: true });
+});
+route('POST', '/api/orders/:id/cancel', async (_req, env, ctx, p) => {
+  const { o } = await myOrder(env, ctx, p.id);
+  if (o.status !== 'menunggu_bayar') throw new HttpError(400, 'Pesanan ini tidak bisa dibatalkan');
+  await env.DB.prepare("UPDATE orders SET status = 'batal' WHERE id = ?").bind(o.id).run();
+  return json({ ok: true });
+});
+route('GET', '/api/admin/inbox', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  const [orders, msgs] = await Promise.all([
+    env.DB.prepare(`SELECT o.id, o.user_id, u.email, u.name, p.name AS plan, p.duration_days, o.amount_idr, o.status, o.note, o.admin_note, o.created_at, o.paid_at, o.reviewed_at, o.proof IS NOT NULL AS has_proof
+      FROM orders o JOIN users u ON u.id = o.user_id JOIN plans p ON p.id = o.plan_id ORDER BY (o.status = 'menunggu_cek') DESC, o.id DESC LIMIT 60`).all(),
+    env.DB.prepare(`SELECT m.*, u.email FROM messages m LEFT JOIN users u ON u.id = m.user_id ORDER BY (m.status = 'baru') DESC, m.id DESC LIMIT 80`).all(),
+  ]);
+  return json({ orders: orders.results, messages: msgs.results });
+});
+route('GET', '/api/admin/orders/:id/proof', async (_req, env, ctx, p) => {
+  requireAdmin(ctx);
+  const o = await env.DB.prepare('SELECT proof FROM orders WHERE id = ?').bind(Number(p.id)).first<{ proof: string | null }>();
+  const m = o?.proof?.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/);
+  if (!m) throw new HttpError(404, 'Tidak ada bukti');
+  return new Response(Uint8Array.from(atob(m[2]), (ch) => ch.charCodeAt(0)), { headers: { 'content-type': m[1], 'cache-control': 'private, no-store' } });
+});
+route('POST', '/api/admin/orders/:id/approve', async (req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  const o = await env.DB.prepare('SELECT o.*, p.duration_days FROM orders o JOIN plans p ON p.id = o.plan_id WHERE o.id = ?').bind(Number(p.id)).first<any>();
+  if (!o) throw new HttpError(404, 'Pesanan tidak ditemukan');
+  if (o.status === 'disetujui') throw new HttpError(400, 'Sudah disetujui');
+  const b = await body<{ admin_note?: string }>(req).catch(() => ({}) as any);
+  // Perpanjangan: masa aktif baru dimulai dari akhir lisensi aktif yang masih berjalan (tidak hangus).
+  const cur = await env.DB.prepare("SELECT MAX(expires_at) AS e FROM licenses WHERE user_id = ? AND status = 'active' AND expires_at > datetime('now')").bind(o.user_id).first<{ e: string | null }>();
+  const start = cur?.e ?? null;
+  const lic = await env.DB.prepare(
+    `INSERT INTO licenses (user_id, plan_id, starts_at, expires_at, paid_idr, payment_ref, granted_by)
+     VALUES (?, ?, COALESCE(?, datetime('now')), datetime(COALESCE(?, datetime('now')), ?), ?, ?, ?) RETURNING id`,
+  ).bind(o.user_id, o.plan_id, start, start, `+${o.duration_days} days`, o.amount_idr, `pesanan #${o.id}`, c.user.id).first<{ id: number }>();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE orders SET status = 'disetujui', license_id = ?, admin_note = ?, reviewed_at = datetime('now') WHERE id = ?").bind(lic?.id ?? null, String(b?.admin_note ?? '').slice(0, 300), o.id),
+    env.DB.prepare("UPDATE users SET status = 'active' WHERE id = ? AND status = 'pending'").bind(o.user_id),
+    env.DB.prepare("UPDATE messages SET status = 'selesai' WHERE order_id = ?").bind(o.id),
+  ]);
+  await audit(env, c.user.id, 'order.approve', { id: o.id, license: lic?.id });
+  return json({ ok: true });
+});
+route('POST', '/api/admin/orders/:id/reject', async (req, env, ctx, p) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ admin_note?: string }>(req).catch(() => ({}) as any);
+  await env.DB.prepare("UPDATE orders SET status = 'ditolak', admin_note = ?, reviewed_at = datetime('now') WHERE id = ? AND status != 'disetujui'").bind(String(b?.admin_note ?? '').slice(0, 300), Number(p.id)).run();
+  await audit(env, c.user.id, 'order.reject', p.id);
+  return json({ ok: true });
+});
+route('PATCH', '/api/admin/messages/:id', async (req, env, ctx, p) => {
+  requireAdmin(ctx);
+  const b = await body<{ status?: string; admin_note?: string }>(req);
+  if (b.status && !['baru', 'diproses', 'selesai'].includes(b.status)) throw new HttpError(400, 'Status tidak valid');
+  await env.DB.prepare('UPDATE messages SET status = COALESCE(?, status), admin_note = COALESCE(?, admin_note) WHERE id = ?').bind(b.status ?? null, b.admin_note === undefined ? null : String(b.admin_note).slice(0, 300), Number(p.id)).run();
+  return json({ ok: true });
 });
 
 // Status publik sederhana (tanpa data pribadi) untuk memantau apakah update data berjalan.
@@ -509,7 +642,7 @@ route('POST', '/api/admin/users/:id/logout', async (_req, env, ctx, p) => {
 route('GET', '/api/admin/settings', async (_req, env, ctx) => {
   requireAdmin(ctx);
   const r = await env.DB.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
-  return json(Object.fromEntries(r.results.map((x) => [x.key, x.value])));
+  return json(Object.fromEntries(r.results.map((x) => [x.key, x.key === 'qris' ? (x.value ? 'ada' : '') : x.value])));
 });
 route('PUT', '/api/admin/settings', async (req, env, ctx) => {
   const c = requireAdmin(ctx);
@@ -517,6 +650,19 @@ route('PUT', '/api/admin/settings', async (req, env, ctx) => {
   const stmts: D1PreparedStatement[] = [];
   if (b.trial_days !== undefined) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('trial_days', ?)").bind(String(Math.max(0, Math.min(30, Number(b.trial_days) || 0)))));
   if (b.trial_plan) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('trial_plan', ?)").bind(String(b.trial_plan)));
+  const x = b as any;
+  if (x.admin_wa !== undefined) {
+    let wa = String(x.admin_wa).replace(/[^0-9]/g, '');
+    if (wa.startsWith('0')) wa = '62' + wa.slice(1);
+    if (wa && (wa.length < 9 || wa.length > 15)) throw new HttpError(400, 'Nomor WA tidak valid');
+    stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('admin_wa', ?)").bind(wa));
+  }
+  if (x.pay_info !== undefined) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('pay_info', ?)").bind(String(x.pay_info).slice(0, 1000)));
+  if (x.qris !== undefined) {
+    const q = String(x.qris);
+    if (q && (!/^data:image\/(jpeg|png|webp);base64,/.test(q) || q.length > 700000)) throw new HttpError(400, 'Gambar QRIS tidak valid atau terlalu besar');
+    stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('qris', ?)").bind(q));
+  }
   if (stmts.length) await env.DB.batch(stmts);
   await audit(env, c.user.id, 'settings.update', b);
   return json({ ok: true });
