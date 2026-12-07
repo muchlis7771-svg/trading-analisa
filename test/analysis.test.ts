@@ -398,3 +398,13 @@ test('calibrated chance uses the lower of train/test and needs enough samples', 
   assert.equal(p.p, 52);
   assert.equal(probFor(cal, 45), null);
 });
+
+test('extra methods: rule tester applies fee and one position at a time', async () => {
+  const { testRule, stat, testMethod } = await import('../src/analysis/methods.ts');
+  const bars = [...Array(300)].map((_, i) => { const p = 100 + Math.sin(i / 7) * 3 + i * 0.01; return { ts: i * 900, open: p, high: p + 0.6, low: p - 0.6, close: p + 0.1, volume: 1000 + (i % 5) * 100 }; });
+  const t = testRule(bars, 'US', (i) => i % 50 === 0);
+  assert.ok(t.length > 0 && t.length <= 6);
+  const st = stat(t);
+  assert.equal(st.trades, t.length);
+  assert.ok(Array.isArray(testMethod('rsi_bounce', bars, 'CRYPTO')));
+});

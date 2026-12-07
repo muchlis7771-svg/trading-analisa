@@ -12,6 +12,7 @@ import { UNIVERSE } from '../src/scanner.ts';
 import { learnDaily } from '../src/analysis/dailylearn.ts';
 import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
 import { calibrate } from '../src/analysis/calibrate.ts';
+import { METHOD_IDS, stat, testEnsemble, testMethod, type MethodId, type MTrade } from '../src/analysis/methods.ts';
 
 const SERVER = process.env.JTRADING_SERVER_URL ?? 'https://trading-analisa.muchlis7771.workers.dev';
 const out = process.argv[2] ?? 'latest.json';
@@ -213,7 +214,37 @@ try {
     }
   }
 } catch (e) { console.error('kalibrasi', String(e)); }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration }));
+// Metode analisa lain + gabungan: tiap metode diuji per pasar (latih 60% / uji 40%). Gabungan hanya memakai
+// metode yang untung di data latih; dipakai live hanya bila juga untung di data uji (>= 30 transaksi).
+const methods: any = {};
+try {
+  for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
+    const items = pool.day[m].filter((x) => x.bars.length >= 200);
+    if (items.length < 3) continue;
+    const split = (f: (b: Bar[]) => MTrade[]) => {
+      const tr: MTrade[] = [], te: MTrade[] = [];
+      for (const it of items) { const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts; for (const t of f(it.bars)) (t.ts < cut ? tr : te).push(t); }
+      return { train: stat(tr), test: stat(te) };
+    };
+    const per: any = {};
+    for (const id of METHOD_IDS) {
+      per[id] = split((b) => testMethod(id, b, m));
+      console.log(`  METODE ${m} ${id}: latih ${JSON.stringify(per[id].train)} | uji ${JSON.stringify(per[id].test)}`);
+    }
+    const good = METHOD_IDS.filter((id) => per[id].train.trades >= 30 && per[id].train.exp > 0).sort((a, b) => per[b].train.exp - per[a].train.exp);
+    let ens: any = null;
+    for (const votes of [1, 2]) {
+      if (good.length < votes) continue;
+      const r = split((b) => testEnsemble(good, b, m, votes));
+      console.log(`  GABUNGAN ${m} ${votes} suara dari [${good.join(',')}]: latih ${JSON.stringify(r.train)} | uji ${JSON.stringify(r.test)}`);
+      if (r.train.trades >= 30 && r.train.exp > 0 && (!ens || r.train.exp > ens.train.exp)) ens = { votes, ...r };
+    }
+    const accepted = !!ens && ens.test.trades >= 30 && ens.test.exp > 0;
+    methods[m] = { accepted, ids: accepted ? good : [], votes: ens?.votes ?? null, train: ens?.train ?? null, test: ens?.test ?? null, per };
+    console.log(`SETEL METODE ${m}: ${accepted ? 'DIPAKAI' : 'tidak dipakai'} [${good.join(',')}] ${ens ? `${ens.votes} suara, uji ${JSON.stringify(ens.test)}` : '(tidak ada metode untung di data latih)'}`);
+  }
+} catch (e) { console.error('metode', String(e)); }
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration, methods }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);
