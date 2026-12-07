@@ -55,6 +55,8 @@ export interface Profile {
   minAgreement: number;
   /** Target = risiko x rasio ini (default 1,5). */
   rewardRisk?: number;
+  /** Cara keluar hasil setelan mesin (lihat backtest opts.exitMode). */
+  exitMode?: 'fixed' | 'partial' | 'trail';
 }
 export const PROFILES: Record<'day' | 'hour', Profile> = {
   day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY, threshold: 35, minAgreement: 65 },

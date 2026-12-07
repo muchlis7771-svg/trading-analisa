@@ -81,22 +81,29 @@ export async function newsSentiment(env: Env, symbol: string): Promise<number> {
 }
 
 /** Perbarui hasil sinyal yang masih terbuka (target/stop/expired) berdasarkan bar baru. */
-function resolveOutcomes(history: { id: number; generated_at: number; action: string; target: number; stop_loss: number }[], bars: Bar[]) {
+function resolveOutcomes(history: { id: number; generated_at: number; action: string; entry?: number; target: number; stop_loss: number }[], bars: Bar[], exitMode: 'fixed' | 'partial' | 'trail' = 'fixed') {
   const updates: { id: number; outcome: string; exit: number; at: number }[] = [];
   for (const h of history) {
     const after = bars.filter((b) => b.ts > h.generated_at);
+    const long = h.action === 'BUY';
+    const mode = long && h.entry ? exitMode : 'fixed';
+    const entry = h.entry ?? 0, risk = Math.abs(entry - h.stop_loss);
+    let stop = h.stop_loss, banked = 0, bankedPx = 0, best = entry;
     let outcome: string | null = null;
     let exit = 0, at = 0;
     for (const b of after) {
-      const long = h.action === 'BUY';
-      if (long ? b.low <= h.stop_loss : b.high >= h.stop_loss) { outcome = 'stop'; exit = h.stop_loss; at = b.ts; break; }
+      if (long ? b.low <= stop : b.high >= stop) { outcome = 'stop'; exit = stop; at = b.ts; break; }
       if (long ? b.high >= h.target : b.low <= h.target) { outcome = 'target'; exit = h.target; at = b.ts; break; }
+      best = Math.max(best, b.high);
+      if (mode === 'partial' && !banked && b.high >= entry + risk) { banked = 0.5; bankedPx = entry + risk; stop = entry; }
+      if (mode === 'trail' && best >= entry + risk && best - risk > stop) stop = best - risk;
     }
     // Kedaluwarsa setelah ±1 hari bursa: dicatat dengan harga penutupan saat itu (untung/rugi apa adanya).
     if (!outcome && after.length >= 24 && nowSec() - h.generated_at > 20 * 3600) {
       const last = after[Math.min(after.length - 1, 23)];
       outcome = 'expired'; exit = last.close; at = last.ts;
     }
+    if (outcome && banked) { exit = bankedPx * banked + exit * (1 - banked); if (outcome === 'stop') outcome = 'expired'; }
     if (outcome) updates.push({ id: h.id, outcome, exit, at });
   }
   return updates;
@@ -280,7 +287,7 @@ export function liveRegime(stored: Regime | undefined, ctx: MarketContext | null
 export async function dayProfile(env: Env): Promise<Profile> {
   const r = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'risk_params'").first<{ data: string }>();
   const rp = r ? JSON.parse(r.data) : null;
-  return rp?.accepted ? { ...PROFILES.day, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk } : PROFILES.day;
+  return rp?.accepted ? { ...PROFILES.day, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk, exitMode: rp.exitMode ?? 'fixed' } : PROFILES.day;
 }
 
 export async function loadWeights(env: Env, symbol: string, ctx: MarketContext | null = null): Promise<Weights | null> {
@@ -345,7 +352,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   )
     .bind(s.symbol)
     .all<{ id: number; generated_at: number; action: string; entry: number; target: number; stop_loss: number; factors: string }>();
-  const resolved = resolveOutcomes(open.results, intraday);
+  const resolved = resolveOutcomes(open.results, intraday, (await dayProfile(env)).exitMode ?? 'fixed');
   for (const u of resolved) {
     stmts.push(env.DB.prepare('UPDATE signal_history SET outcome = ?, exit_price = ?, closed_at = ? WHERE id = ?').bind(u.outcome, u.exit, u.at, u.id));
   }

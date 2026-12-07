@@ -548,7 +548,7 @@ async function strictEval(symbol, market, profile = 'day') {
   const sig = JT.analyze(b.bars, b.daily, market, b.newsSentiment || 0, P, b.extra || undefined, b.weights || undefined);
   const w = b.weights || undefined;
   // Uji dengan data tertunda 15 menit + antrian beli 30 menit (seperti kondisi nyata data gratis).
-  const dly = profile === 'day' ? { delayBars: 1, fillBars: 2 } : { delayBars: 3, fillBars: 6 };
+  const dly = profile === 'day' ? { delayBars: 1, fillBars: 2, exitMode: P.exitMode || 'fixed' } : { delayBars: 3, fillBars: 6 };
   const bt = JT.backtest(b.bars, b.daily, market, P, undefined, { weights: w, ...dly });
   // Aturan Mode Ketat hasil setelan otomatis mesin (bila lolos uji di data baru), selain itu aturan standar.
   const rules = b.strict && b.strict.accepted && b.strict.rules ? b.strict.rules : JT.STRICT;
@@ -559,7 +559,7 @@ async function strictEval(symbol, market, profile = 'day') {
   const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
   const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, liveRecord: b.liveRecord || null, regime: b.regime || null, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
   const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
-  const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, interval: profile === 'day' ? 15 : 5, tuned: rules !== JT.STRICT, tune: b.strict };
+  const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, profile: P, interval: profile === 'day' ? 15 : 5, tuned: rules !== JT.STRICT, tune: b.strict };
   evalCache[k] = { at: Date.now(), v };
   return v;
 }
@@ -589,6 +589,16 @@ function freshLine(ev) {
 }
 
 /** Cara masuk yang aman dengan data tertunda: antrian beli (limit) berbatas waktu + harga batal. */
+/** Cara keluar hasil setelan mesin (ambil untung sebagian / trailing stop). */
+function exitLine(profile, entry, stop, market) {
+  const mode = profile && profile.exitMode;
+  if (!mode || mode === 'fixed') return '';
+  const r = entry - stop;
+  return mode === 'partial'
+    ? `<li>💰 <b>Ambil untung 50% di ${fmt(JT.roundPrice(entry + r, market, 'down'))}</b>, lalu pindahkan stop-loss sisa posisi ke harga beli ${fmt(entry)} (hasil setelan mesin: terbukti lebih baik di data uji).</li>`
+    : `<li>📈 <b>Trailing stop</b>: setelah harga naik ke ${fmt(JT.roundPrice(entry + r, market, 'down'))}, naikkan stop-loss mengikuti harga tertinggi dikurangi ${fmt(r)} (hasil setelan mesin).</li>`;
+}
+
 function orderLine(market, entry, target, windowMin = 30) {
   const st = mStatus(market);
   const cancel = JT.roundPrice(JT.cancelAbove({ action: 'BUY', entry, target }), market, 'up');
@@ -607,7 +617,7 @@ async function renderStrictCard(d) {
       const ev = await strictEval(d.symbol, d.market, p);
       const s = ev.sig;
       parts.push(`<h3 style="margin:12px 0 4px">${label}</h3>${strictBox(ev)}
-        ${ev.pass && s ? `<ul class="reasons small" style="margin:6px 0 0"><li>Beli ${fmt(s.entry)} · target <span class="up">${fmt(s.target)}</span> · stop <span class="down">${fmt(s.stopLoss)}</span></li>${orderLine(d.market, s.entry, s.target)}${sizeLine(s.entry, s.stopLoss, d.market)}</ul>` : ''}
+        ${ev.pass && s ? `<ul class="reasons small" style="margin:6px 0 0"><li>Beli ${fmt(s.entry)} · target <span class="up">${fmt(s.target)}</span> · stop <span class="down">${fmt(s.stopLoss)}</span></li>${orderLine(d.market, s.entry, s.target)}${exitLine(p === 'day' ? ev.profile : null, s.entry, s.stopLoss, d.market)}${sizeLine(s.entry, s.stopLoss, d.market)}</ul>` : ''}
         <details><summary class="small">Semua syarat (${ev.checks.filter((c) => c.ok).length}/${ev.checks.length} terpenuhi)</summary><ul class="reasons small">${ev.checks.map((c) => `<li>${c.ok ? '✅' : '❌'} ${esc(c.label)}: ${esc(c.detail)}</li>`).join('')}</ul></details>`);
     }
     el.innerHTML = `<h2>🛡️ Mode Ketat</h2>${lossLimitHit() ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini.</b></p>' : ''}${parts.join('')}
@@ -687,6 +697,7 @@ async function renderBuyPlan(d) {
           ${timingLine(d.market, prof)}
           <li>Bila kena target: ${sgn(netGain)} bersih · bila kena stop: ${sgn(netLoss)} bersih (setelah biaya)</li>
           ${orderLine(d.market, r.entry, r.target)}
+          ${exitLine(r._ev && r._ev.profile, r.entry, r.stop_loss, d.market)}
           ${sizeLine(r.entry, r.stop_loss, d.market)}
           ${nd ? `<li>Peluang ditutup naik ${esc(JT.dateLabel(target).split(',')[0])}: ${nd.probUp ?? '–'}% <span class="muted">(uji arah: benar ${nd.test.hitRate ?? '–'}% vs dasar ${nd.test.baseUpRate}%)</span></li>` : ''}
           ${r._ev ? `<li>${freshLine(r._ev).replace(/<\/?p[^>]*>/g, '')}</li>` : ''}
