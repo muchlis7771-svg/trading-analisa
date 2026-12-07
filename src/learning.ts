@@ -106,7 +106,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     }
     stmts.push(env.DB.prepare("DELETE FROM learning_runs WHERE trained_at < datetime('now', '-400 days')"));
     const rp = j.riskParams;
-    if (rp && typeof rp.dailyAtrFrac === 'number' && rp.dailyAtrFrac >= 0.2 && rp.dailyAtrFrac <= 1.5 && typeof rp.rewardRisk === 'number' && rp.rewardRisk >= 1 && rp.rewardRisk <= 3)
+    if (rp && typeof rp.dailyAtrFrac === 'number' && rp.dailyAtrFrac >= 0.2 && rp.dailyAtrFrac <= 1.5 && typeof rp.rewardRisk === 'number' && rp.rewardRisk >= 0.8 && rp.rewardRisk <= 3)
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('risk_params', ?, ?)").bind(JSON.stringify({ accepted: !!rp.accepted, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk, exitMode: ['partial', 'trail'].includes(rp.exitMode) ? rp.exitMode : 'fixed', test: rp.test ?? null, trainedAt: j.trainedAt }), nowSec()));
     const ef = j.entryFilters;
     if (ef && typeof ef === 'object') {

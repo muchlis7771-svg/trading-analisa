@@ -536,6 +536,8 @@ export interface BacktestResult {
   avgPnlPct: number;
   totalPnlPct: number;
   maxDrawdownPct: number;
+  /** Jumlah transaksi yang kena target penuh. */
+  targets?: number;
   recent: Trade[];
 }
 
@@ -673,6 +675,7 @@ export function backtest(
     avgPnlPct: trades.length ? round(total / trades.length) : 0,
     totalPnlPct: round(total),
     maxDrawdownPct: round(mdd),
+    targets: trades.filter((t) => t.outcome === 'target').length,
     recent: trades.slice(-20).reverse(),
   };
 }

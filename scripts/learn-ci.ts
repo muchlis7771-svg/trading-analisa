@@ -122,22 +122,23 @@ let riskParams: any = null;
 {
   const items = [...pool.day.IDX.map((x) => ({ ...x, m: 'IDX' as const })), ...pool.day.US.map((x) => ({ ...x, m: 'US' as const }))];
   const evalP = (frac: number, rr: number, part: 'train' | 'test', exitMode: 'fixed' | 'partial' | 'trail' = 'fixed') => {
-    let t = 0, w = 0, p = 0;
+    let t = 0, w = 0, p = 0, tg = 0;
     for (const it of items) {
       if (it.bars.length < 100) continue;
       const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
       const r = backtest(it.bars, it.daily, it.m, { ...PROFILES.day, dailyAtrFrac: frac, rewardRisk: rr }, undefined, { weights: it.weights, delayBars: 1, fillBars: 2, exitMode, ...(part === 'train' ? { toTs: cut } : { fromTs: cut }) });
-      t += r.trades; w += r.wins; p += r.totalPnlPct;
+      t += r.trades; w += r.wins; p += r.totalPnlPct; tg += r.targets ?? 0;
     }
-    return { trades: t, winRate: t ? Math.round((w / t) * 1000) / 10 : 0, pnl: Math.round(p * 100) / 100, exp: t ? Math.round((p / t) * 1000) / 1000 : null };
+    return { trades: t, winRate: t ? Math.round((w / t) * 1000) / 10 : 0, targetRate: t ? Math.round((tg / t) * 1000) / 10 : 0, pnl: Math.round(p * 100) / 100, exp: t ? Math.round((p / t) * 1000) / 1000 : null };
   };
   let best = { frac: 0.4, rr: 1.5, exit: 'fixed' as 'fixed' | 'partial' | 'trail' }, bestTrain = evalP(0.4, 1.5, 'train');
   const std = bestTrain;
-  for (const frac of [0.4, 0.55, 0.7, 0.85, 1.0]) for (const rr of [1.2, 1.5, 2]) for (const exit of ['fixed', 'partial', 'trail'] as const) {
+  for (const frac of [0.4, 0.55, 0.7, 0.85, 1.0]) for (const rr of [0.8, 1.0, 1.2, 1.5, 2]) for (const exit of ['fixed', 'partial', 'trail'] as const) {
     const r = evalP(frac, rr, 'train', exit);
     if (r.trades >= 50 && r.exp !== null && (bestTrain.exp === null || r.exp > bestTrain.exp)) { best = { frac, rr, exit }; bestTrain = r; }
   }
   const stdTest = evalP(0.4, 1.5, 'test'), bestTest = evalP(best.frac, best.rr, 'test', best.exit);
+  for (const rr of [0.8, 1.0, 1.2, 1.5]) for (const exit of ['fixed', 'partial'] as const) console.log(`  TARGET ${rr}R ${exit}: uji data baru ${JSON.stringify(evalP(0.4, rr, 'test', exit))}`);
   for (const exit of ['fixed', 'partial', 'trail'] as const) console.log(`  cara keluar ${exit} (standar jarak): uji data baru ${JSON.stringify(evalP(0.4, 1.5, 'test', exit))}`);
   const accepted = (best.frac !== 0.4 || best.rr !== 1.5 || best.exit !== 'fixed') && bestTest.trades >= 30 && bestTest.exp !== null && stdTest.exp !== null && (bestTest.exp > stdTest.exp + 0.05 || bestTest.winRate >= stdTest.winRate + 2) && bestTest.exp >= stdTest.exp && bestTest.pnl >= stdTest.pnl;
   // (dipakai juga bila hasil sama/lebih baik tetapi persentase menang naik ≥2 poin: lebih sering untung, risiko sama)
