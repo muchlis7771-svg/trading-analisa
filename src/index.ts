@@ -194,7 +194,9 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const lwRow = await env.DB.prepare('SELECT stats FROM learned_weights WHERE symbol = ?').bind(s.symbol).first<{ stats: string }>();
   const regime = (() => { try { return liveRegime(JSON.parse(lwRow?.stats || '{}').daily?.currentRegime, context); } catch { return null; } })();
   const tuned = sr ? JSON.parse(sr.data)?.[interval === '15m' ? 'day' : 'hour']?.[s.market] ?? null : null;
-  return json({ symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, profile: interval === '15m' ? await dayProfile(env) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
+  const ef = interval === '15m' ? await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>() : null;
+  const marketTest = (() => { try { return ef ? JSON.parse(ef.data)?.[s.market]?.test?.standard ?? null : null; } catch { return null; } })();
+  return json({ marketTest, symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, profile: interval === '15m' ? await dayProfile(env) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------
@@ -226,6 +228,8 @@ route('GET', '/api/today', async (req, env, ctx) => {
     ).bind(market, nowSec() - 365 * 86400).all<any>(),
     getContext(env),
   ]);
+  const efRow = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
+  const marketTest = (() => { try { return efRow ? JSON.parse(efRow.data)?.[market]?.test?.standard ?? null : null; } catch { return null; } })();
   const now = exchangeSlot(nowSec(), market);
   const slotRows = hist.results.filter((r) => exchangeSlot(r.generated_at, market).hour === now.hour);
   const slot = { label: `jam ${String(now.hour).padStart(2, '0')}.00 bursa`, ...agg(slotRows) };
@@ -246,7 +250,7 @@ route('GET', '/api/today', async (req, env, ctx) => {
       marketChangePct: market === 'IDX' ? cx?.ihsg?.changePct ?? null : cx?.spx?.lastDayPct ?? null,
       live: live.n ? live : null,
       backtest: bt ? { trades: bt.trades, winRate: bt.winRate, pnl: bt.totalPnlPct } : null,
-      slot, dataAgeMin: r.generated_at ? (nowSec() - r.generated_at) / 60 : null,
+      slot, dataAgeMin: r.generated_at ? (nowSec() - r.generated_at) / 60 : null, marketTest,
     });
     return { symbol: r.symbol, name: r.name, price: r.price, action: r.action, score: r.score, entry: r.entry, target: r.target, stop_loss: r.stop_loss, generated_at: r.generated_at, patterns: det.patterns?.daily ?? [], regime, ...j };
   });

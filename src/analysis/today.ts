@@ -24,6 +24,7 @@ export interface TodayInput {
   backtest: { trades: number; winRate: number; pnl: number } | null; // uji 60 hari dengan tunda data
   slot: { label: string; n: number; winRate: number | null; pnl: number } | null; // hasil sinyal JTRADING di jam ini (riwayat)
   dataAgeMin: number | null;
+  marketTest?: { trades: number; winRate: number; exp: number | null } | null; // uji terbaru seluruh pasar
 }
 
 export interface TodayResult {
@@ -95,12 +96,17 @@ export function judgeToday(x: TodayInput): TodayResult {
     if ((x.slot.winRate ?? 0) < 35 && x.slot.pnl < 0) add(-1, `Sinyal JTRADING di ${x.slot.label} sering gagal (menang ${x.slot.winRate ?? 0}% dari ${x.slot.n})`);
     else if ((x.slot.winRate ?? 0) >= 55 && x.slot.pnl > 0) add(1, `Sinyal JTRADING di ${x.slot.label} sering berhasil (menang ${x.slot.winRate}% dari ${x.slot.n})`);
   }
+  const mt = x.marketTest;
+  if (mt && mt.trades >= 100 && mt.exp !== null) {
+    if (mt.exp < 0) add(-2, `Uji terbaru di pasar ini masih rugi (rata-rata ${mt.exp}% per transaksi dari ${mt.trades})`);
+    else add(1, `Uji terbaru di pasar ini untung (rata-rata +${mt.exp}% per transaksi dari ${mt.trades})`);
+  }
   // 7. Kesegaran data.
   if (x.dataAgeMin !== null && x.dataAgeMin > 45) blockers.push(`Data terakhir ${Math.round(x.dataAgeMin)} menit lalu (terlalu lama)`);
 
   let verdict: Verdict;
   if (blockers.length || x.action === 'SELL' || pts <= -2) verdict = 'HINDARI';
-  else if (x.action === 'BUY' && pts >= 6 && !cons.some((c) => /distribusi|Candle harian/.test(c))) verdict = 'LAYAK';
+  else if (x.action === 'BUY' && pts >= 6 && !cons.some((c) => /distribusi|Candle harian|masih rugi/.test(c))) verdict = 'LAYAK';
   else verdict = 'PANTAU';
   return { verdict, points: pts, pros, cons, blockers };
 }

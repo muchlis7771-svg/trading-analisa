@@ -44,6 +44,8 @@ export interface StrictLive {
   liveRecord?: { n: number; wins: number; pnl: number } | null; // rekam jejak sinyal live saham ini
   regime?: 'krisis' | 'volatil' | 'turun' | 'normal' | null; // kondisi pasar (indeks vs MA200, VIX, peristiwa)
   maxDelayMin?: number; // batas keterlambatan yang masih boleh (default 20)
+  /** Hasil uji terbaru mesin untuk seluruh pasar ini (±70 saham, data baru, setelah biaya). */
+  marketTest?: { trades: number; winRate: number; pnl: number; exp: number | null } | null;
 }
 
 /** Cek satu sinyal terhadap aturan Mode Ketat. */
@@ -75,6 +77,9 @@ export function strictChecks(sig: Signal, market: Market, dailyValue: number | n
     const wr = Math.round((lr.wins / lr.n) * 100);
     out.push({ label: 'Rekam jejak live', ok: !(lr.pnl < 0 && wr < 40), detail: `${lr.n} sinyal live: berhasil ${wr}%, gagal ${100 - wr}%, total ${lr.pnl > 0 ? '+' : ''}${lr.pnl.toFixed(1)}%` });
   }
+  const mt = live.marketTest;
+  if (mt && mt.trades >= 100 && mt.exp !== null)
+    out.push({ label: 'Strategi untung di pasar ini', ok: mt.exp > 0, detail: `uji terbaru ${mt.trades} transaksi di pasar ini: menang ${mt.winRate}%, rata-rata ${mt.exp > 0 ? '+' : ''}${mt.exp}% per transaksi setelah biaya` });
   if (live.backtestPnlPct !== undefined && live.backtestPnlPct !== null)
     out.push({ label: 'Terbukti di saham ini', ok: live.backtestPnlPct > 0 && (live.backtestTrades ?? 0) >= 3, detail: `uji Mode Ketat dengan data tertunda ${live.backtestTrades ?? 0} transaksi, ${live.backtestPnlPct > 0 ? '+' : ''}${live.backtestPnlPct.toFixed(1)}%` });
   return out;

@@ -363,3 +363,7 @@ test('filter masuk: jam sesi, harga buka, tren indeks tanpa melihat hari ini', (
   idx.push({ ts: Date.UTC(2026, 11, 6, 17, 0) / 1000, open: 50, high: 50, low: 40, close: 40, volume: 1 });
   assert.equal(indexUpAt(idx, 'IDX', t0), true);
 });
+test('pasar yang strateginya rugi di uji terbaru menurunkan nilai', () => {
+  const r = judgeToday({ ...baseToday, marketTest: { trades: 600, winRate: 44, exp: -0.23 } });
+  assert.notEqual(r.verdict, 'LAYAK');
+});
