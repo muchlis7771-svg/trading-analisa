@@ -4,11 +4,14 @@ export interface Env {
   ADMIN_EMAIL: string;
   BATCH_SIZE?: string;
   LEARNING_URL?: string;
+  PUBLIC_URL?: string;
 }
 
 export class HttpError extends Error {
-  constructor(public status: number, message: string) {
+  status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 

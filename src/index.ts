@@ -10,6 +10,7 @@ import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
+import { tgClear, tgLink, tgSaveToken, tgSend, tgStatus, cryptoAlertText } from './telegram.ts';
 import { exchangeSlot, judgeToday, MONTHS, WEEKDAYS } from './analysis/today.ts';
 
 type Handler = (req: Request, env: Env, ctx: AuthContext | null, params: Record<string, string>, ec: ExecutionContext) => Promise<Response>;
@@ -644,7 +645,7 @@ route('POST', '/api/admin/users/:id/logout', async (_req, env, ctx, p) => {
 route('GET', '/api/admin/settings', async (_req, env, ctx) => {
   requireAdmin(ctx);
   const r = await env.DB.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
-  return json(Object.fromEntries(r.results.map((x) => [x.key, x.key === 'qris' ? (x.value ? 'ada' : '') : x.value])));
+  return json(Object.fromEntries(r.results.filter((x) => !x.key.startsWith('tg_')).map((x) => [x.key, x.key === 'qris' ? (x.value ? 'ada' : '') : x.value])));
 });
 route('PUT', '/api/admin/settings', async (req, env, ctx) => {
   const c = requireAdmin(ctx);
@@ -667,6 +668,38 @@ route('PUT', '/api/admin/settings', async (req, env, ctx) => {
   }
   if (stmts.length) await env.DB.batch(stmts);
   await audit(env, c.user.id, 'settings.update', b);
+  return json({ ok: true });
+});
+route('GET', '/api/admin/telegram', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  return json(await tgStatus(env));
+});
+route('PUT', '/api/admin/telegram', async (req, env, ctx) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ token?: string }>(req);
+  const r = await tgSaveToken(env, String(b.token ?? ''));
+  await audit(env, c.user.id, 'telegram.token', { bot: r.bot }); // token tidak dicatat
+  return json(r);
+});
+route('POST', '/api/admin/telegram/link', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  return json(await tgLink(env));
+});
+route('POST', '/api/admin/telegram/test', async (req, env, ctx) => {
+  requireAdmin(ctx);
+  const site = new URL(req.url).origin;
+  const ok = await tgSend(env, '🧪 <b>CONTOH</b> (bukan sinyal nyata)\n\n' + cryptoAlertText({
+    symbol: 'BTC-USD', price: 90000, entry: 89800, target: 91600, stop: 88600, score: 62, agreement: 80, rsi: 58,
+    patterns: ['Bullish engulfing'], reasons: ['Tren harian naik (EMA20 di atas EMA50)', 'Volume beli menguat'],
+    usdidr: 16500, marketTest: { trades: 320, winRate: 38, exp: -0.43 }, live: null,
+  }, site));
+  if (!ok) throw new HttpError(400, 'Bot belum terhubung ke chat Telegram');
+  return json({ ok: true });
+});
+route('DELETE', '/api/admin/telegram', async (_req, env, ctx) => {
+  const c = requireAdmin(ctx);
+  await tgClear(env);
+  await audit(env, c.user.id, 'telegram.clear', {});
   return json({ ok: true });
 });
 route('PATCH', '/api/admin/users/:id', async (req, env, ctx, p) => {

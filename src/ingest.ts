@@ -18,6 +18,7 @@ import { fetchMacroNews, fetchNews } from './data/news.ts';
 import { fetchChart } from './data/yahoo.ts';
 import { fetchIdxSummary } from './data/idx.ts';
 import { syncLearning } from './learning.ts';
+import { maybeAlertCrypto } from './telegram.ts';
 import { foreignStats } from './analysis/foreign.ts';
 import type { ForeignRow, ForeignStats } from './analysis/foreign.ts';
 import { Env, nowSec } from './lib/http.ts';
@@ -386,6 +387,19 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
           mId: context?.macroId ?? null, mGl: context?.macroGlobal ?? null,
         } })),
     );
+    if (s.market === 'CRYPTO' && sig.action === 'BUY' && sig.entry && sig.target && sig.stopLoss) {
+      // Notifikasi Telegram headadmin (bila sudah dihubungkan) untuk peluang beli kripto yang lolos filter inti.
+      try {
+        const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
+        const mt = ef ? JSON.parse(ef.data)?.CRYPTO?.test?.standard ?? null : null;
+        const lv = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(exit_price > entry) AS wins FROM signal_history WHERE symbol = ? AND outcome IS NOT NULL").bind(s.symbol).first<{ n: number; wins: number | null }>();
+        await maybeAlertCrypto(env, {
+          symbol: s.symbol, price: sig.price, entry: sig.entry, target: sig.target, stop: sig.stopLoss, score: sig.score, agreement: sig.agreement,
+          rsi: sig.indicators.rsi ?? null, patterns: [...sig.patterns.daily, ...sig.patterns.intraday], reasons: sig.reasons,
+          usdidr: context?.usdidr?.price ?? null, marketTest: mt, live: lv ? { n: lv.n, wins: lv.wins ?? 0 } : null,
+        }, (sig.indicators.dailyEma20 ?? 0) > (sig.indicators.dailyEma50 ?? 0));
+      } catch { /* notifikasi gagal tidak boleh menghentikan analisa */ }
+    }
   }
   const open = await env.DB.prepare(
     'SELECT id, generated_at, action, entry, target, stop_loss, factors FROM signal_history WHERE symbol = ? AND outcome IS NULL AND target IS NOT NULL',

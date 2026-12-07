@@ -380,3 +380,10 @@ test('kripto: buka 24 jam termasuk akhir pekan, harga kecil, ukuran pecahan', ()
   const p = positionSize(1000, 47000, 46500, 'CRYPTO', 1)!;
   assert.ok(p.shares > 0 && p.shares < 1);
 });
+
+test('telegram crypto alert text has entry/stop/target and disclaimer', async () => {
+  const { cryptoAlertText } = await import('../src/telegram.ts');
+  const t = cryptoAlertText({ symbol: 'BTC-USD', price: 90000, entry: 89800, target: 91600, stop: 88600, score: 62, agreement: 80, rsi: 58, patterns: ['Hammer'], reasons: ['Tren <naik>'], usdidr: 16500, marketTest: { trades: 320, winRate: 38, exp: -0.43 }, live: null }, 'https://x');
+  assert.ok(t.includes('$89,800') && t.includes('$88,600') && t.includes('$91,600'));
+  assert.ok(t.includes('tidak menjamin') && t.includes('Masih rugi') && !t.includes('<naik>'));
+});

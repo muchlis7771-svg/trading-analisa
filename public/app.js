@@ -1821,6 +1821,42 @@ async function renderIntelligence() {
   </div>`;
 }
 
+async function renderTelegram() {
+  const el = document.getElementById('tgcard');
+  if (!el) return;
+  const st = await api('/admin/telegram').catch(() => null);
+  if (!st) return (el.innerHTML = '<h2>🔔 Notifikasi Telegram (kripto)</h2><p class="muted small">Gagal memuat.</p>');
+  const steps = `<details ${st.hasToken ? '' : 'open'}><summary class="small"><b>Cara membuat bot (dari HP, ±2 menit)</b></summary><ol class="small">
+    <li>Buka Telegram, cari <b>@BotFather</b> (centang biru), ketuk <b>Mulai</b>.</li>
+    <li>Ketik <code>/newbot</code>. Isi nama bot, mis. <i>JTRADING Kripto</i>.</li>
+    <li>Isi username yang berakhiran <b>bot</b>, mis. <i>jtrading_kripto_bot</i>.</li>
+    <li>BotFather membalas dengan <b>token</b> (angka:huruf panjang). Tekan lama pesan itu → <b>Salin</b>.</li>
+    <li>Tempel token di kolom di bawah, ketuk <b>Simpan token</b>. Jangan kirim token ke siapa pun, termasuk di chat.</li>
+    <li>Ketuk <b>Buka bot & hubungkan</b> → di Telegram ketuk <b>Mulai/Start</b> → kembali ke sini, ketuk <b>Cek koneksi</b>.</li></ol></details>`;
+  el.innerHTML = `<h2>🔔 Notifikasi Telegram (kripto)</h2>
+    <p class="small">Status: ${st.linked ? `<b class="up">✅ Terhubung</b> ke @${esc(st.bot)}` : st.hasToken ? `<b class="warn">Token tersimpan (@${esc(st.bot)}), chat belum terhubung</b>` : '<b>Belum diatur</b>'}</p>
+    <p class="muted small">Pesan dikirim saat muncul sinyal <b>BELI kripto</b> baru yang lolos filter inti Mode Ketat (skor ≥55, faktor searah ≥75%, tren harian naik, RSI ≤70). Isi: harga masuk, stop-loss, target, alasan, hasil uji 30 hari, contoh ukuran posisi, dan disclaimer. Maks. 1 sinyal terbuka per koin.</p>
+    ${steps}
+    <form id="tgform" class="row"><div style="flex:3"><label>Token bot dari BotFather ${st.hasToken ? '(tersimpan; isi lagi hanya untuk mengganti)' : ''}</label><input name="token" autocomplete="off" placeholder="123456789:AA..." /></div><div><button>Simpan token</button></div></form>
+    <p style="display:flex;gap:8px;flex-wrap:wrap">
+      ${st.linkUrl ? `<a class="btn" href="${esc(st.linkUrl)}" target="_blank" rel="noopener"><button type="button">📲 Buka bot & hubungkan</button></a><button type="button" class="ghost" id="tglink">Cek koneksi</button>` : ''}
+      ${st.linked ? '<button type="button" id="tgtest">Kirim pesan contoh</button>' : ''}
+      ${st.hasToken ? '<button type="button" class="ghost" id="tgdel">Putuskan</button>' : ''}</p>`;
+  document.getElementById('tgform').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const token = new FormData(ev.target).get('token');
+    if (!token) return toast('Tempel token dulu', true);
+    await api('/admin/telegram', { method: 'PUT', body: { token } }).then(() => { toast('Token benar, bot ditemukan'); renderTelegram(); }).catch((e) => toast(e.message, true));
+  };
+  const on = (id, fn) => document.getElementById(id) && (document.getElementById(id).onclick = fn);
+  on('tglink', async () => {
+    const r = await api('/admin/telegram/link', { method: 'POST' }).catch((e) => (toast(e.message, true), null));
+    if (r) { toast(r.found ? 'Terhubung! Cek pesan di Telegram' : 'Belum ketemu. Ketuk Mulai/Start di bot dulu, lalu coba lagi', !r.found); renderTelegram(); }
+  });
+  on('tgtest', () => api('/admin/telegram/test', { method: 'POST' }).then(() => toast('Pesan contoh terkirim')).catch((e) => toast(e.message, true)));
+  on('tgdel', () => api('/admin/telegram', { method: 'DELETE' }).then(() => { toast('Telegram diputus'); renderTelegram(); }).catch((e) => toast(e.message, true)));
+}
+
 async function viewAdmin() {
   if (!isAdmin()) throw new Error('Hanya headadmin');
   const [stats, users, pl, symbols, settings] = await Promise.all([
@@ -1882,6 +1918,8 @@ async function viewAdmin() {
       ${settings.qris ? '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="qrisdel" style="width:auto"> Hapus QRIS</label>' : ''}
       <p><button>Simpan</button></p></form>
       <p class="muted small">Nomor WA dipakai untuk tombol "Chat WA admin" di semua halaman dan tombol konfirmasi pembayaran. Info pembayaran tampil di halaman Langganan setelah user memilih paket.</p></div>
+
+    <div class="card" id="tgcard"><h2>🔔 Notifikasi Telegram (kripto)</h2><p class="muted small">Memuat…</p></div>
 
     <div class="card"><h2>Trial untuk pendaftar baru</h2>
       <form id="trial" class="row"><div><label>Lama trial (hari, 0 = tanpa trial)</label><input name="trial_days" type="number" min="0" max="30" value="${esc(settings.trial_days ?? 0)}" /></div>
@@ -1948,6 +1986,7 @@ async function viewAdmin() {
         viewAdmin();
       }),
   );
+  renderTelegram();
   document.getElementById('payset').onsubmit = async (ev) => {
     ev.preventDefault();
     const fd = Object.fromEntries(new FormData(ev.target));
