@@ -336,7 +336,7 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const tuned = sr ? JSON.parse(sr.data)?.[interval === '15m' ? 'day' : 'hour']?.[s.market] ?? null : null;
   const ef = interval === '15m' ? await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>() : null;
   const marketTest = (() => { try { return ef ? JSON.parse(ef.data)?.[s.market]?.test?.standard ?? null : null; } catch { return null; } })();
-  return json({ marketTest, symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, profile: interval === '15m' ? await dayProfile(env) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
+  return json({ marketTest, symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, profile: interval === '15m' ? await dayProfile(env, s.market) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------

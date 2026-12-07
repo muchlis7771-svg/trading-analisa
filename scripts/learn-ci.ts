@@ -121,8 +121,9 @@ for (const h of ['day', 'hour'] as const)
   }
 // Mesin menyetel sendiri jarak stop-loss & target (berbasis gejolak harian/ATR), diuji dengan data tertunda.
 let riskParams: any = null;
-{
-  const items = [...pool.day.IDX.map((x) => ({ ...x, m: 'IDX' as const })), ...pool.day.US.map((x) => ({ ...x, m: 'US' as const }))];
+// Saham (IDX+AS) disetel bersama; kripto disetel terpisah dengan datanya sendiri (gejolaknya beda).
+function tuneRisk(items: (TuneInput & { m: 'IDX' | 'US' | 'CRYPTO' })[], label: string) {
+  let riskParams: any = null;
   const evalP = (frac: number, rr: number, part: 'train' | 'test', exitMode: 'fixed' | 'partial' | 'trail' = 'fixed') => {
     let t = 0, w = 0, p = 0, tg = 0;
     for (const it of items) {
@@ -153,8 +154,11 @@ let riskParams: any = null;
   const accepted = (best.frac !== 0.4 || best.rr !== 1.5 || best.exit !== 'fixed') && bestTest.trades >= 30 && bestTest.exp !== null && stdTest.exp !== null && (bestTest.exp > stdTest.exp + 0.05 || bestTest.winRate >= stdTest.winRate + 2) && bestTest.exp >= stdTest.exp && bestTest.pnl >= stdTest.pnl;
   // (dipakai juga bila hasil sama/lebih baik tetapi persentase menang naik ≥2 poin: lebih sering untung, risiko sama)
   riskParams = { accepted, dailyAtrFrac: accepted ? best.frac : 0.4, rewardRisk: accepted ? best.rr : 1.5, exitMode: accepted ? best.exit : 'fixed', test: { standard: stdTest, chosen: bestTest }, train: { standard: std, chosen: bestTrain }, candidate: best };
-  console.log(`SETEL STOP/TARGET: ${accepted ? 'DIPAKAI' : 'tetap standar'} kandidat ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
+  console.log(`SETEL STOP/TARGET ${label}: ${accepted ? 'DIPAKAI' : 'tetap standar'} kandidat ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
+  return riskParams;
 }
+riskParams = tuneRisk([...pool.day.IDX.map((x) => ({ ...x, m: 'IDX' as const })), ...pool.day.US.map((x) => ({ ...x, m: 'US' as const }))], 'SAHAM');
+if (pool.day.CRYPTO.length >= 3) { try { riskParams.CRYPTO = tuneRisk(pool.day.CRYPTO.map((x) => ({ ...x, m: 'CRYPTO' as const })), 'KRIPTO'); } catch (e) { console.error('risk kripto', String(e)); } }
 // Mesin menguji filter masuk tambahan: tren indeks, jam sesi, harga di atas pembukaan.
 // Dipilih di 60% data awal, dipakai live hanya bila juga lebih baik di 40% data terakhir.
 let entryFilters: any = null;

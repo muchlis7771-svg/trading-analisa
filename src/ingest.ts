@@ -301,9 +301,11 @@ export function liveRegime(stored: Regime | undefined, ctx: MarketContext | null
  * lalu faktor harian ditimpa bobot per kondisi pasar dari riwayat 10–20 tahun bila lolos uji.
  */
 /** Profil 5 jam–1 hari dengan jarak stop/target hasil setelan otomatis mesin (bila lolos uji di data baru). */
-export async function dayProfile(env: Env): Promise<Profile> {
+export async function dayProfile(env: Env, market?: Market): Promise<Profile> {
   const r = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'risk_params'").first<{ data: string }>();
-  const rp = r ? JSON.parse(r.data) : null;
+  const all = r ? JSON.parse(r.data) : null;
+  // Kripto punya setelan stop/target sendiri (dilatih dari data kripto); saham memakai setelan saham.
+  const rp = market === 'CRYPTO' ? all?.CRYPTO ?? null : all;
   return rp?.accepted ? { ...PROFILES.day, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk, exitMode: rp.exitMode ?? 'fixed' } : PROFILES.day;
 }
 
@@ -342,7 +344,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
-  const sig = analyze(intraday, daily, s.market, sent, await dayProfile(env), extra, weights ?? undefined);
+  const sig = analyze(intraday, daily, s.market, sent, await dayProfile(env, s.market), extra, weights ?? undefined);
   if (!sig) return null;
   // Filter masuk yang lolos uji mesin (tren indeks, jam sesi, di atas harga buka): bila gagal, BELI ditahan.
   if (sig.action === 'BUY') {
@@ -365,6 +367,18 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       const cal = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>();
       prob = cal ? probFor(JSON.parse(cal.data)?.day?.[s.market], sig.score) : null;
     } catch { /* belum ada kalibrasi */ }
+  }
+  // Gerbang pasar: bila uji terbaru mesin (>=100 transaksi, tunda data, setelah biaya) di pasar ini masih rugi rata-rata,
+  // BELI ditahan, kecuali peluang terkalibrasi sinyal ini >= 50%. Mesin tidak lagi menyarankan beli di kondisi yang terbukti rugi.
+  if (sig.action === 'BUY') {
+    try {
+      const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
+      const mt = ef ? JSON.parse(ef.data)?.[s.market]?.test?.standard : null;
+      if (mt && mt.trades >= 100 && mt.exp !== null && mt.exp <= 0 && !(prob && prob.p >= 50)) {
+        sig.action = 'HOLD';
+        sig.reasons.push(`Tahan beli: uji terbaru mesin di pasar ini masih rugi (${mt.trades} transaksi, menang ${mt.winRate}%, rata-rata ${mt.exp}%/transaksi)`);
+      }
+    } catch { /* tanpa data uji: biarkan */ }
   }
   const ts = intraday[intraday.length - 1].ts;
   const prev = await env.DB.prepare('SELECT action FROM signals WHERE symbol = ?').bind(s.symbol).first<{ action: string }>();
@@ -415,7 +429,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   )
     .bind(s.symbol)
     .all<{ id: number; generated_at: number; action: string; entry: number; target: number; stop_loss: number; factors: string }>();
-  const resolved = resolveOutcomes(open.results, intraday, (await dayProfile(env)).exitMode ?? 'fixed');
+  const resolved = resolveOutcomes(open.results, intraday, (await dayProfile(env, s.market)).exitMode ?? 'fixed');
   for (const u of resolved) {
     stmts.push(env.DB.prepare('UPDATE signal_history SET outcome = ?, exit_price = ?, closed_at = ? WHERE id = ?').bind(u.outcome, u.exit, u.at, u.id));
   }
