@@ -519,7 +519,7 @@ async function viewGuide() {
   const pos = bt.filter((x) => x.d.totalPnlPct > 0).length;
   const sec = (t, body) => `<div class="card"><h2>${t}</h2>${body}</div>`;
   $app.innerHTML = `<h1>📖 Panduan JTRADING</h1>
-  <p class="muted">JTRADING membantu memilih saham Indonesia (IDX) dan AS untuk trading jangka pendek (1–2 jam sampai 1 hari). Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
+  <p class="muted">JTRADING membantu memilih saham Indonesia (IDX), saham AS, dan kripto untuk trading jangka pendek (1–2 jam sampai 1 hari). Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
   ${sec('🎯 Seberapa sering JTRADING benar? (angka nyata)', `
     <div class="grid g4" style="margin-bottom:8px">
       <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${all.n}</b></div>
@@ -536,6 +536,15 @@ async function viewGuide() {
     <li>Buka <b>Dashboard</b>. Lihat kartu <b>📋 Layak trading hari ini</b>: ✅ Layak, 👀 Pantau, ⛔ Hindari, lengkap dengan alasan.</li>
     <li>Atur <b>modal & risiko</b> di panel Mode Ketat (risiko 1–2% per transaksi, batas rugi harian). JTRADING menghitung jumlah lot.</li>
     <li>Pasang order beli di harga <b>entry</b>, langsung pasang <b>stop-loss</b>. Ambil 50% untung di +1R, sisanya ke target (stop dinaikkan ke harga beli).</li></ol>`)}
+  ${sec('🪙 Trading Kripto (Bitcoin dll) 24 jam', `<p class="small">Pasar kripto buka 24 jam, 7 hari. JTRADING memantau BTC, ETH, SOL, BNB, XRP (Dashboard) dan 20 koin besar di Pemindai. Harga hampir real-time, dicek ulang ±tiap 4 menit, ditampilkan dalam US$ dan ≈ Rupiah.</p>
+    <ol class="small">
+      <li>Buka <b>Dashboard → tab 🪙 Kripto</b>. Lihat kartu <b>Layak trading</b> dan daftar koin beserta sinyal BELI / TUNGGU / JUAL.</li>
+      <li>Ketuk koin untuk melihat <b>harga masuk (entry), stop-loss, dan target ambil untung</b>, peluang benar dari uji data, grafik candle, dan berita kripto & global.</li>
+      <li>Isi <b>modal (Rp)</b> di Mode Ketat: JTRADING menghitung jumlah koin yang dibeli agar rugi maksimal 1–2% modal bila kena stop-loss.</li>
+      <li>Beli di aplikasi kripto Anda (mis. pasangan BTC/IDR) di dekat harga entry, langsung pasang stop-loss dan target.</li>
+      <li>Untuk mencari koin lain: <b>Pemindai → tab Kripto</b>.</li></ol>
+    <p class="small">Yang dihitung: pola candlestick 15 menit & harian, tren EMA, RSI, volume, arah Bitcoin (pemimpin pasar), selera risiko S&P 500 & VIX, berita kripto (ETF, regulasi SEC) & isu global. Mesin belajar melatih ulang tiap jam, setiap hari termasuk Sabtu–Minggu, dan angka peluang berubah mengikuti data terbaru.</p>
+    <p class="small warn">Jujur: kripto sangat naik-turun. Bila uji terbaru menunjukkan strategi rugi di pasar kripto, Mode Ketat menahan semua BELI kripto (TUNGGU) sampai hasilnya membaik. Tidak ada jaminan untung.</p>`)}
   ${sec('🧩 Semua fitur', `<ul class="reasons small">
     <li><b>📋 Layak trading hari ini</b>: kesimpulan semua parameter per saham (sinyal, candlestick, tren, RSI, aliran dana, asing, kondisi pasar 20 tahun, isu berita lokal & global, uji 60 hari, rekam jejak live, hasil di jam & hari yang sama).</li>
     <li><b>🛒 Rencana beli</b> sesi ini/berikutnya dan <b>⚡ peluang 1–2 jam</b> saat bursa live.</li>
@@ -544,7 +553,7 @@ async function viewGuide() {
     <li><b>📈 Detail saham</b>: grafik, sinyal & skor, faktor ✅/⚠️, pola candlestick, proyeksi 1/2/5 jam, skenario untung/rugi per jam, perkiraan besok, uji 60 hari, berita saham.</li>
     <li><b>🔎 Pemindai</b>: ±70 saham sekaligus dan 7 strategi siap pakai, masing-masing dengan hasil uji 5 hari yang jujur.</li>
     <li><b>📊 Akurasi</b>: persentase benar/salah per saham, jam, hari, minggu, bulan, tahun, kondisi pasar, isu berita, dan pola candle.</li>
-    <li><b>🧠 Mesin belajar</b>: 4× tiap hari bursa belajar ulang bobot 17 faktor per saham, aturan Mode Ketat, jarak stop/target, dan cara keluar; tiap sinyal live yang benar/salah langsung menggeser bobot ±4%. Hanya dipakai bila lebih baik di data uji.</li>
+    <li><b>🧠 Mesin belajar</b>: tiap jam, setiap hari (termasuk akhir pekan) belajar ulang bobot 17 faktor per saham, aturan Mode Ketat, jarak stop/target, dan cara keluar; tiap sinyal live yang benar/salah langsung menggeser bobot ±4%. Hanya dipakai bila lebih baik di data uji.</li>
     <li><b>📜 Riwayat 10–20 tahun</b>: belajar dari krisis, pemilu Indonesia & AS, perang, dan keputusan suku bunga.</li>
     <li><b>📰 Berita & isu</b>: berita per saham, ekonomi dalam negeri, global, dan politik; risiko peristiwa dideteksi otomatis.</li>
     <li><b>⭐ Watchlist</b>, <b>📱 aplikasi Android</b>, dan <b>Headadmin</b> untuk lisensi fitur pengguna.</li></ul>`)}
