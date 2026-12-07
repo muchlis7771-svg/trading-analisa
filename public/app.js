@@ -579,7 +579,7 @@ function strictBox(ev, short) {
 function freshLine(ev) {
   if (!ev.lastTs) return '';
   const st = mStatus(ev.market);
-  const lagMin = Math.max(0, Math.round((Date.now() / 1000 - (ev.lastTs + ev.interval * 60)) / 60));
+  const lagMin = Math.max(0, Math.round((Date.now() / 1000 - ev.lastTs) / 60));
   const live = st.open
     ? lagMin <= 20
       ? `<span class="up">● data sesi live hari ini</span>, bar ${ev.interval} menit terakhir ${esc(devTime(ev.lastTs))} (terlambat ±${lagMin} menit${ev.market === 'IDX' ? '; data gratis BEI memang tertunda ±10–15 menit' : ''})`
@@ -1123,7 +1123,8 @@ function tsAfter(market, hours, fromTs) {
 /** Keterlambatan data (menit) saat bursa buka: jam HP dikurangi akhir bar terakhir. null bila bursa tutup. */
 function dataDelay(market, lastTs, intervalMin) {
   if (!lastTs || !mStatus(market).open) return null;
-  return Math.max(0, (Date.now() / 1000 - (lastTs + intervalMin * 60)) / 60);
+  // Titik terakhir dari sumber gratis = waktu transaksi terakhir yang diketahui (bar berjalan), jadi selisihnya = keterlambatan nyata.
+  return Math.max(0, (Date.now() / 1000 - lastTs) / 60);
 }
 
 function clockAfter(market, hours) {
@@ -1162,8 +1163,8 @@ function startProjection(d) {
         const pc = (v) => sgn(((v - p.price) / p.price) * 100);
         const hl = (h) => (h < 1 ? h * 60 + ' menit' : h + ' jam');
         // Data tertunda: hitungan jam dimulai dari data terakhir, bukan dari jam HP.
-        const lastTs = raw.bars.length ? raw.bars[raw.bars.length - 1].ts + 300 : null;
-        const delay = dataDelay(d.market, lastTs - 300, 5);
+        const lastTs = raw.bars.length ? raw.bars[raw.bars.length - 1].ts : null;
+        const delay = dataDelay(d.market, lastTs, 5);
         const endOf = (h) => (delay !== null ? tsAfter(d.market, h.hours, lastTs) : null);
         const timeCell = (h) => {
           if (delay === null) return clockAfter(d.market, h.hours);
@@ -1171,7 +1172,7 @@ function startProjection(d) {
           return leftMin < 20 ? `<span class="muted">${esc(devTime(end))}<br><span class="small">terlalu dekat (sisa ${Math.max(0, Math.round(leftMin))} mnt), jangan dipakai untuk beli</span></span>` : esc(devTime(end));
         };
         el.innerHTML = `<h2>🔮 Prediksi detail: untung vs rugi per jam</h2>
-        ${delay !== null ? `<p class="small" style="margin-top:0">⏱️ Data terakhir ${esc(devTime(lastTs - 300))} (terlambat ±${Math.round(delay)} menit). Waktu di tabel dihitung dari data terakhir itu, jadi sebagian sudah berjalan. Untuk keputusan beli, pakai hanya perkiraan yang masih ≥20 menit ke depan.</p>` : ''}
+        ${delay !== null ? `<p class="small" style="margin-top:0">⏱️ Data terakhir ${esc(devTime(lastTs))} (terlambat ±${Math.round(delay)} menit). Waktu di tabel dihitung dari data terakhir itu, jadi sebagian sudah berjalan. Untuk keputusan beli, pakai hanya perkiraan yang masih ≥20 menit ke depan.</p>` : ''}
         <p class="small muted" style="margin-top:0">Harga acuan ${fmt(p.price)} · kondisi analisa: <b>${esc(p.bucket)}</b> (skor ${p.score}) · volatilitas ${fmt(p.sigmaPerBarPct)}% per 5 menit${d.marketOpen ? '' : ` · <b>bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}</b>: hitungan jam dimulai saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))}`}</p>
         <div class="table-wrap"><table><thead><tr><th>Dalam (jam bursa)</th><th>Sekitar (jam HP Anda)</th><th>Arah</th><th>Peluang naik</th><th>Skenario untung</th><th>Perkiraan tengah</th><th>Skenario rugi</th></tr></thead><tbody>${p.horizons
           .map(
