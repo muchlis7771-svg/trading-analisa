@@ -517,7 +517,26 @@ async function viewEvolution() {
       : '<p class="muted small">Belum ada perubahan tercatat. Catatan dimulai sejak fitur ini aktif: latihan berikutnya (±6–15 menit sekali) dan setiap sinyal live yang selesai akan muncul di sini.</p>';
     const L = d.iq?.live ?? {};
     const upN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) > 0).length, dnN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) < 0).length;
-    box.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)"><h2 style="margin-top:0">🧠 Perubahan kecerdasan mesin</h2>
+    const spN = d.profiles.filter((p) => p.special?.accepted).length;
+    const mlTxt = d.ml ? ['IDX', 'US', 'CRYPTO'].filter((m) => d.ml[m]).map((m) => `${m}: ${d.ml[m].chosen ? '<span class="up">' + esc(ML_NAMES[d.ml[m].chosen]) + '</span>' : 'belum lolos'}`).join(' · ') : 'menunggu latihan';
+    box.innerHTML = `<details class="card" data-open="sec|nexus" style="border:1px solid #a855f7"><summary style="cursor:pointer"><b>🧬 Algoritma aktif: JT-NEXUS</b> <span class="muted small">gabungan 12 lapisan · ketuk untuk tampilkan</span></summary>
+      <p class="small">JT-NEXUS adalah nama gabungan semua algoritma JTRADING. Semuanya berjalan di server <b>walau HP dan halaman tidak dibuka</b>: analisa harga tiap menit (kripto 24 jam), latihan ulang terus-menerus (±6–15 menit sekali), dan belajar langsung dari setiap sinyal live yang selesai. Lapisan yang belum lolos uji tetap belajar, tapi tidak dipakai untuk menyarankan beli.</p>
+      <ol class="small">
+        <li><b>Skor 17 faktor</b> (tren, RSI, MACD, volume, candlestick, akumulasi/distribusi, asing, berita, konteks pasar…) dengan bobot khusus tiap aset: ${d.profiles.filter((p) => p.accepted).length} aset memakai bobot hasil belajar.</li>
+        <li><b>Belajar live</b>: tiap sinyal selesai menggeser bobot ±4% (termasuk sinyal bayangan yang ditahan).</li>
+        <li><b>Mode Ketat & filter masuk</b> yang disetel ulang dari uji.</li>
+        <li><b>Stop/target & cara keluar</b> disetel otomatis per pasar (kripto terpisah).</li>
+        <li><b>Gerbang pasar</b>: BELI ditahan di pasar yang ujinya masih rugi.</li>
+        <li><b>Peluang terkalibrasi</b> (% sinyal per skor yang untung setelah biaya).</li>
+        <li><b>6 metode aturan</b> (pantulan RSI, Bollinger, breakout, koreksi EMA, pantulan tajam, momentum) + gabungannya.</li>
+        <li><b>Algoritma khusus per saham/koin</b> berdasarkan sifat aset: ${spN} aset lolos uji.</li>
+        <li><b>Machine learning</b>: regresi linear & logistik, SVM, Decision Tree, Random Forest, KNN. Status: ${mlTxt}.</li>
+        <li><b>Deep learning LSTM</b> + <b>Ensemble</b> (gabungan model).</li>
+        <li><b>Sentimen berita</b> (aksi korporasi, ekonomi, politik, isu global) & risiko peristiwa.</li>
+        <li><b>Pelacak penyebab penurunan</b> + peringatan BELI dari penyebab yang terbukti berlanjut.</li>
+      </ol>
+      <p class="small warn">Jujur: berkembang terus tidak sama dengan pasti untung. Angka di halaman ini adalah hasil nyata, termasuk yang masih rugi.</p></details>
+      <div class="card" style="border:1px solid var(--accent, #3b82f6)"><h2 style="margin-top:0">🧠 Perubahan kecerdasan mesin</h2>
       <div class="grid g4">
         <div class="stat"><span class="muted small">Kecerdasan mesin (uji, ${EVO_TL[evoTl].toLowerCase()} terakhir)</span><b data-k="evo|iq|${evoMarket}" data-v="${iqNow?.iq ?? ''}">${iqNow ? fmt(iqNow.iq, 1) + '%' : '–'}</b><span class="small">${dChip('iqd|' + evoMarket + '|' + evoTl, iqDelta)} <span class="muted">vs ${EVO_TL[evoTl].toLowerCase()} sebelumnya</span></span></div>
         <div class="stat"><span class="muted small">Kecerdasan live (arah benar)</span><b data-k="evo|lv|${evoMarket}" data-v="${L.now ?? ''}">${L.now != null ? fmt(L.now, 1) + '%' : '–'}</b><span class="small">${dChip('lvd|' + evoMarket, L.delta)} <span class="muted">${L.prev != null ? `vs sebelum ${L.window} sinyal terakhir · nyata ${fmt(L.raw, 1)}%` : 'butuh ≥2 sinyal selesai'}</span></span></div>
@@ -2223,6 +2242,7 @@ async function renderIntelligence() {
   };
   el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
     <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
+    <p class="small" style="margin-top:0">Algoritma aktif: <b style="color:#a855f7">🧬 JT-NEXUS</b> (gabungan 12 lapisan, berjalan di server 24 jam walau HP tidak dibuka). <a href="#/evolusi">Lihat perkembangannya ›</a></p>
     <h3 style="margin:4px 0">🧪 Kecerdasan algoritma yang sudah diuji</h3>
     <p class="small muted" style="margin-top:0">% transaksi menang di data uji baru (belum pernah dilihat mesin saat latihan), memakai algoritma yang sedang aktif di tiap saham/koin. Diuji ulang terus-menerus (±6–15 menit sekali). <span class="up">+ ▲</span> = makin pintar, <span class="down">− ▼</span> = menurun dibanding jam/hari/minggu sebelumnya (dihaluskan, tidak dipaksa naik).</p>
     <div class="grid g4">${tt('ALL', 'Semua pasar')}${tt('IDX', '🇮🇩 Saham Indonesia')}${tt('US', '🇺🇸 Saham AS')}${tt('CRYPTO', '🪙 Kripto')}</div>
