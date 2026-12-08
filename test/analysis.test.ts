@@ -238,6 +238,15 @@ test('mesin belajar: bobot 0..2, uji walk-forward, bobot memengaruhi skor', () =
   const a = evaluateAt(s, 600, 0)!, b = evaluateAt(s, 600, 0, undefined, undefined, { ema_intraday: 0, macd: 0, vwap: 0 })!;
   assert.notEqual(a.score, b.score);
   assert.ok(Object.keys(a.factorPts).length > 3);
+  // Juara vs penantang: hasil uji dengan juara tidak pernah lebih buruk dari tanpa juara.
+  const champs = [{ ema_intraday: 0.5, macd: 1.5 }, { vwap: 2, rsi: 0 }, r.weights];
+  const without = r.accepted ? r.test.learned.totalPnlPct : r.test.base.totalPnlPct;
+  for (const c of champs) {
+    const k: any = learnWeights(bars, daily, 'IDX', undefined, c)!;
+    const got = k.accepted ? k.test.learned.totalPnlPct : k.test.base.totalPnlPct;
+    assert.ok(got >= without - 1e-9, `juara membuat hasil turun: ${got} < ${without}`);
+    if (k.test.kept) assert.deepEqual(k.weights, c);
+  }
 });
 
 test('regime & event risk: krisis, pemilu, deteksi berita', async () => {

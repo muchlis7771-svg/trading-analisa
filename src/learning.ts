@@ -235,7 +235,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       const series = (sameHour ? old.slice(0, -1) : old).concat([point]).slice(-720);
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('iq_series', ?, ?)").bind(JSON.stringify(series), nowSec()));
     } catch { /* lewati */ }
-    changes.unshift({ scope: 'SEMUA', kind: 'latihan', title: `Latihan selesai: ${stored} aset diuji ulang, ${usedLearned} memakai bobot hasil belajar, ${changes.length} perubahan`, result: meth.slice(0, 400) });
+    changes.unshift({ scope: 'SEMUA', kind: 'latihan', title: `Latihan selesai: ${stored} aset diuji ulang, ${usedLearned} memakai bobot hasil belajar (${Object.values<any>(j.results ?? {}).filter((r) => r?.test?.kept).length} juara lama dipertahankan karena penantang lebih buruk), ${changes.length} perubahan`, result: meth.slice(0, 400) });
     for (const c of changes.slice(0, 120)) stmts.push(changeStmt(env, c));
     stmts.push(env.DB.prepare("DELETE FROM algo_changes WHERE at < datetime('now', '-400 days')"));
     await env.DB.batch(stmts);

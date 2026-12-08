@@ -645,6 +645,7 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
       live: so ? { n: so.n, wins: so.wins, pnl: so.pnl, last: so.last } : null,
       unique: moved.length,
       special: smap[r.symbol] ?? null,
+      kept: !!st.test?.kept,
       shadow: shMap.get(r.symbol) ?? null,
       iq: (() => {
         const t = st.test, ri = runIq.get(r.symbol);

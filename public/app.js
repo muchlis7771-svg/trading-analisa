@@ -516,7 +516,10 @@ async function viewEvolution() {
         ${c.result ? `<div class="small muted">Hasil uji: ${esc(c.result)}</div>` : ''}</div>`).join('')
       : '<p class="muted small">Belum ada perubahan tercatat. Catatan dimulai sejak fitur ini aktif: latihan berikutnya (±6–15 menit sekali) dan setiap sinyal live yang selesai akan muncul di sini.</p>';
     const L = d.iq?.live ?? {};
-    const upN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) > 0).length, dnN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) < 0).length;
+    // Naik/turun < 1 poin = derau dari jendela uji yang bergeser ke data pasar baru, dihitung "stabil".
+    const withIq = d.profiles.filter((p) => p.iq?.sinceLast != null);
+    const upN = withIq.filter((p) => p.iq.sinceLast >= 1).length, dnN = withIq.filter((p) => p.iq.sinceLast <= -1).length, stN = withIq.length - upN - dnN;
+    const keptN = d.profiles.filter((p) => p.kept).length;
     const spN = d.profiles.filter((p) => p.special?.accepted).length;
     const mlTxt = d.ml ? ['IDX', 'US', 'CRYPTO'].filter((m) => d.ml[m]).map((m) => `${m}: ${d.ml[m].chosen ? '<span class="up">' + esc(ML_NAMES[d.ml[m].chosen]) + '</span>' : 'belum lolos'}`).join(' · ') : 'menunggu latihan';
     box.innerHTML = `<details class="card" data-open="sec|nexus" style="border:1px solid #a855f7"><summary style="cursor:pointer"><b>🧬 Algoritma aktif: JT-NEXUS</b> <span class="muted small">gabungan 12 lapisan · ketuk untuk tampilkan</span></summary>
@@ -540,7 +543,7 @@ async function viewEvolution() {
       <div class="grid g4">
         <div class="stat"><span class="muted small">Kecerdasan mesin (uji, ${EVO_TL[evoTl].toLowerCase()} terakhir)</span><b data-k="evo|iq|${evoMarket}" data-v="${iqNow?.iq ?? ''}">${iqNow ? fmt(iqNow.iq, 1) + '%' : '–'}</b><span class="small">${dChip('iqd|' + evoMarket + '|' + evoTl, iqDelta)} <span class="muted">vs ${EVO_TL[evoTl].toLowerCase()} sebelumnya</span></span></div>
         <div class="stat"><span class="muted small">Kecerdasan live (arah benar)</span><b data-k="evo|lv|${evoMarket}" data-v="${L.now ?? ''}">${L.now != null ? fmt(L.now, 1) + '%' : '–'}</b><span class="small">${dChip('lvd|' + evoMarket, L.delta)} <span class="muted">${L.prev != null ? `vs sebelum ${L.window} sinyal terakhir · nyata ${fmt(L.raw, 1)}%` : 'butuh ≥2 sinyal selesai'}</span></span></div>
-        <div class="stat"><span class="muted small">Aset makin pintar sejak latihan lalu</span><b class="up" data-k="evo|upn|${evoMarket}" data-v="${upN}">${upN} ▲</b><span class="small muted">menurun: <span class="down">${dnN} ▼</span></span></div>
+        <div class="stat"><span class="muted small">Aset makin pintar sejak latihan lalu</span><b class="up" data-k="evo|upn|${evoMarket}" data-v="${upN}">${upN} ▲</b><span class="small muted">menurun: <span class="down">${dnN} ▼</span> · stabil: ${stN}${keptN ? ` · 🛡️ juara dipertahankan: ${keptN}` : ''}</span><span class="small muted">Turun di sini = data pasar baru lebih sulit, bukan mesin lupa. Algoritma aktif hanya diganti bila penantang terbukti lebih baik.</span></div>
         <div class="stat"><span class="muted small">Aset dengan algoritma sendiri</span><b data-k="evo|sp" data-v="${d.now.specialized}">${d.now.specialized} / ${d.now.symbols}</b><span class="small muted">bobot khusus atau belajar live</span></div>
       </div><p class="small muted" style="margin:6px 0 0">Kecerdasan mesin = % transaksi menang di data uji baru, memakai algoritma yang sedang aktif tiap aset. ▲ hijau = naik, ▼ merah = turun (dalam poin persen). Semua angka dihaluskan (rata-rata bergerak + rata-rata Bayes) agar 1–2 hasil tidak membuatnya naik/turun tajam; tetap jujur, tidak dipaksa naik. 50% live = setara lempar koin.</p></div>
       <div class="grid g4">

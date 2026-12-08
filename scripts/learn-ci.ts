@@ -69,13 +69,20 @@ const [jkse, gspc, vix, btcFull] = await Promise.all([chart('^JKSE', '1d', 'max'
 const indexOf = (m: 'IDX' | 'US' | 'CRYPTO') => (m === 'IDX' ? jkse : m === 'CRYPTO' ? btcFull : gspc);
 console.log(`indeks: JKSE ${jkse.length} hari, S&P ${gspc.length} hari, VIX ${vix.length} hari`);
 const targets: Record<string, any> = {};
+// Bobot yang sedang dipakai (juara) dari hasil latihan sebelumnya, untuk diadu dengan bobot baru.
+const prevWeights: Record<string, any> = {};
+try {
+  const pr = await fetch(`https://raw.githubusercontent.com/${process.env.GITHUB_REPOSITORY ?? 'muchlis7771-svg/trading-analisa'}/data/learning/latest.json`, { headers: { 'User-Agent': 'jtrading-ci' } });
+  if (pr.ok) { const pj: any = await pr.json(); for (const [k, v] of Object.entries<any>(pj.results ?? {})) if (v?.accepted && v.weights && Object.keys(v.weights).length) prevWeights[k] = v.weights; }
+  console.log(`juara sebelumnya: ${Object.keys(prevWeights).length} aset`);
+} catch (e) { console.error('juara', String(e)); }
 const symbolMethods: Record<string, any> = {};
 for (const s of symbols) {
   try {
     const [yahoo15, full, arch] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', 'max'), archive15m(s.symbol)]);
     const intraday = merge(arch, yahoo15);
     const daily = full.slice(-520);
-    const r: any = learnWeights(intraday, daily, s.market, PROFILES.day);
+    const r: any = learnWeights(intraday, daily, s.market, PROFILES.day, prevWeights[s.symbol] ?? null);
     try { const ts = targetStats(intraday, s.market); if (ts) { targets[s.symbol] = ts; console.log(`  CUAN ${s.symbol}: ` + ['2', '3', '5'].map((x) => `+${x}% ${ts.rows[x].all.p}% (uji ${ts.rows[x].test.p}%)`).join(' | ')); } } catch (e) { console.error('cuan', s.symbol, String(e)); }
     try {
       const sm = searchSymbol(intraday, daily, s.market);
