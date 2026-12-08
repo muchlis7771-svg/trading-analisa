@@ -611,6 +611,8 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     env.DB.prepare(`SELECT symbol, COUNT(*) AS n, SUM(outcome IS NOT NULL) AS done, SUM(outcome IS NOT NULL AND exit_price > entry) AS up FROM shadow_signals ${mk ? 'WHERE market = ?' : ''} GROUP BY symbol`).bind(...(mk ? [mk] : [])).all<any>().catch(() => ({ results: [] as any[] })),
   ]);
   const smap = smRow ? JSON.parse(smRow.data)?.symbols ?? {} : {};
+  const mlRow = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'ml_summary'").first<{ data: string }>();
+  const mlSummary = mlRow ? JSON.parse(mlRow.data) : null;
   const shMap = new Map(shRows.results.map((r: any) => [r.symbol, r]));
   // Perubahan kecerdasan live yang dihaluskan (rata-rata Bayes): skor sekarang vs sebelum 10 sinyal terakhir.
   const liveTrend = (oks: number[]) => smoothTrend(oks, 10);
@@ -657,6 +659,7 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     marketOnline: mk ? online.get(mk) ?? null : null,
     iq: { live: liveTrend(outs.results.map((o) => o.ok)) },
     timeline: { minute, hour, day, week, month },
+    ml: mlSummary,
     changes: changes.results,
     profiles,
   });

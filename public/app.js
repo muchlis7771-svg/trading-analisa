@@ -407,7 +407,7 @@ async function renderDrops(el, q, showSym, openDefault) {
 let evoMarket = localStorage.getItem('jt_m_evo') || 'SEMUA', evoTl = localStorage.getItem('jt_evo_tl') || 'hour', evoTimer = 0;
 const EVO_TL = { minute: 'Menit', hour: 'Jam', day: 'Hari', week: 'Minggu', month: 'Bulan' };
 const EVO_SPAN = { minute: '60 menit', hour: '48 jam', day: '30 hari', week: '12 minggu', month: '12 bulan' };
-const EVO_KIND = { metode: '🔑 Algoritma khusus', bayangan: '👻 Bayangan', latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
+const EVO_KIND = { ml: '🤖 Machine learning', metode: '🔑 Algoritma khusus', bayangan: '👻 Bayangan', latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
 function evoKey(k, tl) {
   if (tl === 'minute' || tl === 'hour') {
     const d = new Date(k.replace(' ', 'T') + (tl === 'hour' ? ':00' : '') + 'Z');
@@ -443,6 +443,20 @@ function evoExplain(p) {
   else parts.push('Semua bobot masih standar (×1): belum ada faktor yang terbukti berbeda di aset ini.');
   if (!p.accepted) parts.push('Bobot khusus dari latihan <b>belum dipakai</b> karena di data uji tidak lebih baik dari standar' + (p.live?.n >= 3 ? '; yang bergeser hanya dari hasil live.' : '.'));
   return parts.join(' ');
+}
+const ML_NAMES = { linreg: 'Regresi linear', logreg: 'Regresi logistik', svm: 'SVM', tree: 'Decision Tree', forest: 'Random Forest', knn: 'KNN (pola mirip)', lstm: 'LSTM (deep learning)', ensemble: 'Ensemble (gabungan)' };
+const ML_FEAT = { ret1: 'Gerak 15 menit', ret4: 'Gerak 1 jam', ret16: 'Gerak 4 jam', ret96: 'Gerak ±1 hari', rsi: 'RSI', ema20: 'Jarak ke EMA20', ema20_50: 'Tren EMA20 vs EMA50', bb: 'Posisi Bollinger', vol: 'Volume', atrPct: 'Volatilitas', hi20: 'Jarak ke tertinggi 20 bar', lo20: 'Jarak ke terendah 20 bar', hourSin: 'Jam', hourCos: 'Jam' };
+function mlHtml(ml, market) {
+  const intro = '<p class="small muted">Tiap jam, server latihan melatih 7 model pada ±70 saham/koin per pasar: <b>regresi linear, regresi logistik, SVM, Decision Tree, Random Forest, KNN, LSTM</b>, plus <b>Ensemble</b> (gabungan model yang untung di data latih). Model belajar dari 60% data lama, lalu diuji <b>sekali</b> di 40% data terbaru (biaya & tunda data dihitung). Model ambil 10% kesempatan dengan skor tertinggi. Dipakai live hanya bila untung di data uji DAN lebih baik dari "beli asal" (dasar). Bila dipakai, sinyalnya bertanda 🤖.</p>';
+  if (!ml) return intro + '<p class="small muted">Belum ada hasil. Muncul setelah latihan berikutnya (paling lambat ±1 jam).</p>';
+  const ms = market === 'SEMUA' ? ['IDX', 'US', 'CRYPTO'] : [market];
+  return intro + ms.filter((m) => ml[m]).map((m) => {
+    const x = ml[m];
+    const rows = Object.entries(x.results).sort((a, b) => b[1].test.exp - a[1].test.exp).map(([k, v]) => `<tr><td>${k === x.chosen ? '⭐ ' : ''}${esc(ML_NAMES[k] || k)}</td><td>${v.train.trades}x · ${fmt(v.train.winRate, 1)}% · <span class="${v.train.exp > 0 ? 'up' : 'down'}">${sgn(v.train.exp)}</span></td><td>${v.test.trades}x · ${fmt(v.test.winRate, 1)}% · <b class="${v.test.exp > 0 ? 'up' : 'down'}">${sgn(v.test.exp)}</b></td><td>${v.accepted ? '<span class="up">✅ lolos</span>' : '<span class="muted">✘</span>'}</td></tr>`).join('');
+    return `<h3 style="margin-bottom:4px">${esc(MARKET_TAB[m])}</h3><p class="small" style="margin:0">${x.chosen ? `Dipakai live: <b class="up">${esc(ML_NAMES[x.chosen])}</b>` : '<b>Belum ada model yang lolos uji</b>, jadi tidak dipakai live.'} · data ${x.samples?.train ?? '–'} latih / ${x.samples?.test ?? '–'} uji · "beli asal" di data uji: <span class="${(x.base?.exp ?? 0) > 0 ? 'up' : 'down'}">${sgn(x.base?.exp ?? 0)}</span>/transaksi</p>
+      <div class="table-wrap"><table><thead><tr><th>Model</th><th>Data latih</th><th>Data uji (baru)</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${x.importance?.length ? `<p class="small muted">Petunjuk paling berpengaruh (regresi logistik): ${x.importance.map((f) => `${esc(ML_FEAT[f.f] || f.f)} ${f.w > 0 ? '▲' : '▼'}`).join(', ')}</p>` : ''}`;
+  }).join('') + `<p class="small muted">Latihan terakhir: ${ml.trainedAt ? esc(new Date(ml.trainedAt).toLocaleString('id-ID')) : '–'}. Sentimen berita (NLP sederhana) memakai kamus kata Indonesia & Inggris, termasuk aksi korporasi: dividen, buyback, RUPS, rights issue, laba naik/turun, suspensi, gagal bayar.</p>`;
 }
 async function viewEvolution() {
   clearInterval(evoTimer);
@@ -519,6 +533,7 @@ async function viewEvolution() {
         <div class="tabs">${Object.entries(EVO_TL).map(([k, v]) => `<button class="${k === evoTl ? '' : 'ghost'}" data-et="${k}">${v}</button>`).join('')}</div>
         <div style="overflow-x:auto"><table><thead><tr><th>Waktu</th><th>Kecerdasan mesin (uji)</th><th>Perubahan parameter</th><th>Latihan (aset diuji)</th><th>Hasil live · arah benar</th></tr></thead><tbody>${tlRows}</tbody></table></div>
       </div>
+      <details class="card" data-open="sec|ml"><summary style="cursor:pointer"><b>🤖 Model machine learning & deep learning</b> <span class="muted small">${d.ml ? Object.entries(d.ml).filter(([k]) => k !== 'trainedAt').map(([m, x]) => `${m}: ${x.chosen ? 'dipakai ' + x.chosen : 'belum lolos'}`).join(' · ') : 'menunggu latihan'} · ketuk untuk tampilkan</summary>${mlHtml(d.ml, evoMarket)}</details>
       <details class="card" data-open="sec|drop"><summary style="cursor:pointer"><b>📉 Penyebab penurunan yang dipelajari</b> <span class="muted small">ketuk untuk tampilkan</span></summary><div id="evodrop"><p class="small muted">Memuat…</p></div></details>
       <details class="card" data-open="sec|chg"><summary style="cursor:pointer"><b>🧾 Catatan perubahan algoritma</b> <span class="muted small">(${d.changes.length}) · ketuk untuk tampilkan</span></summary><p class="small muted">Setiap parameter yang ditambah, dikurangi, atau diubah, dengan nilai sebelum → sesudah dan hasil ujinya. ▲ = bobot dinaikkan, ▼ = diturunkan.</p>${chg}</details>
       <details class="card" data-open="sec|prof"><summary style="cursor:pointer"><b>🧩 Algoritma per ${evoMarket === 'CRYPTO' ? 'koin' : evoMarket === 'SEMUA' ? 'saham & koin' : 'saham'}</b> <span class="muted small">(${d.profiles.length}) · ketuk untuk tampilkan</span></summary><p class="small muted">Ketuk satu aset untuk melihat rinciannya. Angka hijau ▲ / merah ▼ di samping nama = perubahan kecerdasan aset itu dibanding latihan sebelumnya. ×1 = bobot standar, ×1,2 = petunjuk itu dipercaya 20% lebih, ×0,8 = 20% kurang.</p>${prof || '<p class="muted small">Belum ada hasil latihan untuk pasar ini.</p>'}</details>`;

@@ -2,6 +2,8 @@
 import { FACTOR_CATS } from './analysis/signal.ts';
 import { Env, HttpError, nowSec } from './lib/http.ts';
 import { METHOD_IDS } from './analysis/methods.ts';
+import { MODEL_NAMES, type ModelId } from './analysis/ml.ts';
+const MODEL_IDS = Object.keys(MODEL_NAMES);
 import { changeStmt, marketChanges, symbolChange, type Change } from './evolution.ts';
 
 const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -105,7 +107,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     let stored = 0;
     // Simpan keadaan lama dulu, supaya setiap parameter yang bertambah/berkurang/berubah tercatat (sebelum → sesudah).
     const prevW = new Map((await env.DB.prepare('SELECT symbol, weights, accepted FROM learned_weights').all<any>()).results.map((r) => [r.symbol, { weights: JSON.parse(r.weights || '{}'), accepted: r.accepted }]));
-    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
+    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series','ml_summary')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
     const changes: Change[] = [];
     let usedLearned = 0;
     for (const [sym, r] of Object.entries<any>(j.results ?? {})) {
@@ -170,6 +172,26 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
         if (sig(was) !== sig(now)) changes.push({ scope: sym, kind: 'metode', title: now.accepted ? `${sym}: algoritma khusus ditemukan & dipakai` : `${sym}: algoritma khusus dilepas`, before: sig(was), after: sig(now), result: now.best ? `latih ${now.best.train?.trades}x menang ${now.best.train?.winRate}% · uji ${now.best.test?.trades}x menang ${now.best.test?.winRate}%, ${now.best.test?.exp}%/transaksi · ${now.why}` : now.why });
       }
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('symbol_methods', ?, ?)").bind(JSON.stringify(smOut), nowSec()));
+    }
+    if (j.ml && typeof j.ml === 'object') {
+      // Model machine learning per pasar: ringkasan hasil uji (untuk halaman) + model terpilih (untuk analisa live).
+      const prevMl = ctx.get('ml_summary') ?? {};
+      const sum: any = { trainedAt: j.trainedAt }, models: any = { trainedAt: j.trainedAt };
+      for (const m of ['IDX', 'US', 'CRYPTO']) {
+        const x = j.ml[m];
+        if (!x || typeof x !== 'object') continue;
+        const ev = (e: any) => (e ? { trades: Number(e.trades) || 0, winRate: Number(e.winRate) || 0, exp: Number(e.exp) || 0, pnl: Number(e.pnl) || 0 } : null);
+        const res: any = {};
+        for (const [k, v] of Object.entries<any>(x.results ?? {})) if (MODEL_IDS.includes(k as any)) res[k] = { train: ev(v.train), test: ev(v.test), accepted: !!v.accepted };
+        const chosen = MODEL_IDS.includes(x.chosen) ? x.chosen : null;
+        sum[m] = { samples: x.samples ?? null, base: ev(x.base), results: res, members: (x.members ?? []).filter((k: any) => MODEL_IDS.includes(k)), chosen, importance: (x.importance ?? []).slice(0, 6) };
+        const raw = JSON.stringify(x.models ?? {});
+        if (chosen && raw.length < 400000) models[m] = { chosen, thr: Number(x.results?.[chosen]?.thr) || 1, members: sum[m].members, models: x.models };
+        const was = prevMl[m]?.chosen ?? null;
+        if (was !== chosen) changes.push({ scope: m, kind: 'ml', title: chosen ? `Model ML ${m} dipakai: ${MODEL_NAMES[chosen as ModelId]}` : `Model ML ${m}: tidak ada yang lolos uji`, before: was ? MODEL_NAMES[was as ModelId] : '(tidak ada)', after: chosen ? MODEL_NAMES[chosen as ModelId] : '(tidak ada)', result: chosen ? `uji ${res[chosen].test.trades}x menang ${res[chosen].test.winRate}%, ${res[chosen].test.exp}%/transaksi (dasar ${sum[m].base?.exp}%)` : Object.entries<any>(res).map(([k, v]) => `${k} ${v.test?.exp}%`).join(', ').slice(0, 380) });
+      }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('ml_summary', ?, ?)").bind(JSON.stringify(sum), nowSec()));
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('ml_models', ?, ?)").bind(JSON.stringify(models), nowSec()));
     }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));

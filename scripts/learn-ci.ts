@@ -13,6 +13,7 @@ import { learnDaily } from '../src/analysis/dailylearn.ts';
 import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
 import { calibrate } from '../src/analysis/calibrate.ts';
 import { searchSymbol } from '../src/analysis/persymbol.ts';
+import { trainMarket } from '../src/analysis/ml.ts';
 import { METHOD_IDS, stat, testEnsemble, testMethod, type MethodId, type MTrade } from '../src/analysis/methods.ts';
 import { targetStats } from '../src/analysis/targets.ts';
 import { exchangeSlot, WEEKDAYS } from '../src/analysis/today.ts';
@@ -268,7 +269,16 @@ try {
     console.log(`SETEL METODE ${m}: ${accepted ? 'DIPAKAI' : 'tidak dipakai'} [${good.join(',')}] ${ens ? `${ens.votes} suara, uji ${JSON.stringify(ens.test)}` : '(tidak ada metode untung di data latih)'}`);
   }
 } catch (e) { console.error('metode', String(e)); }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
+// Machine learning: regresi linear/logistik, SVM, Decision Tree, Random Forest, KNN, LSTM + Ensemble per pasar.
+const ml: any = {};
+for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
+  try {
+    const t0 = Date.now();
+    const r = trainMarket(pool.day[m].map((x) => x.bars), m, (x) => console.log(x));
+    if (r) { ml[m] = r; console.log(`SETEL ML ${m}: ${r.chosen ? 'DIPAKAI ' + r.chosen : 'tidak ada model lolos'} (${r.samples.train} latih / ${r.samples.test} uji, ${Date.now() - t0} ms)`); }
+  } catch (e) { console.error('ml', m, String(e)); }
+}
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), ml, results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);

@@ -11,6 +11,7 @@ import { contextScore } from './analysis/context.ts';
 import { archiveIntraday } from './archive.ts';
 import { changeStmt, describeDiff, weightDiff } from './evolution.ts';
 import { fires, series } from './analysis/methods.ts';
+import { liveInputs, MODEL_NAMES, predictAll, type ModelId } from './analysis/ml.ts';
 import { causeStats, diagnoseDrop, measureDrop, sectorOf, type CauseStat } from './analysis/drop.ts';
 import { applyOutcome, combineWeights, emptyOnline, type OnlineState } from './analysis/online.ts';
 import { ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
@@ -404,6 +405,25 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       }
     }
   } catch { /* tanpa algoritma khusus */ }
+  // Machine learning (model yang lolos uji di data baru untuk pasar ini): bisa memberi BELI sendiri, atau memberi catatan bila tidak mendukung.
+  let mlInfo: any = null;
+  try {
+    const mr = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'ml_models'").first<{ data: string }>();
+    const M = mr ? JSON.parse(mr.data)?.[s.market] : null;
+    if (M?.chosen) {
+      const inp = liveInputs(intraday);
+      if (inp) {
+        const p = predictAll(M.models, inp.x, inp.seq, M.members)[M.chosen as ModelId];
+        if (typeof p === 'number') {
+          mlInfo = { model: M.chosen, score: Math.round(p * 1000) / 1000, thr: M.thr, pass: p >= M.thr };
+          if (mlInfo.pass && sig.action === 'HOLD' && sig.ref) {
+            sig.action = 'BUY'; sig.entry = sig.ref.entry; sig.target = sig.ref.target; sig.stopLoss = sig.ref.stopLoss;
+            sig.reasons.unshift(`🤖 ${MODEL_NAMES[M.chosen as ModelId]} memberi sinyal beli (skor ${mlInfo.score} ≥ ambang ${M.thr}); model ini lolos uji di data baru pasar ${s.market}.`);
+          } else if (sig.action === 'BUY') sig.reasons.push(mlInfo.pass ? `🤖 ${MODEL_NAMES[M.chosen as ModelId]} mendukung beli (skor ${mlInfo.score})` : `🤖 ${MODEL_NAMES[M.chosen as ModelId]} belum mendukung (skor ${mlInfo.score} < ${M.thr})`);
+        }
+      }
+    }
+  } catch { /* tanpa model ML */ }
   // Sinyal bayangan: BELI yang ditahan tetap dicatat & dinilai supaya mesin terus belajar dari aset yang diblokir.
   if (origBuy && sig.action !== 'BUY') {
     try {
@@ -462,7 +482,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, ref: sig.ref ?? null, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
   const recent = sig.action !== 'HOLD'
@@ -476,7 +496,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     try { regimeOf = lw ? JSON.parse(lw.stats).daily?.currentRegime : undefined; } catch { /* lama */ }
     stmts.push(
       env.DB.prepare('INSERT INTO signal_history (symbol, generated_at, action, score, entry, target, stop_loss, confidence, factors) VALUES (?,?,?,?,?,?,?,?,?)')
-        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ pts: sig.factorPts, learned: !!weights, sp: special?.best?.id ?? null, ctx: {
+        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ pts: sig.factorPts, learned: !!weights, sp: special?.best?.id ?? null, ml: mlInfo?.pass && origBuy === null ? mlInfo.model : null, ctx: {
           // Semua parameter saat sinyal dibuat: dipelajari nanti per jam/hari/bulan/kondisi pasar.
           agree: sig.agreement, pat: sig.patterns.daily, ipat: sig.patterns.intraday, flow: sig.flow?.status ?? null,
           fgn: foreign?.status ?? null, rsi: sig.indicators.rsi, drsi: sig.indicators.dailyRsi, adx: sig.indicators.adx,

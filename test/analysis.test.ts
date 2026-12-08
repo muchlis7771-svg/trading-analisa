@@ -477,3 +477,25 @@ test('algoritma per saham: sifat aset & pilih dari data latih, uji sekali di dat
   assert.ok(r.tried === 24 && typeof r.accepted === 'boolean' && r.why.length > 0);
   assert.equal(searchSymbol(bars.slice(0, 100), daily, 'CRYPTO').why, 'data 15 menit belum cukup');
 });
+
+import { buildDataset, lstmForward, predictAll, trainLstm, trainMarket, featuresAt } from '../src/analysis/ml.ts';
+import { series as mseries } from '../src/analysis/methods.ts';
+test('ML: fitur tanpa bocor masa depan, LSTM belajar, uji sekali di data baru', () => {
+  const r = (() => { let a = 7; return () => ((a = (a * 1103515245 + 12345) % 2147483648) / 2147483648); })();
+  const mk = (n: number, drift: number) => { let p = 100; return Array.from({ length: n }, (_, i) => { const o = p; p = p * (1 + (r() - 0.5) * 0.01 + drift); return { ts: 1_700_000_000 + i * 900, open: o, high: Math.max(o, p) * 1.001, low: Math.min(o, p) * 0.999, close: p, volume: 1000 + r() * 500 }; }); };
+  const bars = mk(900, 0.0002);
+  const s = mseries(bars);
+  const f1 = featuresAt(bars, s, 500)!;
+  const cut = bars.slice(0, 501); const f2 = featuresAt(cut, mseries(cut), 500)!;
+  assert.deepEqual(f1.map((v) => v.toFixed(6)), f2.map((v) => v.toFixed(6))); // tidak memakai data sesudah bar 500
+  const ds = buildDataset([bars, mk(900, -0.0002)], 'CRYPTO');
+  assert.ok(ds.train.length > 100 && ds.test.length > 50);
+  assert.ok(Math.max(...ds.train.map((d) => d.ts)) < Math.max(...ds.test.map((d) => d.ts)));
+  // LSTM bisa mempelajari pola sederhana (y = urutan terakhir positif)
+  const toy = Array.from({ length: 600 }, () => { const seq = Array.from({ length: 16 }, () => Array.from({ length: 5 }, () => r() - 0.5)); return { x: [], seq, y: seq[15][0] > 0 ? 1 : 0, pnl: 0, ts: 0, item: 0, i: 0, end: 0 } as any; });
+  const m = trainLstm(toy, 8, 15, 3, 600);
+  const accu = toy.filter((d: any) => (lstmForward(m, d.seq).out > 0.5 ? 1 : 0) === d.y).length / toy.length;
+  assert.ok(accu > 0.8, 'akurasi LSTM ' + accu);
+  const res = trainMarket([mk(1500, 0), mk(1500, 0), mk(1500, 0)], 'CRYPTO');
+  if (res) { assert.ok(res.results.forest && res.results.lstm); const p = predictAll(res.models, ds.test[0].x, ds.test[0].seq, res.members); assert.ok(typeof p === 'object'); }
+});
