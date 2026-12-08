@@ -264,6 +264,20 @@ route('GET', '/api/signals', async (req, env, ctx) => {
   });
 });
 
+// Sinyal bayangan: BELI yang ditahan tetap dinilai (apakah sebenarnya akan untung?), untuk belajar dari aset yang diblokir.
+route('GET', '/api/shadow', async (req, env, ctx) => {
+  const market = parseMarket(new URL(req.url).searchParams.get('market'));
+  requireFeature(ctx, featureForMarket(market));
+  const fee = ROUND_TRIP_FEE_PCT[market];
+  const [rows, recent] = await Promise.all([
+    env.DB.prepare(`SELECT symbol, COUNT(*) AS n, SUM(outcome IS NOT NULL) AS done, SUM(CASE WHEN outcome IS NOT NULL AND (exit_price - entry) / entry * 100 - ? > 0 THEN 1 ELSE 0 END) AS wins,
+      SUM(CASE WHEN outcome IS NOT NULL THEN (exit_price - entry) / entry * 100 - ? ELSE 0 END) AS pnl FROM shadow_signals WHERE market = ? GROUP BY symbol ORDER BY pnl DESC`).bind(fee, fee, market).all<any>(),
+    env.DB.prepare('SELECT symbol, generated_at, source, why, entry, target, stop_loss, outcome, exit_price, closed_at FROM shadow_signals WHERE market = ? ORDER BY generated_at DESC LIMIT 15').bind(market).all<any>(),
+  ]);
+  const t = rows.results.reduce((a: any, r: any) => ({ n: a.n + r.n, done: a.done + (r.done ?? 0), wins: a.wins + (r.wins ?? 0), pnl: a.pnl + (r.pnl ?? 0) }), { n: 0, done: 0, wins: 0, pnl: 0 });
+  return json({ market, total: { ...t, pnl: Math.round(t.pnl * 100) / 100, winRate: t.done ? Math.round((t.wins / t.done) * 1000) / 10 : null }, bySymbol: rows.results.map((r: any) => ({ ...r, pnl: Math.round((r.pnl ?? 0) * 100) / 100 })), recent: recent.results });
+});
+
 // Pelacak penyebab penurunan: riwayat penurunan + dugaan penyebab + apa yang terjadi sesudahnya.
 route('GET', '/api/drops', async (req, env, ctx) => {
   const q = new URL(req.url).searchParams;
@@ -567,7 +581,7 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     rows.forEach((r, i) => { r.iqRaw = r.iq; r.iq = sm[i]; });
     return rows;
   };
-  const [changes, minute, hour, day, week, month, lw, onl, syms, lastSig, outs, runs2] = await Promise.all([
+  const [changes, minute, hour, day, week, month, lw, onl, syms, lastSig, outs, runs2, smRow, shRows] = await Promise.all([
     env.DB.prepare(`SELECT id, at, scope, kind, title, before, after, result FROM algo_changes ${scopeSql} ORDER BY at DESC, id DESC LIMIT 80`).bind(...sb).all<any>(),
     bucket('%Y-%m-%d %H:%M', '-60 minutes', 60),
     bucket('%Y-%m-%d %H:00', '-48 hours', 48),
@@ -580,7 +594,11 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     env.DB.prepare(`SELECT COUNT(*) AS n, MAX(g.generated_at) AS last FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE g.generated_at > ? ${mk ? 'AND s.market = ?' : ''}`).bind(nowSec() - 3600, ...(mk ? [mk] : [])).first<{ n: number; last: number }>(),
     env.DB.prepare(`SELECT h.symbol, CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END AS ok FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.closed_at > ? ${mk ? 'AND s.market = ?' : ''} ORDER BY h.closed_at`).bind(nowSec() - 365 * 86400, ...(mk ? [mk] : [])).all<{ symbol: string; ok: number }>(),
     env.DB.prepare(`SELECT symbol, iq, rn FROM (SELECT symbol, CASE WHEN accepted = 1 THEN new_win ELSE base_win END AS iq, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY id DESC) AS rn FROM learning_runs) WHERE rn <= 6`).all<{ symbol: string; iq: number | null; rn: number }>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'symbol_methods'").first<{ data: string }>(),
+    env.DB.prepare(`SELECT symbol, COUNT(*) AS n, SUM(outcome IS NOT NULL) AS done, SUM(outcome IS NOT NULL AND exit_price > entry) AS up FROM shadow_signals ${mk ? 'WHERE market = ?' : ''} GROUP BY symbol`).bind(...(mk ? [mk] : [])).all<any>().catch(() => ({ results: [] as any[] })),
   ]);
+  const smap = smRow ? JSON.parse(smRow.data)?.symbols ?? {} : {};
+  const shMap = new Map(shRows.results.map((r: any) => [r.symbol, r]));
   // Perubahan kecerdasan live yang dihaluskan (rata-rata Bayes): skor sekarang vs sebelum 10 sinyal terakhir.
   const liveTrend = (oks: number[]) => smoothTrend(oks, 10);
   const bySym = new Map<string, number[]>();
@@ -611,6 +629,8 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
       worst: facs.filter((f) => f.hit != null && f.n >= 10 && f.hit < 50).sort((a, b) => a.hit - b.hit).slice(0, 2),
       live: so ? { n: so.n, wins: so.wins, pnl: so.pnl, last: so.last } : null,
       unique: moved.length,
+      special: smap[r.symbol] ?? null,
+      shadow: shMap.get(r.symbol) ?? null,
       iq: (() => {
         const t = st.test, ri = runIq.get(r.symbol);
         const gain = t?.base && t?.learned && r.accepted ? Math.round((t.learned.winRate - t.base.winRate) * 10) / 10 : 0;

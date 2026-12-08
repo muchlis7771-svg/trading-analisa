@@ -1,6 +1,7 @@
 // Menyimpan hasil mesin belajar (dari GitHub Actions harian atau dari browser headadmin).
 import { FACTOR_CATS } from './analysis/signal.ts';
 import { Env, HttpError, nowSec } from './lib/http.ts';
+import { METHOD_IDS } from './analysis/methods.ts';
 import { changeStmt, marketChanges, symbolChange, type Change } from './evolution.ts';
 
 const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -103,7 +104,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     let stored = 0;
     // Simpan keadaan lama dulu, supaya setiap parameter yang bertambah/berkurang/berubah tercatat (sebelum → sesudah).
     const prevW = new Map((await env.DB.prepare('SELECT symbol, weights, accepted FROM learned_weights').all<any>()).results.map((r) => [r.symbol, { weights: JSON.parse(r.weights || '{}'), accepted: r.accepted }]));
-    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
+    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
     const changes: Change[] = [];
     let usedLearned = 0;
     for (const [sym, r] of Object.entries<any>(j.results ?? {})) {
@@ -151,6 +152,23 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
         tg.symbols[sym] = { horizonBars: num(t.horizonBars), rows };
       }
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('targets', ?, ?)").bind(JSON.stringify(tg), nowSec()));
+    }
+    if (j.symbolMethods && typeof j.symbolMethods === 'object') {
+      // Algoritma khusus per saham/koin (metode + cara keluar) dan sifat asetnya.
+      const nm = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+      const st = (x: any) => (x ? { trades: nm(x.trades), winRate: nm(x.winRate), exp: nm(x.exp), pnl: nm(x.pnl) } : null);
+      const prevSm = ctx.get('symbol_methods')?.symbols ?? {};
+      const smOut: any = { trainedAt: j.trainedAt, symbols: {} };
+      for (const [sym, v] of Object.entries<any>(j.symbolMethods).slice(0, 200)) {
+        if (!known.has(sym) || !v) continue;
+        const b = v.best && METHOD_IDS.includes(v.best.id) ? { id: v.best.id, name: String(v.best.name ?? '').slice(0, 80), k: Math.min(3, Math.max(0.5, nm(v.best.k))), rr: Math.min(3, Math.max(0.5, nm(v.best.rr))), train: st(v.best.train), test: st(v.best.test) } : null;
+        const c = v.character ?? {};
+        smOut.symbols[sym] = { accepted: !!(v.accepted && b), best: b, why: String(v.why ?? '').slice(0, 120), tried: nm(v.tried), character: { label: String(c.label ?? '').slice(0, 60), autocorr: nm(c.autocorr), dailyVol: nm(c.dailyVol), trendShare: nm(c.trendShare), note: String(c.note ?? '').slice(0, 160) } };
+        const was = prevSm[sym], now = smOut.symbols[sym];
+        const sig = (x: any) => (x?.accepted && x.best ? `${x.best.name} (stop ${x.best.k}×ATR, target ${x.best.rr}×risiko)` : '(tidak ada)');
+        if (sig(was) !== sig(now)) changes.push({ scope: sym, kind: 'metode', title: now.accepted ? `${sym}: algoritma khusus ditemukan & dipakai` : `${sym}: algoritma khusus dilepas`, before: sig(was), after: sig(now), result: now.best ? `latih ${now.best.train?.trades}x menang ${now.best.train?.winRate}% · uji ${now.best.test?.trades}x menang ${now.best.test?.winRate}%, ${now.best.test?.exp}%/transaksi · ${now.why}` : now.why });
+      }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('symbol_methods', ?, ?)").bind(JSON.stringify(smOut), nowSec()));
     }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));

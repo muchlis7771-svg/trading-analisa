@@ -12,6 +12,7 @@ import { UNIVERSE } from '../src/scanner.ts';
 import { learnDaily } from '../src/analysis/dailylearn.ts';
 import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
 import { calibrate } from '../src/analysis/calibrate.ts';
+import { searchSymbol } from '../src/analysis/persymbol.ts';
 import { METHOD_IDS, stat, testEnsemble, testMethod, type MethodId, type MTrade } from '../src/analysis/methods.ts';
 import { targetStats } from '../src/analysis/targets.ts';
 import { exchangeSlot, WEEKDAYS } from '../src/analysis/today.ts';
@@ -67,6 +68,7 @@ const [jkse, gspc, vix, btcFull] = await Promise.all([chart('^JKSE', '1d', 'max'
 const indexOf = (m: 'IDX' | 'US' | 'CRYPTO') => (m === 'IDX' ? jkse : m === 'CRYPTO' ? btcFull : gspc);
 console.log(`indeks: JKSE ${jkse.length} hari, S&P ${gspc.length} hari, VIX ${vix.length} hari`);
 const targets: Record<string, any> = {};
+const symbolMethods: Record<string, any> = {};
 for (const s of symbols) {
   try {
     const [yahoo15, full, arch] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', 'max'), archive15m(s.symbol)]);
@@ -74,6 +76,11 @@ for (const s of symbols) {
     const daily = full.slice(-520);
     const r: any = learnWeights(intraday, daily, s.market, PROFILES.day);
     try { const ts = targetStats(intraday, s.market); if (ts) { targets[s.symbol] = ts; console.log(`  CUAN ${s.symbol}: ` + ['2', '3', '5'].map((x) => `+${x}% ${ts.rows[x].all.p}% (uji ${ts.rows[x].test.p}%)`).join(' | ')); } } catch (e) { console.error('cuan', s.symbol, String(e)); }
+    try {
+      const sm = searchSymbol(intraday, daily, s.market);
+      symbolMethods[s.symbol] = sm;
+      console.log(`  KHUSUS ${s.symbol} [${sm.character.label}]: ${sm.best ? `${sm.best.id} k${sm.best.k} rr${sm.best.rr} latih ${sm.best.train.trades}x ${sm.best.train.winRate}% ${sm.best.train.exp}% | uji ${sm.best.test.trades}x ${sm.best.test.winRate}% ${sm.best.test.exp}%` : '-'} → ${sm.accepted ? 'DIPAKAI' : 'tidak'} (${sm.why})`);
+    } catch (e) { console.error('khusus', s.symbol, String(e)); }
     const d = learnDaily(full, indexOf(s.market), vix, s.market);
     if (r) {
       if (d) r.daily = d;
@@ -261,7 +268,7 @@ try {
     console.log(`SETEL METODE ${m}: ${accepted ? 'DIPAKAI' : 'tidak dipakai'} [${good.join(',')}] ${ens ? `${ens.votes} suara, uji ${JSON.stringify(ens.test)}` : '(tidak ada metode untung di data latih)'}`);
   }
 } catch (e) { console.error('metode', String(e)); }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration, methods, targets }));
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);

@@ -363,6 +363,21 @@ function renderChance(d) {
     <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang tiap jam. Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
 }
 
+// ===== Sinyal bayangan: BELI yang ditahan tetap dinilai & dipelajari =====
+async function renderShadow(market) {
+  const el = document.getElementById('shadowbox');
+  if (!el) return;
+  let d;
+  try { d = await api('/shadow?market=' + market); } catch { el.innerHTML = ''; return; }
+  const T = d.total;
+  const row = (x) => `<tr><td><b>${esc(x.symbol.replace('.JK', ''))}</b></td><td>${x.n}</td><td>${x.done ? `${fmt((x.wins / x.done) * 100, 1)}%` : '–'}</td><td class="${x.pnl >= 0 ? 'up' : 'down'}">${x.done ? sgn(x.pnl) : '–'}</td></tr>`;
+  el.innerHTML = `<details class="card"><summary style="cursor:pointer"><b>👻 Sinyal yang ditahan tetap dipelajari</b> <span class="muted small">${T.n} sinyal bayangan${T.done ? ` · menang ${T.winRate}% · total ${sgn(T.pnl)}` : ''} · ketuk untuk tampilkan</span></summary>
+    <p class="small muted">Saat BELI ditahan (pasar sedang rugi di uji mesin, filter masuk, atau saham diblokir), JTRADING tetap mencatatnya sebagai <b>sinyal bayangan</b> dan menilainya dengan aturan yang sama (target/stop/kedaluwarsa). Hasilnya ikut menggeser bobot faktor saham itu dan pasarnya, jadi mesin tetap belajar walau tidak menyarankan beli. Jika sinyal bayangan ternyata sering untung, artinya penahan terlalu ketat; jika sering rugi, penahan menyelamatkan modal.</p>
+    ${T.done ? `<div class="grid g4"><div class="stat"><span class="muted small">Selesai dinilai</span><b>${T.done}</b></div><div class="stat"><span class="muted small">Akan menang</span><b class="${T.winRate >= 50 ? 'up' : 'down'}">${T.winRate}%</b></div><div class="stat"><span class="muted small">Total bila dibeli</span><b class="${T.pnl >= 0 ? 'up' : 'down'}">${sgn(T.pnl)}</b></div><div class="stat"><span class="muted small">Kesimpulan</span><b class="small">${T.pnl < 0 ? '🛡️ Penahan menyelamatkan modal' : '⚠️ Penahan mungkin terlalu ketat'}</b></div></div>` : '<p class="small muted">Belum ada sinyal bayangan yang selesai. Pencatatan dimulai sejak fitur ini aktif.</p>'}
+    ${d.bySymbol.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Bayangan</th><th>Akan menang</th><th>Total bila dibeli</th></tr></thead><tbody>${d.bySymbol.map(row).join('')}</tbody></table></div>` : ''}</details>`;
+  if (market === 'CRYPTO') cryptoWords(el, true);
+}
+
 // ===== Pelacak penyebab penurunan =====
 function dropEventHtml(e, showSym) {
   const t = new Date(e.at * 1000).toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -392,7 +407,7 @@ async function renderDrops(el, q, showSym, openDefault) {
 let evoMarket = localStorage.getItem('jt_m_evo') || 'SEMUA', evoTl = localStorage.getItem('jt_evo_tl') || 'hour', evoTimer = 0;
 const EVO_TL = { minute: 'Menit', hour: 'Jam', day: 'Hari', week: 'Minggu', month: 'Bulan' };
 const EVO_SPAN = { minute: '60 menit', hour: '48 jam', day: '30 hari', week: '12 minggu', month: '12 bulan' };
-const EVO_KIND = { latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
+const EVO_KIND = { metode: '🔑 Algoritma khusus', bayangan: '👻 Bayangan', latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
 function evoKey(k, tl) {
   if (tl === 'minute' || tl === 'hour') {
     const d = new Date(k.replace(' ', 'T') + (tl === 'hour' ? ':00' : '') + 'Z');
@@ -475,6 +490,8 @@ async function viewEvolution() {
         <span class="small">${p.iq?.test != null ? `uji ${fmt(p.iq.test, 1)}%` : ''} ${dChip('ps0|' + p.symbol, p.iq?.sinceLast ?? null)} ${p.iq?.live?.delta != null ? `· live ${dChip('pl|' + p.symbol, p.iq.live.delta)}` : ''}</span></summary>
         <div class="small" style="margin:6px 0"><span class="pill ${p.accepted ? 'BUY' : ''}">${p.accepted ? 'Algoritma khusus' : p.live?.n >= 3 ? 'Standar + belajar live' : 'Standar'}</span> <a href="#/stock/${encodeURIComponent(p.symbol)}">buka analisa ›</a></div>
         <p class="small" style="margin:6px 0">Kecerdasan uji: ${p.iq?.test != null ? `<b>${fmt(p.iq.test, 1)}%</b> menang` : '–'}; dibanding algoritma standar ${dChip('pg2|' + p.symbol, p.iq?.gain ?? null)}; dibanding 3 latihan sebelumnya ${dChip('ps|' + p.symbol, p.iq?.sinceLast ?? null)}.${p.iq?.live?.delta != null ? ` Live (dihaluskan): ${fmt(p.iq.live.now, 1)}% vs ${fmt(p.iq.live.prev, 1)}% sebelum ${p.iq.live.window} sinyal terakhir ${dChip('pl2|' + p.symbol, p.iq.live.delta)} (nyata ${fmt(p.iq.live.raw, 1)}% dari ${p.iq.live.n}).` : ''}</p>
+        ${p.special ? `<p class="small" style="margin:6px 0">🧬 <b>Sifat:</b> ${esc(p.special.character.label)} <span class="muted">(volatilitas harian ${fmt(p.special.character.dailyVol)}%, ${p.special.character.trendShare}% waktu di atas EMA50, autokorelasi ${p.special.character.autocorr})</span>. ${esc(p.special.character.note)}<br>🔑 <b>Algoritma khusus:</b> ${p.special.accepted ? `<span class="up">DIPAKAI</span> ${esc(p.special.best.name)} · stop ${p.special.best.k}×ATR · target ${p.special.best.rr}×risiko · uji ${p.special.best.test.trades}x menang ${p.special.best.test.winRate}% (${sgn(p.special.best.test.exp)}/transaksi)` : `<span class="muted">belum ada (${p.special.tried} kombinasi dicoba${p.special.best ? `; terbaik di latihan: ${esc(p.special.best.name)}, uji ${p.special.best.test.trades}x ${sgn(p.special.best.test.exp)}/transaksi` : ''}: ${esc(p.special.why)})</span>`}</p>` : ''}
+        ${p.shadow ? `<p class="small muted" style="margin:6px 0">👻 Sinyal bayangan (BELI ditahan, tetap dipelajari): ${p.shadow.n}, selesai ${p.shadow.done ?? 0}${p.shadow.done ? `, harga naik setelahnya ${fmt(((p.shadow.up ?? 0) / p.shadow.done) * 100, 0)}%` : ''}</p>` : ''}
         <p class="small" style="margin:6px 0">${evoExplain(p)}</p>
         <p class="small muted" style="margin:0">${p.test?.base ? `Uji data baru: standar ${p.test.base.trades}x menang ${fmt(p.test.base.winRate, 1)}% (${sgn(p.test.base.totalPnlPct)}) → belajar ${p.test.learned?.trades ?? 0}x menang ${fmt(p.test.learned?.winRate, 1)}% (${sgn(p.test.learned?.totalPnlPct)})` : 'Belum ada uji'}${p.live ? ` · Live: ${p.live.n} hasil, menang <b data-k="evo|live|${esc(p.symbol)}" data-v="${p.live.n ? Math.round((p.live.wins / p.live.n) * 100) : ''}">${p.live.n ? Math.round((p.live.wins / p.live.n) * 100) : 0}%</b>, total ${sgn(p.live.pnl)}` : ''} · dilatih ${esc(timeStr(Date.parse(p.trainedAt.replace(' ', 'T') + 'Z') / 1000))}</p>
       </details>`).join('');
@@ -923,6 +940,7 @@ async function viewAccuracy() {
       <div class="stat"><span class="muted small">Masih berjalan</span><b>${L.open}</b></div>
     </div>
     ${renderWinLoss(r)}
+    <div id="shadowbox"></div>
     <div class="card">${renderOnline(r.online || {}, null, accMarket)}</div>
     ${L.all.n < 30 ? `<p class="small muted">Baru ${L.all.n} sinyal selesai. Butuh minimal ±30–50 sinyal sebelum angka menang bisa dipercaya; sampai saat itu, anggap angka ini masih sangat kasar.</p>` : ''}
     <div class="grid g2">
@@ -964,6 +982,7 @@ async function viewAccuracy() {
       .map((x) => `<tr><td class="small">${timeStr(x.generated_at)}</td><td>${esc(x.symbol.replace('.JK', ''))}</td><td><span class="badge ${x.action}">${labelAction(x.action, x.market)}</span></td><td>${fmt(x.entry)}</td><td>${fmt(x.exit_price)} <span class="small muted">${esc(outcomeLabel(x.outcome))}</span></td><td class="${x.pnl > 0 ? 'up' : 'down'}">${x.pnl === null ? '–' : sgn(x.pnl)}</td></tr>`)
       .join('')}</tbody></table></div>` : '<p class="muted">Belum ada.</p>'}</div>`;
   $app.querySelectorAll('[data-am]').forEach((b) => (b.onclick = () => ((accMarket = b.dataset.am), localStorage.setItem('jt_m_acc', accMarket), viewAccuracy())));
+  renderShadow(accMarket);
   if (isC) { cryptoWords($app, true); $app.querySelectorAll('[data-am]').forEach((b) => (b.textContent = MARKET_TAB[b.dataset.am])); }
 }
 

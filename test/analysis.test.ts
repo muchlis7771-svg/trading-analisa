@@ -465,3 +465,15 @@ test('pelacak penurunan: deteksi, urutkan penyebab, belajar dari sesudahnya', ()
   const calm = measureDrop(intra.map((b) => ({ ...b, close: 105, open: 105 })) as any, daily as any, 'IDX');
   assert.equal(calm.isDrop, false);
 });
+
+import { character, searchSymbol } from '../src/analysis/persymbol.ts';
+test('algoritma per saham: sifat aset & pilih dari data latih, uji sekali di data baru', () => {
+  let p = 100; const bars: any[] = [];
+  for (let i = 0; i < 1500; i++) { const o = p; p = p * (1 + (i % 2 ? 0.012 : -0.011)); bars.push({ ts: 1_700_000_000 + i * 900, open: o, high: Math.max(o, p) * 1.002, low: Math.min(o, p) * 0.998, close: p, volume: 1000 }); }
+  const daily = Array.from({ length: 120 }, (_, i) => ({ ts: 1_690_000_000 + i * 86400, open: 100, high: 104, low: 96, close: i % 2 ? 103 : 97, volume: 1 }));
+  const ch = character(bars, daily);
+  assert.ok(ch.autocorr < -0.5 && ch.label.includes('memantul'));
+  const r = searchSymbol(bars, daily, 'CRYPTO');
+  assert.ok(r.tried === 24 && typeof r.accepted === 'boolean' && r.why.length > 0);
+  assert.equal(searchSymbol(bars.slice(0, 100), daily, 'CRYPTO').why, 'data 15 menit belum cukup');
+});
