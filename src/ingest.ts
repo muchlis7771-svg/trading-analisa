@@ -12,9 +12,11 @@ import { archiveIntraday } from './archive.ts';
 import { changeStmt, describeDiff, weightDiff } from './evolution.ts';
 import { fires, series } from './analysis/methods.ts';
 import { liveInputs, MODEL_NAMES, predictAll, type ModelId } from './analysis/ml.ts';
+import { forecastDown, type DownForecast } from './analysis/downside.ts';
+import { shortTrendNow, type TrendNow } from './analysis/shorttrend.ts';
 import { causeStats, diagnoseDrop, measureDrop, sectorOf, type CauseStat } from './analysis/drop.ts';
 import { applyOutcome, combineWeights, emptyOnline, type OnlineState } from './analysis/online.ts';
-import { ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
+import { BARS_PER_DAY, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { detectEventRisk, type Regime } from './analysis/regime.ts';
 import { filterChecks, filterCtxAt, indexUpAt } from './analysis/filters.ts';
 import type { MarketContext } from './analysis/context.ts';
@@ -438,6 +440,28 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   // Pelacak penyebab penurunan: bila harga turun melewati batas wajar, periksa semua faktor dan simpan dugaan penyebabnya.
   const dropStmts: D1PreparedStatement[] = [...dropPre];
   const drop = measureDrop(intraday, daily, s.market);
+  // Tren turun: bila harga sedang turun, perkiraan seberapa jauh lagi & berapa lama sampai dasar (dipelajari CI, diuji).
+  let downFc: DownForecast | null = null;
+  try {
+    const dm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'downside'").first<{ data: string }>();
+    if (dm) downFc = forecastDown(intraday, daily, s.market, JSON.parse(dm.data)?.[s.market] ?? null);
+  } catch { /* model belum ada */ }
+  // Tren jangka pendek (±1 jam & ±3 jam) + penilaian live: naik dan turun dicatat dan dinilai dengan cara yang sama.
+  let trendNow: TrendNow | null = null;
+  try {
+    const tm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'short_trend'").first<{ data: string }>();
+    trendNow = shortTrendNow(intraday, tm ? JSON.parse(tm.data)?.[s.market] ?? null : null);
+    const lastTs = intraday[intraday.length - 1].ts;
+    const open = await env.DB.prepare('SELECT id, at, price FROM trend_calls WHERE symbol = ? AND r3 IS NULL AND at > ?').bind(s.symbol, lastTs - 10 * 86400).all<{ id: number; at: number; price: number }>();
+    for (const e of open.results) {
+      const k = intraday.findIndex((b) => b.ts >= e.at);
+      if (k >= 0 && k + 12 < intraday.length) dropStmts.push(env.DB.prepare('UPDATE trend_calls SET r1 = ?, r3 = ? WHERE id = ?').bind(Math.round((intraday[k + 4].close / e.price - 1) * 10000) / 100, Math.round((intraday[k + 12].close / e.price - 1) * 10000) / 100, e.id));
+    }
+    if (trendNow && trendNow.dir !== 'datar') {
+      const lastCall = await env.DB.prepare('SELECT at FROM trend_calls WHERE symbol = ? ORDER BY at DESC LIMIT 1').bind(s.symbol).first<{ at: number }>();
+      if (!lastCall || lastTs - lastCall.at >= 3600) dropStmts.push(env.DB.prepare('INSERT INTO trend_calls (symbol, market, at, dir, strength, price) VALUES (?,?,?,?,?,?)').bind(s.symbol, s.market, lastTs, trendNow.dir, trendNow.strength, intraday[intraday.length - 1].close));
+    }
+  } catch { /* tabel/model belum ada */ }
   try {
     const lastTs = intraday[intraday.length - 1].ts;
     const recentDrops = await env.DB.prepare('SELECT id, at, price, drop_pct, after_pct FROM drop_events WHERE symbol = ? AND at > ? ORDER BY at DESC').bind(s.symbol, lastTs - 3 * 86400).all<{ id: number; at: number; price: number; drop_pct: number; after_pct: number | null }>();
@@ -448,10 +472,22 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       const k = intraday.findIndex((b) => b.ts > e.at);
       if (k >= 0 && k + hz - 1 < intraday.length) { const b = intraday[k + hz - 1]; dropStmts.push(env.DB.prepare('UPDATE drop_events SET after_pct = ?, after_at = ? WHERE id = ?').bind(Math.round(((b.close - e.price) / e.price) * 10000) / 100, b.ts, e.id)); }
     }
+    // Nilai perkiraan tren turun secara live: titik terendah yang benar-benar tercapai dalam cakrawala perkiraan.
+    const predOpen = await env.DB.prepare('SELECT id, at, price, pred FROM drop_events WHERE symbol = ? AND pred IS NOT NULL AND low_pct IS NULL AND at > ?').bind(s.symbol, lastTs - 40 * 86400).all<{ id: number; at: number; price: number; pred: string }>();
+    for (const e of predOpen.results) {
+      let p: any = null; try { p = JSON.parse(e.pred); } catch { /* rusak */ }
+      const src = p?.scope === 'harian' ? daily : intraday, H = p?.scope === 'harian' ? 20 : BARS_PER_DAY[s.market];
+      const k = src.findIndex((b) => b.ts > e.at);
+      if (k >= 0 && k + H - 1 < src.length) {
+        let lo = Infinity; for (let j = k; j < k + H; j++) lo = Math.min(lo, src[j].low);
+        dropStmts.push(env.DB.prepare('UPDATE drop_events SET low_pct = ? WHERE id = ?').bind(Math.round(((lo - e.price) / e.price) * 10000) / 100, e.id));
+      }
+    }
     const gap = s.market === 'CRYPTO' ? 6 * 3600 : 20 * 3600;
     const last = recentDrops.results[0];
     const deeper = last && lastTs - last.at < gap && Math.min(drop.dayPct, drop.hourPct) <= last.drop_pct - 1;
-    if (drop.isDrop && (!last || lastTs - last.at >= gap || deeper)) {
+    const predJson = downFc ? JSON.stringify({ scope: downFc.scope, q25: downFc.q25, q50: downFc.q50, q75: downFc.q75, t50: downFc.t50, unit: downFc.unit }) : null;
+    if ((drop.isDrop || downFc) && (!last || lastTs - last.at >= gap || deeper)) {
       const sec = sectorOf(s.symbol, s.market);
       const peers = await env.DB.prepare("SELECT g.symbol, json_extract(g.details, '$.dayChg') AS ch FROM signals g JOIN symbols m ON m.symbol = g.symbol WHERE m.market = ? AND m.active = 1 AND g.symbol != ?").bind(s.market, s.symbol).all<{ symbol: string; ch: number | null }>();
       const known = peers.results.filter((r) => r.ch != null);
@@ -462,8 +498,10 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
         peers: sp.length ? { sector: sec, down: sp.filter((r) => (r.ch as number) < -0.5).length, total: sp.length } : null,
       }).slice(0, 8);
       const dp = Math.min(drop.dayPct, drop.hourPct);
-      if (deeper) dropStmts.push(env.DB.prepare('UPDATE drop_events SET drop_pct = ?, hour_pct = ?, price = ?, causes = ?, kind = ?, at = ?, after_pct = NULL WHERE id = ?').bind(dp, drop.hourPct, sig.price, JSON.stringify(causes), drop.kind, lastTs, last.id));
-      else dropStmts.push(env.DB.prepare('INSERT INTO drop_events (symbol, market, at, kind, drop_pct, hour_pct, price, action, causes) VALUES (?,?,?,?,?,?,?,?,?)').bind(s.symbol, s.market, lastTs, drop.kind, dp, drop.hourPct, sig.price, sig.action, JSON.stringify(causes)));
+      const kind = drop.kind ?? (downFc?.scope === 'harian' ? 'hari' : 'jam');
+      const dp2 = drop.isDrop ? dp : Math.min(dp, downFc?.soFar ?? dp);
+      if (deeper) dropStmts.push(env.DB.prepare('UPDATE drop_events SET drop_pct = ?, hour_pct = ?, price = ?, causes = ?, kind = ?, at = ?, after_pct = NULL, pred = ?, low_pct = NULL WHERE id = ?').bind(dp2, drop.hourPct, sig.price, JSON.stringify(causes), kind, lastTs, predJson, last.id));
+      else dropStmts.push(env.DB.prepare('INSERT INTO drop_events (symbol, market, at, kind, drop_pct, hour_pct, price, action, causes, pred) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(s.symbol, s.market, lastTs, kind, dp2, drop.hourPct, sig.price, sig.action, JSON.stringify(causes), predJson));
     }
     // Umpan balik ke analisa: bila BELI muncul saat penyebab yang dulu sering diikuti penurunan lanjutan sedang aktif, beri peringatan.
     if (sig.action === 'BUY') {
@@ -482,7 +520,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, down: downFc, trend: trendNow, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
   const recent = sig.action !== 'HOLD'
@@ -578,11 +616,34 @@ export interface IngestReport {
  */
 /** Penjaga: mesin belajar CI harus berlatih tiap jam, dan data kripto (24 jam) harus selalu baru. Bila berhenti, kirim peringatan Telegram. */
 /** Tiap jam: rangkum penurunan yang sudah lewat → per penyebab, berapa % harga lanjut turun. Dipakai untuk peringatan BELI dan halaman Perkembangan. */
+/** Penilaian live perkiraan tren turun: berapa % titik terendah nyata masuk rentang perkiraan, dan selisih rata-ratanya. */
+async function downLive(env: Env) {
+  const r = await env.DB.prepare("SELECT market, pred, low_pct FROM drop_events WHERE pred IS NOT NULL AND low_pct IS NOT NULL AND at > strftime('%s','now','-180 days') LIMIT 3000").all<{ market: string; pred: string; low_pct: number }>();
+  const out: Record<string, { n: number; inBand: number; mae: number; deeper: number }> = {};
+  for (const e of r.results) {
+    let p: any; try { p = JSON.parse(e.pred); } catch { continue; }
+    const o = (out[e.market] ??= { n: 0, inBand: 0, mae: 0, deeper: 0 });
+    o.n++; if (e.low_pct >= p.q25 && e.low_pct <= p.q75) o.inBand++; if (e.low_pct < p.q25) o.deeper++;
+    o.mae += Math.abs(e.low_pct - p.q50);
+  }
+  for (const o of Object.values(out)) { o.inBand = Math.round((o.inBand / o.n) * 1000) / 10; o.deeper = Math.round((o.deeper / o.n) * 1000) / 10; o.mae = Math.round((o.mae / o.n) * 100) / 100; }
+  return out;
+}
+
+/** Penilaian live tren pendek per pasar: % tren naik yang lanjut naik vs % tren turun yang lanjut turun (±1 & ±3 jam). */
+async function trendLive(env: Env) {
+  const r = await env.DB.prepare("SELECT market, dir, COUNT(*) AS n, SUM(CASE WHEN (dir = 'naik' AND r1 > 0) OR (dir = 'turun' AND r1 < 0) THEN 1 ELSE 0 END) AS c1, SUM(CASE WHEN (dir = 'naik' AND r3 > 0) OR (dir = 'turun' AND r3 < 0) THEN 1 ELSE 0 END) AS c3, AVG(r1) AS a1, AVG(r3) AS a3 FROM trend_calls WHERE r3 IS NOT NULL AND at > strftime('%s','now','-90 days') GROUP BY market, dir").all<any>();
+  const out: any = {};
+  for (const x of r.results) (out[x.market] ??= {})[x.dir] = { n: x.n, c1: Math.round((x.c1 / x.n) * 1000) / 10, c3: Math.round((x.c3 / x.n) * 1000) / 10, a1: Math.round(x.a1 * 1000) / 1000, a3: Math.round(x.a3 * 1000) / 1000 };
+  return out;
+}
+
 export async function updateDropStats(env: Env) {
   const r = await env.DB.prepare("SELECT market, causes, after_pct FROM drop_events WHERE after_pct IS NOT NULL AND at > strftime('%s','now','-365 days') ORDER BY at DESC LIMIT 3000").all<{ market: string; causes: string; after_pct: number }>();
   await env.DB.batch([
-    env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('drop_stats', ?, ?)").bind(JSON.stringify({ ...causeStats(r.results), at: nowSec(), n: r.results.length }), nowSec()),
+    env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('drop_stats', ?, ?)").bind(JSON.stringify({ ...causeStats(r.results), at: nowSec(), n: r.results.length, downLive: await downLive(env), trendLive: await trendLive(env) }), nowSec()),
     env.DB.prepare("DELETE FROM drop_events WHERE at < strftime('%s','now','-400 days')"),
+    env.DB.prepare("DELETE FROM trend_calls WHERE at < strftime('%s','now','-120 days')"),
   ]);
 }
 

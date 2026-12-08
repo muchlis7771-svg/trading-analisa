@@ -508,3 +508,41 @@ test('ML: fitur tanpa bocor masa depan, LSTM belajar, uji sekali di data baru', 
   const res = trainMarket([mk(1500, 0), mk(1500, 0), mk(1500, 0)], 'CRYPTO');
   if (res) { assert.ok(res.results.forest && res.results.lstm); const p = predictAll(res.models, ds.test[0].x, ds.test[0].seq, res.members); assert.ok(typeof p === 'object'); }
 });
+
+test('tren turun: belajar seberapa jauh & berapa lama, diuji di data baru', async () => {
+  const { trainDownside, forecastDown } = await import('../src/analysis/downside.ts');
+  let seed = 7; const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+  const mk = (n: number, step: number) => {
+    const out: Bar[] = []; let p = 100;
+    for (let i = 0; i < n; i++) {
+      const o = p;
+      // Penurunan tajam kadang terjadi lalu berlanjut sedikit: pola yang bisa dipelajari.
+      const shock = rnd() < 0.01 ? -0.03 : 0;
+      p = p * (1 + (rnd() - 0.5) * 0.01 + shock);
+      out.push({ ts: 1.7e9 + i * step, open: o, high: Math.max(o, p) * 1.002, low: Math.min(o, p) * 0.998, close: p, volume: 1000 });
+    }
+    return out;
+  };
+  const intra = [mk(3000, 900), mk(3000, 900)], daily = [mk(1500, 86400), mk(1500, 86400)];
+  const m = trainDownside(intra, daily, 'US');
+  assert.ok(m.intraday && m.intraday.trained >= 60 && m.intraday.test!.n > 0);
+  assert.ok(m.intraday.base.q25 <= m.intraday.base.q50 && m.intraday.base.q50 <= m.intraday.base.q75);
+  // Perkiraan live hanya muncul bila harga sedang turun.
+  const up = mk(400, 900).map((b, i) => ({ ...b, close: 100 + i * 0.1, open: 100 + i * 0.1, high: 100.2 + i * 0.1, low: 99.8 + i * 0.1 }));
+  assert.equal(forecastDown(up, up, 'US', m), null);
+  const down = up.map((b, i) => i < 398 ? b : { ...b, close: b.close * 0.9, low: b.low * 0.9 });
+  const f = forecastDown(down, up, 'US', m);
+  assert.ok(f && f.scope === 'intraday' && f.priceLow <= f.priceHigh);
+});
+
+test('tren pendek: naik & turun dinilai sama, keadaan teruji hanya bila lolos latih & uji', async () => {
+  const { trainShortTrend, shortTrendNow } = await import('../src/analysis/shorttrend.ts');
+  let seed = 3; const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+  const mk = () => { const out: Bar[] = []; let p = 100, d = 0.001; for (let i = 0; i < 4000; i++) { if (i % 60 === 0) d = -d; const o = p; p = p * (1 + d + (rnd() - 0.5) * 0.004); out.push({ ts: 1.7e9 + i * 900, open: o, high: Math.max(o, p), low: Math.min(o, p), close: p, volume: 1 }); } return out; };
+  const m = trainShortTrend([mk(), mk()])!;
+  assert.ok(m && m.compare['4'].naik.n > 0 && m.compare['4'].turun.n > 0);
+  // Tren yang bertahan lama (60 bar) harus terbaca berlanjut >50%.
+  assert.ok(m.compare['4'].naik.cont > 50 && m.compare['4'].turun.cont > 50);
+  const now = shortTrendNow(mk().slice(0, 50), m);
+  assert.ok(now && ['naik', 'turun', 'datar'].includes(now.dir));
+});

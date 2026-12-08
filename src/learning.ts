@@ -107,7 +107,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     let stored = 0;
     // Simpan keadaan lama dulu, supaya setiap parameter yang bertambah/berkurang/berubah tercatat (sebelum → sesudah).
     const prevW = new Map((await env.DB.prepare('SELECT symbol, weights, accepted FROM learned_weights').all<any>()).results.map((r) => [r.symbol, { weights: JSON.parse(r.weights || '{}'), accepted: r.accepted }]));
-    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series','ml_summary')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
+    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series','ml_summary','downside','short_trend')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
     const changes: Change[] = [];
     const logRuns = !m.lastRunLog || nowSec() - m.lastRunLog >= 55 * 60;
     if (logRuns) m.lastRunLog = nowSec();
@@ -196,6 +196,48 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       }
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('ml_summary', ?, ?)").bind(JSON.stringify(sum), nowSec()));
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('ml_models', ?, ?)").bind(JSON.stringify(models), nowSec()));
+    }
+    if (j.downside && typeof j.downside === 'object') {
+      // Tren turun: seberapa jauh lagi & berapa lama sampai dasar (per pasar, intraday + harian).
+      const nm = (v: any) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : 0);
+      const bk = (b: any) => (b && typeof b === 'object' ? { n: nm(b.n), q25: nm(b.q25), q50: nm(b.q50), q75: nm(b.q75), t50: nm(b.t50), rebound: nm(b.rebound) } : null);
+      const sc = (x: any) => {
+        if (!x || typeof x !== 'object' || !bk(x.base)) return null;
+        const buckets: any = {};
+        for (const [k, v] of Object.entries<any>(x.buckets ?? {})) if (/^(naik|turun)\|(jenuh|lemah|normal)\|(tajam|biasa)$/.test(k)) buckets[k] = bk(v);
+        const t = x.test ?? {};
+        return { unit: x.unit === 'hari' ? 'hari' : 'bar15', horizon: nm(x.horizon), trained: nm(x.trained), accepted: !!x.accepted, base: bk(x.base), buckets, test: { n: nm(t.n), coverage: nm(t.coverage), mae: nm(t.mae), baseMae: nm(t.baseMae), tMae: nm(t.tMae), baseTMae: nm(t.baseTMae) }, note: String(x.note ?? '').slice(0, 240) };
+      };
+      const dOut: any = { trainedAt: j.trainedAt }, prevD = ctx.get('downside') ?? {};
+      for (const m of ['IDX', 'US', 'CRYPTO']) {
+        const x = j.downside[m];
+        if (!x) continue;
+        dOut[m] = { intraday: sc(x.intraday), harian: sc(x.harian) };
+        for (const k of ['intraday', 'harian']) {
+          const a = prevD[m]?.[k], b = dOut[m][k];
+          if (b && (!a || a.accepted !== b.accepted)) changes.push({ scope: m, kind: 'turun', title: `Tren turun ${m} (${k === 'harian' ? 'beberapa hari' : 'dalam hari'}): ${b.accepted ? 'perkiraan per keadaan dipakai' : 'pakai rata-rata pasar'}`, before: a ? (a.accepted ? 'per keadaan' : 'rata-rata pasar') : '(belum ada)', after: b.accepted ? 'per keadaan' : 'rata-rata pasar', result: `${b.trained} kejadian; uji ${b.test.n}x: selisih ${b.test.mae}% vs patokan ${b.test.baseMae}%, masuk rentang ${b.test.coverage}%` });
+        }
+      }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('downside', ?, ?)").bind(JSON.stringify(dOut), nowSec()));
+    }
+    if (j.shortTrend && typeof j.shortTrend === 'object') {
+      const nm = (v: any) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 1000) / 1000 : 0);
+      const st = (x: any) => ({ n: nm(x?.n), cont: nm(x?.cont), avg: nm(x?.avg) });
+      const tOut: any = { trainedAt: j.trainedAt }, prevT = ctx.get('short_trend') ?? {};
+      for (const m of ['IDX', 'US', 'CRYPTO']) {
+        const x = j.shortTrend[m];
+        if (!x || typeof x !== 'object') continue;
+        const keys: any = {}, compare: any = {};
+        for (const h of ['4', '12']) {
+          keys[h] = {};
+          for (const k of ['naik|kuat', 'naik|lemah', 'turun|kuat', 'turun|lemah']) { const v = x.keys?.[h]?.[k]; if (v) keys[h][k] = { train: st(v.train), test: st(v.test), trusted: !!v.trusted }; }
+          compare[h] = { naik: st(x.compare?.[h]?.naik), turun: st(x.compare?.[h]?.turun) };
+        }
+        tOut[m] = { horizons: [4, 12], keys, compare, trained: nm(x.trained) };
+        const tr = (o: any) => Object.entries<any>(o?.keys?.['4'] ?? {}).filter(([, v]) => v.trusted).map(([k]) => k).sort().join(', ') || '(tidak ada)';
+        if (tr(prevT[m]) !== tr(tOut[m])) changes.push({ scope: m, kind: 'tren', title: `Tren pendek ${m}: keadaan yang dipercaya berubah`, before: tr(prevT[m]), after: tr(tOut[m]), result: `uji ±1 jam: naik lanjut ${compare['4'].naik.cont}% (${compare['4'].naik.n}x) · turun lanjut ${compare['4'].turun.cont}% (${compare['4'].turun.n}x)` });
+      }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('short_trend', ?, ?)").bind(JSON.stringify(tOut), nowSec()));
     }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));

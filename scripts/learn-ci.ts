@@ -14,6 +14,8 @@ import { filterGrid, type EntryFilters } from '../src/analysis/filters.ts';
 import { calibrate } from '../src/analysis/calibrate.ts';
 import { searchSymbol } from '../src/analysis/persymbol.ts';
 import { trainMarket } from '../src/analysis/ml.ts';
+import { trainDownside } from '../src/analysis/downside.ts';
+import { trainShortTrend } from '../src/analysis/shorttrend.ts';
 import { METHOD_IDS, stat, testEnsemble, testMethod, type MethodId, type MTrade } from '../src/analysis/methods.ts';
 import { targetStats } from '../src/analysis/targets.ts';
 import { exchangeSlot, WEEKDAYS } from '../src/analysis/today.ts';
@@ -77,11 +79,13 @@ try {
   console.log(`juara sebelumnya: ${Object.keys(prevWeights).length} aset`);
 } catch (e) { console.error('juara', String(e)); }
 const symbolMethods: Record<string, any> = {};
+const downPool: Record<string, { intra: Bar[][]; daily: Bar[][] }> = { IDX: { intra: [], daily: [] }, US: { intra: [], daily: [] }, CRYPTO: { intra: [], daily: [] } };
 for (const s of symbols) {
   try {
     const [yahoo15, full, arch] = await Promise.all([chart(s.symbol, '15m', '60d'), chart(s.symbol, '1d', 'max'), archive15m(s.symbol)]);
     const intraday = merge(arch, yahoo15);
     const daily = full.slice(-520);
+    downPool[s.market]?.intra.push(intraday); downPool[s.market]?.daily.push(full.slice(-2600));
     const r: any = learnWeights(intraday, daily, s.market, PROFILES.day, prevWeights[s.symbol] ?? null);
     try { const ts = targetStats(intraday, s.market); if (ts) { targets[s.symbol] = ts; console.log(`  CUAN ${s.symbol}: ` + ['2', '3', '5'].map((x) => `+${x}% ${ts.rows[x].all.p}% (uji ${ts.rows[x].test.p}%)`).join(' | ')); } } catch (e) { console.error('cuan', s.symbol, String(e)); }
     try {
@@ -285,7 +289,26 @@ for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
     if (r) { ml[m] = r; console.log(`SETEL ML ${m}: ${r.chosen ? 'DIPAKAI ' + r.chosen : 'tidak ada model lolos'} (${r.samples.train} latih / ${r.samples.test} uji, ${Date.now() - t0} ms)`); }
   } catch (e) { console.error('ml', m, String(e)); }
 }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), ml, results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
+// Tren turun: seberapa jauh lagi & berapa lama sampai dasar, per pasar.
+const downside: any = {};
+for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
+  try {
+    const r = trainDownside(downPool[m].intra, downPool[m].daily, m);
+    downside[m] = r;
+    for (const [k, v] of Object.entries<any>(r)) if (v) console.log(`SETEL TURUN ${m} ${k}: ${v.trained} kejadian, median lanjut turun ${v.base.q50}% (rentang ${v.base.q25}..${v.base.q75}%), dasar ±${v.base.t50} ${v.unit} | uji ${v.test?.n}x, masuk rentang ${v.test?.coverage}%, selisih ${v.test?.mae}% vs patokan ${v.test?.baseMae}%, waktu ${v.test?.tMae} vs ${v.test?.baseTMae} → ${v.accepted ? 'PER KEADAAN' : 'patokan'}`);
+  } catch (e) { console.error('turun', m, String(e)); }
+}
+// Tren jangka pendek (±1 jam & ±3 jam), naik dan turun dinilai sama.
+const shortTrend: any = {};
+for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
+  try {
+    const r = trainShortTrend(downPool[m].intra);
+    if (!r) continue;
+    shortTrend[m] = r;
+    for (const h of r.horizons) console.log(`SETEL TREN ${m} ${h * 15} menit: uji naik lanjut ${r.compare[h].naik.cont}% (${r.compare[h].naik.n}x, rata ${r.compare[h].naik.avg}%) | turun lanjut ${r.compare[h].turun.cont}% (${r.compare[h].turun.n}x, rata ${r.compare[h].turun.avg}%) | dipercaya: ${Object.entries<any>(r.keys[h]).filter(([, v]) => v.trusted).map(([k]) => k).join(',') || '-'}`);
+  } catch (e) { console.error('tren', m, String(e)); }
+}
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), shortTrend, downside, ml, results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);

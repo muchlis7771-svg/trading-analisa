@@ -299,14 +299,43 @@ route('GET', '/api/drops', async (req, env, ctx) => {
   if (sym) { const r = await symbolRow(env, sym); market = r.market as Market; } else market = parseMarket(q.get('market'));
   requireFeature(ctx, featureForMarket(market));
   const [ev, ds] = await Promise.all([
-    env.DB.prepare(`SELECT d.id, d.symbol, s.name, d.market, d.at, d.kind, d.drop_pct, d.hour_pct, d.price, d.action, d.causes, d.after_pct FROM drop_events d JOIN symbols s ON s.symbol = d.symbol WHERE ${sym ? 'd.symbol = ?' : 'd.market = ?'} ORDER BY d.at DESC LIMIT ${sym ? 20 : 40}`).bind(sym || market).all<any>(),
+    env.DB.prepare(`SELECT d.id, d.symbol, s.name, d.market, d.at, d.kind, d.drop_pct, d.hour_pct, d.price, d.action, d.causes, d.after_pct, d.pred, d.low_pct FROM drop_events d JOIN symbols s ON s.symbol = d.symbol WHERE ${sym ? 'd.symbol = ?' : 'd.market = ?'} ORDER BY d.at DESC LIMIT ${sym ? 20 : 40}`).bind(sym || market).all<any>(),
     env.DB.prepare("SELECT data FROM market_context WHERE key = 'drop_stats'").first<{ data: string }>(),
   ]);
   const stats = ds ? JSON.parse(ds.data) : null;
+  // Tren turun sekarang: perkiraan seberapa jauh lagi & berapa lama sampai dasar, plus hasil uji modelnya.
+  const [fcRows, dm] = await Promise.all([
+    env.DB.prepare(`SELECT g.symbol, s.name, g.price, json_extract(g.details, '$.down') AS down FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE ${sym ? 'g.symbol = ?' : 's.market = ? AND s.active = 1'} AND json_extract(g.details, '$.down') IS NOT NULL`).bind(sym || market).all<any>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'downside'").first<{ data: string }>(),
+  ]);
+  const dmod = dm ? JSON.parse(dm.data) : null;
+  const down = {
+    now: fcRows.results.map((r) => ({ symbol: r.symbol, name: r.name, price: r.price, ...JSON.parse(r.down) })).sort((a, b) => a.q50 - b.q50).slice(0, 30),
+    model: dmod?.[market] ?? null, trainedAt: dmod?.trainedAt ?? null, live: stats?.downLive?.[market] ?? null,
+  };
   return json({
-    market, symbol: sym || null,
+    market, symbol: sym || null, down,
     events: ev.results.map((e) => { let c: Cause[] = []; try { c = JSON.parse(e.causes); } catch { /* rusak */ } return { ...e, causes: shares(c) }; }),
     stats: stats?.[market] ?? [], statsAt: stats?.at ?? null, statsN: stats?.n ?? 0,
+  });
+});
+
+// Tren jangka pendek (±1 & ±3 jam) per aset + perbandingan jujur analisa naik vs turun (uji mesin & live).
+route('GET', '/api/trend', async (req, env, ctx) => {
+  const market = parseMarket(new URL(req.url).searchParams.get('market'));
+  requireFeature(ctx, featureForMarket(market));
+  const [rows, tm, ds, buy] = await Promise.all([
+    env.DB.prepare(`SELECT g.symbol, s.name, g.price, g.action, g.generated_at, json_extract(g.details, '$.trend') AS trend, json_extract(g.details, '$.down') AS down FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE s.market = ? AND s.active = 1`).bind(market).all<any>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'short_trend'").first<{ data: string }>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'drop_stats'").first<{ data: string }>(),
+    env.DB.prepare("SELECT COUNT(*) AS n, SUM(h.outcome = 'target') AS wins FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ? AND h.outcome IN ('target','stop') AND h.generated_at > strftime('%s','now','-90 days')").bind(market).first<{ n: number; wins: number }>(),
+  ]);
+  const model = tm ? JSON.parse(tm.data) : null, st = ds ? JSON.parse(ds.data) : null;
+  const items = rows.results.map((r) => ({ symbol: r.symbol, name: r.name, price: r.price, action: r.action, at: r.generated_at, trend: r.trend ? JSON.parse(r.trend) : null, down: r.down ? JSON.parse(r.down) : null }));
+  return json({
+    market, items, model: model?.[market] ?? null, trainedAt: model?.trainedAt ?? null,
+    live: st?.trendLive?.[market] ?? null, downLive: st?.downLive?.[market] ?? null,
+    buyLive: buy && buy.n ? { n: buy.n, win: Math.round((buy.wins / buy.n) * 1000) / 10 } : null,
   });
 });
 

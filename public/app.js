@@ -78,7 +78,7 @@ function renderNav() {
   }
   nav.innerHTML =
     link('#/', 'Dashboard') +
-    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') + link('#/cuan', 'Cuan 2–5%') : '') +
+    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') + link('#/cuan', 'Cuan 2–5%') + link('#/tren', 'Tren pendek') : '') +
     link('#/akurasi', 'Akurasi') +
     link('#/panduan', 'Panduan') +
     (isAdmin() ? link('#/evolusi', 'Perkembangan') : '') +
@@ -102,6 +102,7 @@ const routes = [
   [/^#\/watchlist$/, viewWatchlist],
   [/^#\/scanner$/, viewScanner],
   [/^#\/cuan$/, viewCuan],
+  [/^#\/tren$/, viewTrend],
   [/^#\/evolusi$/, viewEvolution],
   [/^#\/akurasi$/, viewAccuracy],
   [/^#\/panduan$/, viewGuide],
@@ -382,9 +383,11 @@ async function renderShadow(market) {
 function dropEventHtml(e, showSym) {
   const t = new Date(e.at * 1000).toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const after = e.after_pct == null ? '<span class="muted">sesudahnya: masih dipantau</span>' : `sesudahnya ${e.after_pct < 0 ? '<span class="down">lanjut turun ' + fmt(e.after_pct) + '%</span>' : '<span class="up">memantul ' + sgn(e.after_pct) + '</span>'}`;
+  let pr = null; try { pr = e.pred ? JSON.parse(e.pred) : null; } catch { /* rusak */ }
+  const predTxt = pr ? `<div class="small" style="margin-top:2px">🔮 Perkiraan saat itu: turun lagi ${fmt(pr.q50)}% (rentang ${fmt(pr.q75)}% s/d ${fmt(pr.q25)}%), dasar ±${fmt(pr.t50, 1)} ${esc(pr.unit)} · ${e.low_pct == null ? '<span class="muted">hasil: masih dipantau</span>' : `nyata terendah <b>${fmt(e.low_pct)}%</b> ${e.low_pct >= pr.q25 && e.low_pct <= pr.q75 ? '<span class="up">✅ masuk rentang</span>' : e.low_pct < pr.q25 ? '<span class="down">❌ lebih dalam dari perkiraan</span>' : '<span class="up">❌ turunnya lebih ringan</span>'}`}</div>` : '';
   return `<div style="border-bottom:1px solid #1f2937;padding:8px 0">
     <div class="small">${showSym ? `<a href="#/stock/${encodeURIComponent(e.symbol)}"><b>${esc(e.symbol)}</b></a> · ` : ''}<b class="down">${fmt(e.drop_pct)}%</b> ${e.kind === 'jam' ? 'dalam ±1 jam' : e.market === 'CRYPTO' ? 'dalam 24 jam' : 'hari ini'} · ${esc(t)} · harga ${fmt(e.price)} · ${after}</div>
-    <ol class="small" style="margin:4px 0 0;padding-left:18px">${e.causes.slice(0, 5).map((c) => `<li><b>${esc(c.label)}</b> <span class="pill">${c.share}% bukti</span><br><span class="muted">${esc(c.evidence)}</span></li>`).join('')}</ol></div>`;
+    ${predTxt}<ol class="small" style="margin:4px 0 0;padding-left:18px">${e.causes.slice(0, 5).map((c) => `<li><b>${esc(c.label)}</b> <span class="pill">${c.share}% bukti</span><br><span class="muted">${esc(c.evidence)}</span></li>`).join('')}</ol></div>`;
 }
 function dropStatsHtml(st) {
   if (!st || !st.length) return '<p class="small muted">Belum ada penurunan yang sudah selesai dipantau. Setelah beberapa jam, mesin mencatat apakah harga lanjut turun atau memantul untuk tiap penyebab.</p>';
@@ -392,13 +395,31 @@ function dropStatsHtml(st) {
     <p class="small muted">"Lanjut turun" = % kasus yang harganya masih turun beberapa jam sesudahnya (±3 jam saham, ±6 jam kripto). Bila sebuah penyebab ≥60% lanjut turun dari ≥8 kasus, sinyal BELI saat penyebab itu aktif diberi peringatan ⚠️.</p>`;
 }
 const DROP_NOTE = '<p class="small muted" style="margin-top:0">Saat harga turun melewati batas wajar (disesuaikan dengan volatilitas tiap aset), JTRADING memeriksa semua yang dilacaknya: pasar (IHSG/S&P/Bitcoin), sektor sejenis, VIX, rupiah, berita aset & ekonomi/politik, isu besar, distribusi/asing, volume jual, tren, support, pola candle, ambil untung, gap, dan indikatornya sendiri. "% bukti" = porsi kekuatan bukti, <b>bukan kepastian</b>. Data order book/broker detail tidak tersedia gratis, jadi aksi bandar tidak terlihat langsung.</p>';
+// Tren turun: perkiraan seberapa jauh lagi & berapa lama sampai dasar, dengan hasil ujinya (jujur).
+function downTestTxt(m, label) {
+  if (!m) return '';
+  const t = m.test || {};
+  return `<li><b>${label}</b>: ${m.trained} kejadian dipelajari. Biasanya turun lagi <b>${fmt(m.base.q50)}%</b> (separuh kasus antara ${fmt(m.base.q75)}% dan ${fmt(m.base.q25)}%), titik terendah ±${m.unit === 'hari' ? m.base.t50 + ' hari bursa' : fmt(m.base.t50 * 15 / 60, 1) + ' jam'} kemudian; ${fmt(m.base.rebound, 1)}% akhirnya kembali di atas harga awal. Uji di ${t.n} kejadian baru: selisih rata-rata ${fmt(t.mae)}% (patokan ${fmt(t.baseMae)}%), masuk rentang ${fmt(t.coverage, 1)}% (idealnya ±50%). ${m.accepted ? '✅ Perkiraan per keadaan dipakai.' : '⚪ Per keadaan belum lebih akurat → pakai rata-rata pasar.'}</li>`;
+}
+function downHtml(d, showSym) {
+  const dn = d.down;
+  if (!dn) return '';
+  const now = dn.now || [];
+  const rows = now.map((f) => `<tr><td>${showSym ? `<a href="#/stock/${encodeURIComponent(f.symbol)}"><b>${esc(f.symbol)}</b></a>` : esc(f.scope === 'harian' ? 'beberapa hari' : 'dalam hari')}</td><td class="down">${fmt(f.soFar)}%</td><td class="down"><b>${fmt(f.q50)}%</b><br><span class="small muted">${fmt(f.q75)}..${fmt(f.q25)}%</span></td><td><b>${fmt(f.priceMid)}</b><br><span class="small muted">${fmt(f.priceHigh)}..${fmt(f.priceLow)}</span></td><td>±${fmt(f.t50, 1)} ${esc(f.unit)}</td><td class="small">${f.fromModel ? '🎯 keadaan' : 'rata-rata pasar'} (${f.n} kasus)</td></tr>`).join('');
+  const lv = dn.live;
+  return `<h3 style="margin-bottom:4px">🔮 Tren turun: sampai berapa & sampai kapan?</h3>
+    ${now.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${showSym ? 'Aset' : 'Jenis'}</th><th>Sudah turun</th><th>Perkiraan turun lagi</th><th>Perkiraan dasar (harga)</th><th>Dasar dalam</th><th>Dasar perkiraan</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="small muted">Tidak ada yang sedang dalam tren turun tajam saat ini.</p>'}
+    <ul class="small" style="padding-left:18px">${downTestTxt(dn.model?.harian, 'Turun beberapa hari (hingga 20 hari bursa)')}${downTestTxt(dn.model?.intraday, 'Turun dalam hari (hingga 1 hari bursa)')}${lv && lv.n ? `<li><b>Hasil live</b>: ${lv.n} perkiraan sudah selesai dipantau, ${fmt(lv.inBand, 1)}% titik terendahnya masuk rentang, ${fmt(lv.deeper, 1)}% lebih dalam dari perkiraan, selisih rata-rata ${fmt(lv.mae)}%.</li>` : '<li class="muted">Hasil live: belum ada perkiraan yang selesai dipantau.</li>'}</ul>
+    <p class="small muted">Perkiraan ini dipelajari dari riwayat dan diuji di data yang belum pernah dilihat mesin; <b>bukan kepastian</b>. Harga bisa turun lebih dalam (lihat "lebih dalam dari perkiraan"). Mesin melatihnya ulang terus-menerus.</p>`;
+}
 async function renderDrops(el, q, showSym, openDefault) {
   if (!el) return;
   let d;
   try { d = await api('/drops?' + q); } catch { el.innerHTML = ''; return; }
   const recent = d.events.filter((e) => Date.now() / 1000 - e.at < 86400);
-  el.innerHTML = `<details class="card" ${openDefault && recent.length ? 'open' : ''}><summary style="cursor:pointer"><b>📉 Penurunan & kemungkinan penyebab</b> <span class="muted small">${recent.length ? `${recent.length} dalam 24 jam` : 'tidak ada dalam 24 jam'} · ketuk untuk tampilkan</span></summary>
-    ${DROP_NOTE}${d.events.length ? d.events.slice(0, showSym ? 15 : 10).map((e) => dropEventHtml(e, showSym)).join('') : '<p class="small muted">Belum ada penurunan tercatat. Pelacakan dimulai sejak fitur ini aktif.</p>'}
+  const nowDown = d.down?.now?.length || 0;
+  el.innerHTML = `<details class="card" ${openDefault && (recent.length || nowDown) ? 'open' : ''}><summary style="cursor:pointer"><b>📉 Penurunan, penyebab & perkiraan dasar</b> <span class="muted small">${recent.length ? `${recent.length} dalam 24 jam` : 'tidak ada dalam 24 jam'}${nowDown ? ` · ${nowDown} sedang tren turun` : ''} · ketuk untuk tampilkan</span></summary>
+    ${downHtml(d, showSym)}<h3 style="margin-bottom:4px">Riwayat penurunan & penyebab</h3>${DROP_NOTE}${d.events.length ? d.events.slice(0, showSym ? 15 : 10).map((e) => dropEventHtml(e, showSym)).join('') : '<p class="small muted">Belum ada penurunan tercatat. Pelacakan dimulai sejak fitur ini aktif.</p>'}
     <h3 style="margin-bottom:4px">Yang dipelajari mesin (${esc(MARKET_TAB[d.market] ?? d.market)})</h3>${dropStatsHtml(d.stats)}</details>`;
   if (d.market === 'CRYPTO') cryptoWords(el, true);
 }
@@ -407,7 +428,7 @@ async function renderDrops(el, q, showSym, openDefault) {
 let evoMarket = localStorage.getItem('jt_m_evo') || 'SEMUA', evoTl = localStorage.getItem('jt_evo_tl') || 'hour', evoTimer = 0;
 const EVO_TL = { minute: 'Menit', hour: 'Jam', day: 'Hari', week: 'Minggu', month: 'Bulan' };
 const EVO_SPAN = { minute: '60 menit', hour: '48 jam', day: '30 hari', week: '12 minggu', month: '12 bulan' };
-const EVO_KIND = { ml: '🤖 Machine learning', metode: '🔑 Algoritma khusus', bayangan: '👻 Bayangan', latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
+const EVO_KIND = { tren: '⏱️ Tren pendek', turun: '📉 Tren turun', ml: '🤖 Machine learning', metode: '🔑 Algoritma khusus', bayangan: '👻 Bayangan', latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
 function evoKey(k, tl) {
   if (tl === 'minute' || tl === 'hour') {
     const d = new Date(k.replace(' ', 'T') + (tl === 'hour' ? ':00' : '') + 'Z');
@@ -522,7 +543,7 @@ async function viewEvolution() {
     const keptN = d.profiles.filter((p) => p.kept).length;
     const spN = d.profiles.filter((p) => p.special?.accepted).length;
     const mlTxt = d.ml ? ['IDX', 'US', 'CRYPTO'].filter((m) => d.ml[m]).map((m) => `${m}: ${d.ml[m].chosen ? '<span class="up">' + esc(ML_NAMES[d.ml[m].chosen]) + '</span>' : 'belum lolos'}`).join(' · ') : 'menunggu latihan';
-    box.innerHTML = `<details class="card" data-open="sec|nexus" style="border:1px solid #a855f7"><summary style="cursor:pointer"><b>🧬 Algoritma aktif: JT-NEXUS</b> <span class="muted small">gabungan 12 lapisan · ketuk untuk tampilkan</span></summary>
+    box.innerHTML = `<details class="card" data-open="sec|nexus" style="border:1px solid #a855f7"><summary style="cursor:pointer"><b>🧬 Algoritma aktif: JT-NEXUS</b> <span class="muted small">gabungan 15 lapisan · ketuk untuk tampilkan</span></summary>
       <p class="small">JT-NEXUS adalah nama gabungan semua algoritma JTRADING. Semuanya berjalan di server <b>walau HP dan halaman tidak dibuka</b>: analisa harga tiap menit (kripto 24 jam), latihan ulang terus-menerus (±6–15 menit sekali), dan belajar langsung dari setiap sinyal live yang selesai. Lapisan yang belum lolos uji tetap belajar, tapi tidak dipakai untuk menyarankan beli.</p>
       <ol class="small">
         <li><b>Skor 17 faktor</b> (tren, RSI, MACD, volume, candlestick, akumulasi/distribusi, asing, berita, konteks pasar…) dengan bobot khusus tiap aset: ${d.profiles.filter((p) => p.accepted).length} aset memakai bobot hasil belajar.</li>
@@ -537,6 +558,9 @@ async function viewEvolution() {
         <li><b>Deep learning LSTM</b> + <b>Ensemble</b> (gabungan model).</li>
         <li><b>Sentimen berita</b> (aksi korporasi, ekonomi, politik, isu global) & risiko peristiwa.</li>
         <li><b>Pelacak penyebab penurunan</b> + peringatan BELI dari penyebab yang terbukti berlanjut.</li>
+        <li><b>Pembelajar tren turun</b>: saat harga turun, perkiraan turun lagi berapa % dan kapan titik terendahnya (dalam hari & beberapa hari), diuji di data baru dan dinilai live.</li>
+        <li><b>Tren jangka pendek</b> ±1 & ±3 jam: naik dan turun dinilai dengan cara yang sama, live dan di data uji.</li>
+        <li><b>Juara vs penantang</b>: algoritma aktif hanya diganti bila penantangnya terbukti lebih baik di data uji terbaru.</li>
       </ol>
       <p class="small warn">Jujur: berkembang terus tidak sama dengan pasti untung. Angka di halaman ini adalah hasil nyata, termasuk yang masih rugi.</p></details>
       <div class="card" style="border:1px solid var(--accent, #3b82f6)"><h2 style="margin-top:0">🧠 Perubahan kecerdasan mesin</h2>
@@ -577,6 +601,48 @@ async function viewEvolution() {
   };
   await draw();
   evoTimer = setInterval(() => { if (!document.getElementById('evo')) return clearInterval(evoTimer); if (!document.hidden) draw(); }, 30000);
+}
+
+// ===== Tren jangka pendek (±1 jam & ±3 jam): naik dan turun dinilai dengan cara yang sama =====
+let trMarket = localStorage.getItem('jt_m_tr') || 'IDX', trTimer = 0;
+const TR_ICON = { naik: '<b class="up">▲ NAIK</b>', turun: '<b class="down">▼ TURUN</b>', datar: '<span class="muted">◆ datar</span>' };
+function trCmp(label, s) { return s && s.n ? `${label} <b>${fmt(s.cont, 1)}%</b> lanjut <span class="muted">(${s.n}x, rata ${sgn(s.avg)})</span>` : `${label} <span class="muted">belum ada data</span>`; }
+async function viewTrend() {
+  clearInterval(trTimer);
+  const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
+  if (!markets.length) return viewNoLicense();
+  if (!markets.includes(trMarket)) trMarket = markets[0];
+  $app.innerHTML = `<h1>⏱️ Tren jangka pendek</h1>
+    <div class="tabs">${markets.map((m) => `<button class="${m === trMarket ? '' : 'ghost'}" data-tm="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
+    <div id="tren"><p class="muted">Menghitung…</p></div>`;
+  $app.querySelectorAll('[data-tm]').forEach((b) => (b.onclick = () => { trMarket = b.dataset.tm; localStorage.setItem('jt_m_tr', trMarket); viewTrend(); }));
+  const draw = async () => {
+    const box = document.getElementById('tren');
+    if (!box) return clearInterval(trTimer);
+    const r = await api('/trend?market=' + trMarket).catch((e) => ({ error: e.message }));
+    if (r.error) return (box.innerHTML = `<p class="muted">Gagal memuat: ${esc(r.error)}</p>`);
+    const isC = trMarket === 'CRYPTO', m = r.model, lv = r.live || {};
+    const ord = { naik: 0, turun: 1, datar: 2 };
+    const items = r.items.filter((x) => x.trend).sort((a, b) => ord[a.trend.dir] - ord[b.trend.dir] || ((b.trend.h?.['4']?.cont ?? 0) - (a.trend.h?.['4']?.cont ?? 0)));
+    const hCell = (h) => !h ? '<td class="muted">–</td>' : `<td><b class="${h.trusted ? (h.cont > 50 ? 'up' : 'down') : ''}">${fmt(h.cont, 1)}%</b><div class="small muted">uji ${fmt(h.testCont, 1)}% · rata ${sgn(h.avg)}</div>${h.trusted ? '<div class="small up">✅ teruji</div>' : '<div class="small muted">belum teruji</div>'}</td>`;
+    const act = (x) => x.trend.dir === 'turun' ? `<span style="color:#f59e0b">hindari beli / pertimbangkan jual</span>${x.down ? `<div class="small">perkiraan dasar ${fmt(x.down.priceMid)} (${fmt(x.down.q50)}%) ±${fmt(x.down.t50, 1)} ${esc(x.down.unit)}</div>` : ''}` : x.trend.dir === 'naik' ? (x.action === 'BUY' ? '<span class="up">ada sinyal BELI</span>' : '<span class="muted">naik, tapi belum sinyal BELI</span>') : '<span class="muted">tunggu arah jelas</span>';
+    const cmp = m ? ['4', '12'].map((h) => `<tr><td>±${h === '4' ? '1' : '3'} jam</td><td>${trCmp('▲ naik', m.compare[h]?.naik)}</td><td>${trCmp('▼ turun', m.compare[h]?.turun)}</td></tr>`).join('') : '';
+    const lvRow = (d) => d && d.n ? `${d.n}x · ±1 jam <b>${fmt(d.c1, 1)}%</b> · ±3 jam <b>${fmt(d.c3, 1)}%</b> lanjut` : '<span class="muted">belum ada yang selesai dinilai</span>';
+    box.innerHTML = `<div class="card"><p class="small" style="margin-top:0">Tren pendek dari grafik 15 menit (EMA9 vs EMA21 + arahnya). "% lanjut" = seberapa sering tren seperti ini berlanjut ±1 jam / ±3 jam ke depan menurut riwayat. "Teruji" = tepat &gt;52% di data latih <b>dan</b> data uji baru. ${trMarket === 'IDX' ? 'Saham IDX biasa tidak bisa jual kosong (short) untuk ritel, jadi tren TURUN dipakai sebagai tanda <b>hindari beli atau pertimbangkan jual</b> bila sudah punya.' : 'Tren TURUN dipakai sebagai tanda <b>hindari beli atau pertimbangkan jual</b>. JTRADING tidak menyarankan jual kosong (short): risikonya bisa lebih besar dari modal.'}</p>
+      <div style="overflow-x:auto"><table><thead><tr><th>Aset</th><th>Harga</th><th>Tren</th><th>±1 jam</th><th>±3 jam</th><th>Arti</th></tr></thead><tbody>
+      ${items.map((x) => `<tr><td><a href="#/stock/${encodeURIComponent(x.symbol)}"><b>${esc(x.symbol)}</b></a><div class="muted small">${esc(x.name || '')}</div></td>
+        <td data-k="tr|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>
+        <td data-k="tr|${esc(x.symbol)}|d" data-v="${x.trend.dir}">${TR_ICON[x.trend.dir]}<div class="small muted">${esc(x.trend.strength)}</div></td>${x.trend.dir === 'datar' ? '<td class="muted">–</td><td class="muted">–</td>' : hCell(x.trend.h?.['4']) + hCell(x.trend.h?.['12'])}<td class="small">${act(x)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Belum ada data.</td></tr>'}
+      </tbody></table></div></div>
+      <div class="card"><h2 style="margin-top:0">⚖️ Analisa naik vs turun: mana yang lebih tepat?</h2>
+        ${m ? `<p class="small muted" style="margin-top:0">Uji mesin di data baru (${m.trained} kejadian dipelajari):</p><div style="overflow-x:auto"><table><tbody>${cmp}</tbody></table></div>` : '<p class="small muted">Mesin belum selesai melatih tren pendek. Muncul setelah latihan berikutnya (±6–15 menit).</p>'}
+        <p class="small"><b>Live</b> (dinilai otomatis tiap tren yang tercatat):<br>▲ Tren naik: ${lvRow(lv.naik)}<br>▼ Tren turun: ${lvRow(lv.turun)}<br>${r.downLive && r.downLive.n ? `🔮 Perkiraan dasar turun: ${r.downLive.n}x, ${fmt(r.downLive.inBand, 1)}% titik terendah masuk rentang, ${fmt(r.downLive.deeper, 1)}% lebih dalam` : '🔮 Perkiraan dasar turun: belum ada yang selesai dinilai'}<br>🟢 Sinyal BELI (90 hari): ${r.buyLive ? `${r.buyLive.n}x, ${fmt(r.buyLive.win, 1)}% kena target` : 'belum ada'}</p>
+        <p class="small warn">Jujur: di atas 50% berarti tren lebih sering berlanjut daripada berbalik, belum tentu untung setelah biaya (${isC ? '±0,3%' : trMarket === 'IDX' ? '±0,4%' : 'biaya broker'} sekali beli-jual). Ini alat bantu keputusan, bukan jaminan penghasilan.</p></div>`;
+    applyFlash(box);
+    if (isC) cryptoWords(box, true);
+  };
+  draw();
+  trTimer = setInterval(() => { if (!document.getElementById('tren')) return clearInterval(trTimer); if (!document.hidden) draw(); }, trMarket === 'CRYPTO' ? 30000 : 60000);
 }
 
 // ===== Peluang cuan +2% / +3% / +5% =====
@@ -2245,7 +2311,7 @@ async function renderIntelligence() {
   };
   el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
     <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
-    <p class="small" style="margin-top:0">Algoritma aktif: <b style="color:#a855f7">🧬 JT-NEXUS</b> (gabungan 12 lapisan, berjalan di server 24 jam walau HP tidak dibuka). <a href="#/evolusi">Lihat perkembangannya ›</a></p>
+    <p class="small" style="margin-top:0">Algoritma aktif: <b style="color:#a855f7">🧬 JT-NEXUS</b> (gabungan 15 lapisan, berjalan di server 24 jam walau HP tidak dibuka). <a href="#/evolusi">Lihat perkembangannya ›</a></p>
     <h3 style="margin:4px 0">🧪 Kecerdasan algoritma yang sudah diuji</h3>
     <p class="small muted" style="margin-top:0">% transaksi menang di data uji baru (belum pernah dilihat mesin saat latihan), memakai algoritma yang sedang aktif di tiap saham/koin. Diuji ulang terus-menerus (±6–15 menit sekali). <span class="up">+ ▲</span> = makin pintar, <span class="down">− ▼</span> = menurun dibanding jam/hari/minggu sebelumnya (dihaluskan, tidak dipaksa naik).</p>
     <div class="grid g4">${tt('ALL', 'Semua pasar')}${tt('IDX', '🇮🇩 Saham Indonesia')}${tt('US', '🇺🇸 Saham AS')}${tt('CRYPTO', '🪙 Kripto')}</div>
