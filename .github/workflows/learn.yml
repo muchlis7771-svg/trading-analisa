@@ -1,10 +1,10 @@
-name: Mesin belajar JTRADING (tiap jam, setiap hari)
+name: Mesin belajar JTRADING (terus-menerus, setiap hari)
 # Melatih ulang bobot faktor tiap saham setiap hari setelah bursa tutup, tanpa perlu membuka aplikasi.
 # Hasil disimpan di branch `data` (learning/latest.json); Worker JTRADING mengambilnya otomatis.
 on:
   workflow_dispatch:
   schedule:
-    - cron: '20 * * * *' # tiap jam, 7 hari seminggu (kripto buka 24/7; saham ikut belajar dari data terbaru)
+    - cron: '*/15 * * * *' # cadangan tiap 15 menit; utamanya latihan menyambung sendiri tanpa jeda (lihat langkah terakhir)
 
 permissions:
   contents: write
@@ -45,3 +45,9 @@ jobs:
           echo "data terakhir $LAST menit lalu"
           # Kripto buka 24 jam: data harus selalu baru. Gagal di sini = GitHub mengirim email peringatan ke pemilik repo.
           [ "$LAST" -le 60 ] || { echo "::error::Data JTRADING tidak diperbarui $LAST menit"; exit 1; }
+      - name: Lanjut latihan berikutnya (berantai, terus-menerus selama data live berjalan)
+        if: always()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          sleep 30
+          gh api -X POST repos/${{ github.repository }}/actions/workflows/learn.yml/dispatches -f ref=main || true

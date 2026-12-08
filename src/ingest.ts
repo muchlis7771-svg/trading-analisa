@@ -590,7 +590,7 @@ async function watchdog(env: Env, rows: SymbolRow[]) {
   const lm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'learning_meta'").first<{ data: string }>();
   const trainedAt = lm ? JSON.parse(lm.data).trainedAt : '';
   const ageH = trainedAt ? (Date.now() - Date.parse(trainedAt)) / 3600000 : 99;
-  if (ageH > 3) await tgSystemAlert(env, 'learn', `Mesin belajar terakhir berlatih ${trainedAt ? Math.round(ageH) + ' jam lalu' : 'belum pernah'}. Biasanya tiap jam. Cek GitHub → Actions → "Mesin belajar JTRADING" (mungkin jadwalnya dimatikan); belajar langsung dari sinyal live tetap berjalan.`);
+  if (ageH > 2) await tgSystemAlert(env, 'learn', `Mesin belajar terakhir berlatih ${trainedAt ? Math.round(ageH) + ' jam lalu' : 'belum pernah'}. Biasanya terus-menerus (tiap ±6–15 menit). Cek GitHub → Actions → "Mesin belajar JTRADING" (mungkin jadwalnya dimatikan); belajar langsung dari sinyal live tetap berjalan.`);
   const crypto = rows.filter((r) => r.market === 'CRYPTO' && r.last_intraday_at);
   const newest = crypto.reduce((a, r) => Math.max(a, Date.parse(String(r.last_intraday_at).replace(' ', 'T') + 'Z')), 0);
   if (crypto.length && newest && Date.now() - newest > 45 * 60000) await tgSystemAlert(env, 'data', `Harga kripto tidak berhasil diperbarui selama ${Math.round((Date.now() - newest) / 60000)} menit. Sumber data mungkin sedang gangguan; JTRADING terus mencoba ulang tiap menit.`);

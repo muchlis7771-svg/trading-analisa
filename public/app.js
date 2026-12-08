@@ -360,7 +360,7 @@ function renderChance(d) {
       : '<p class="small">⏸️ <b>Belum ada sinyal dengan peluang ≥50%</b> saat ini. Mesin terus memeriksa; bila muncul, tampil di sini (dan dikirim ke Telegram untuk kripto).</p>'}
     <details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
     <div class="table-wrap"><table><thead><tr><th>Skor</th><th>Uji</th><th>Untung</th><th>Kena target</th><th>Rata²/transaksi</th><th>Latih</th></tr></thead><tbody>${rows.map((b) => `<tr><td>${lbl(b)}</td><td>${b.n}</td><td class="${b.winRate >= 50 ? 'up' : 'down'}"><b>${fmt(b.winRate, 1)}%</b></td><td>${fmt(b.targetRate, 1)}%</td><td class="${b.exp > 0 ? 'up' : 'down'}">${sgn(b.exp)}</td><td class="muted">${b.trainN}× ${fmt(b.trainWin, 1)}%</td></tr>`).join('')}</tbody></table></div>
-    <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang tiap jam. Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
+    <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang terus-menerus (±6–15 menit sekali). Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
 }
 
 // ===== Sinyal bayangan: BELI yang ditahan tetap dinilai & dipelajari =====
@@ -447,7 +447,7 @@ function evoExplain(p) {
 const ML_NAMES = { linreg: 'Regresi linear', logreg: 'Regresi logistik', svm: 'SVM', tree: 'Decision Tree', forest: 'Random Forest', knn: 'KNN (pola mirip)', lstm: 'LSTM (deep learning)', ensemble: 'Ensemble (gabungan)' };
 const ML_FEAT = { ret1: 'Gerak 15 menit', ret4: 'Gerak 1 jam', ret16: 'Gerak 4 jam', ret96: 'Gerak ±1 hari', rsi: 'RSI', ema20: 'Jarak ke EMA20', ema20_50: 'Tren EMA20 vs EMA50', bb: 'Posisi Bollinger', vol: 'Volume', atrPct: 'Volatilitas', hi20: 'Jarak ke tertinggi 20 bar', lo20: 'Jarak ke terendah 20 bar', hourSin: 'Jam', hourCos: 'Jam' };
 function mlHtml(ml, market) {
-  const intro = '<p class="small muted">Tiap jam, server latihan melatih 7 model pada ±70 saham/koin per pasar: <b>regresi linear, regresi logistik, SVM, Decision Tree, Random Forest, KNN, LSTM</b>, plus <b>Ensemble</b> (gabungan model yang untung di data latih). Model belajar dari 60% data lama, lalu diuji <b>sekali</b> di 40% data terbaru (biaya & tunda data dihitung). Model ambil 10% kesempatan dengan skor tertinggi. Dipakai live hanya bila untung di data uji DAN lebih baik dari "beli asal" (dasar). Bila dipakai, sinyalnya bertanda 🤖.</p>';
+  const intro = '<p class="small muted">Terus-menerus (±6–15 menit sekali), server latihan melatih 7 model pada ±70 saham/koin per pasar: <b>regresi linear, regresi logistik, SVM, Decision Tree, Random Forest, KNN, LSTM</b>, plus <b>Ensemble</b> (gabungan model yang untung di data latih). Model belajar dari 60% data lama, lalu diuji <b>sekali</b> di 40% data terbaru (biaya & tunda data dihitung). Model ambil 10% kesempatan dengan skor tertinggi. Dipakai live hanya bila untung di data uji DAN lebih baik dari "beli asal" (dasar). Bila dipakai, sinyalnya bertanda 🤖.</p>';
   if (!ml) return intro + '<p class="small muted">Belum ada hasil. Muncul setelah latihan berikutnya (paling lambat ±1 jam).</p>';
   const ms = market === 'SEMUA' ? ['IDX', 'US', 'CRYPTO'] : [market];
   return intro + ms.filter((m) => ml[m]).map((m) => {
@@ -470,7 +470,7 @@ async function viewEvolution() {
       <ul class="small">
         <li><b>Tiap menit</b>: harga dan analisa diperbarui (kripto ±4 menit, saham saat bursa buka, data saham tertunda ±15 menit). Ini <i>memakai</i> algoritma, belum mengubahnya.</li>
         <li><b>Setiap sinyal live selesai</b> (kena target atau stop): bobot faktor aset itu dan pasarnya langsung bergeser ±4%. Faktor yang mendukung analisa yang <span class="up">benar</span> naik, faktor yang mendukung analisa yang <span class="down">salah</span> turun. Tercatat sebagai ⚡ Live.</li>
-        <li><b>Tiap jam</b>: mesin latihan mengulang uji semua aset (60% data untuk belajar, 40% data baru untuk menguji). Bobot khusus aset hanya dipakai bila <b>lolos uji</b>. Stop/target, filter masuk, dan Mode Ketat per pasar juga diuji ulang.</li>
+        <li><b>Terus-menerus (±6–15 menit sekali)</b>: mesin latihan mengulang uji semua aset (60% data untuk belajar, 40% data baru untuk menguji). Bobot khusus aset hanya dipakai bila <b>lolos uji</b>. Stop/target, filter masuk, dan Mode Ketat per pasar juga diuji ulang.</li>
         <li><b>Perubahan kecerdasan</b>: tiap latihan, mesin mengukur % transaksi menang di data uji baru. Angka <span class="up">+ ▲ hijau</span> = lebih pintar dari periode sebelumnya, <span class="down">− ▼ merah</span> = menurun. Untuk live, sinyal terbaru dibandingkan dengan sinyal sebelumnya.</li>
         <li><b>Hari / minggu / bulan</b>: jumlah semua perubahan dan hasil live dirangkum agar terlihat apakah algoritma makin tepat atau tidak.</li>
       </ul>
@@ -497,7 +497,7 @@ async function viewEvolution() {
         <td data-k="evo|${evoTl}|${r.k}|c" data-v="${r.changes}">${r.changes}${r.live ? ` <span class="muted small">(${r.live} live)</span>` : ''}</td>
         <td data-k="evo|${evoTl}|${r.k}|r" data-v="${r.runs}">${r.runs ? `${r.runs} <span class="muted small">(${r.accepted} lolos)</span>` : '–'}</td>
         <td data-k="evo|${evoTl}|${r.k}|o" data-v="${pct(r.right, r.outcomes) ?? ''}">${r.outcomes ? `${r.outcomes} · <b class="${pct(r.right, r.outcomes) >= 50 ? 'up' : 'down'}">${pct(r.right, r.outcomes)}%</b> ${olderLive(i) != null ? dChip(`tll|${evoMarket}|${evoTl}|${r.k}`, pct(r.right, r.outcomes) - olderLive(i)) : ''}` : '–'}</td></tr>`).join('')
-      : `<tr><td colspan="5" class="muted">Belum ada catatan di rentang ini. Pencatatan perubahan dimulai sejak fitur ini aktif; latihan berikutnya berjalan tiap jam.</td></tr>`;
+      : `<tr><td colspan="5" class="muted">Belum ada catatan di rentang ini. Pencatatan perubahan dimulai sejak fitur ini aktif; latihan berikutnya berjalan terus-menerus (±6–15 menit sekali).</td></tr>`;
     const tot = tl.reduce((a, r) => ({ o: a.o + r.outcomes, r: a.r + r.right, c: a.c + r.changes }), { o: 0, r: 0, c: 0 });
     const prof = d.profiles.slice(0, 60).map((p) => `<details class="card" style="margin:6px 0;padding:8px 12px" data-open="a|${esc(p.symbol)}">
         <summary style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;cursor:pointer"><b>${esc(p.symbol)} <span class="muted small">${esc(p.name ?? '')}</span></b>
@@ -514,7 +514,7 @@ async function viewEvolution() {
         <div><b>${esc(c.title)}</b></div>
         ${c.before || c.after ? `<div class="small">Sebelum: <span class="muted">${esc(c.before || '–')}</span><br>Sesudah: <span>${esc(c.after || '–')}</span></div>` : ''}
         ${c.result ? `<div class="small muted">Hasil uji: ${esc(c.result)}</div>` : ''}</div>`).join('')
-      : '<p class="muted small">Belum ada perubahan tercatat. Catatan dimulai sejak fitur ini aktif: latihan tiap jam berikutnya dan setiap sinyal live yang selesai akan muncul di sini.</p>';
+      : '<p class="muted small">Belum ada perubahan tercatat. Catatan dimulai sejak fitur ini aktif: latihan berikutnya (±6–15 menit sekali) dan setiap sinyal live yang selesai akan muncul di sini.</p>';
     const L = d.iq?.live ?? {};
     const upN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) > 0).length, dnN = d.profiles.filter((p) => (p.iq?.sinceLast ?? 0) < 0).length;
     box.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)"><h2 style="margin-top:0">🧠 Perubahan kecerdasan mesin</h2>
@@ -585,13 +585,13 @@ async function viewCuan() {
     const good = items.filter((x) => x.chances.some((c) => c.p > c.breakEven && c.n >= 25));
     box.innerHTML = `<div class="card"><p class="small" style="margin-top:0">Untuk tiap ${isC ? 'koin' : 'saham'}: berapa % kejadian di riwayat ±60 hari terakhir harga naik <b>+2%, +3%, atau +5%</b> dalam ±1 hari ${isC ? '(24 jam)' : 'bursa'} <b>sebelum</b> turun separuh jaraknya (stop −1%, −1,5%, −2,5%). Dihitung pada kondisi yang sama dengan sekarang (tren pendek & RSI), dengan tunda data 1 bar. <b>Hijau</b> = di atas batas impas setelah biaya ${fmt(r.fee, 2)}%; <b>merah</b> = di bawahnya (rata-rata rugi).</p>
       <p class="small ${good.length ? 'up' : 'warn'}" style="margin:0">${good.length ? `✅ ${good.length} ${isC ? 'koin' : 'saham'} punya peluang di atas batas impas untuk kondisi sekarang.` : '⏸️ Saat ini belum ada yang peluangnya di atas batas impas. Tidak membeli juga keputusan yang baik.'}</p>
-      <p class="small muted" style="margin-bottom:0">Dilatih ulang tiap jam oleh mesin belajar (terakhir ${esc(timeStr(r.trainedAt ? Date.parse(r.trainedAt) / 1000 : null))}); kondisi sekarang diperbarui tiap ±${isC ? '4' : '5–15'} menit. Ini peluang dari riwayat, bukan jaminan.</p></div>
+      <p class="small muted" style="margin-bottom:0">Dilatih ulang terus-menerus (±6–15 menit sekali) oleh mesin belajar (terakhir ${esc(timeStr(r.trainedAt ? Date.parse(r.trainedAt) / 1000 : null))}); kondisi sekarang diperbarui tiap ±${isC ? '4' : '5–15'} menit. Ini peluang dari riwayat, bukan jaminan.</p></div>
       ${items.length ? `<div class="card"><div class="table-wrap"><table><thead><tr><th>${isC ? 'Koin' : 'Saham'}</th><th>Harga sekarang</th><th>+2% (stop −1%)</th><th>+3% (stop −1,5%)</th><th>+5% (stop −2,5%)</th></tr></thead><tbody>${items
         .map((x) => `<tr class="click" data-s="${esc(x.symbol)}"><td><b>${esc(x.symbol.replace('.JK', ''))}</b><div class="muted small">${esc(STATE_TEXT[x.state] || 'kondisi belum terbaca')}</div></td>
           <td data-k="cuan|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>
           ${x.chances.map((c) => cell(c, x.symbol)).join('')}</tr>`).join('')}</tbody></table></div>
         <p class="small muted">Contoh baca: "+2% 45% · impas ≥46,7%" artinya dari kejadian serupa, 45% sempat naik 2% sebelum turun 1%; karena di bawah batas impas, rata-rata masih rugi setelah biaya. Masuk di harga sekarang, pasang jual (target) dan stop seperti di tabel. Hanya peluang dari data masa lalu.</p></div>`
-        : '<p class="muted">Belum ada data. Mesin belajar menghitung peluang ini tiap jam; tunggu hasil pelatihan berikutnya.</p>'}`;
+        : '<p class="muted">Belum ada data. Mesin belajar menghitung peluang ini terus-menerus; tunggu hasil pelatihan berikutnya.</p>'}`;
     box.querySelectorAll('tr[data-s]').forEach((tr) => (tr.onclick = () => (location.hash = '#/stock/' + encodeURIComponent(tr.dataset.s))));
     applyFlash(box);
   };
@@ -913,7 +913,7 @@ async function viewGuide() {
       <li>Isi <b>modal (Rp)</b> di Mode Ketat: JTRADING menghitung jumlah koin yang dibeli agar rugi maksimal 1–2% modal bila kena stop-loss.</li>
       <li>Beli di aplikasi kripto Anda (mis. pasangan BTC/IDR) di dekat harga entry, langsung pasang stop-loss dan target.</li>
       <li>Untuk mencari koin lain: <b>Pemindai → tab Kripto</b>.</li></ol>
-    <p class="small">Yang dihitung: pola candlestick 15 menit & harian, tren EMA, RSI, volume, arah Bitcoin (pemimpin pasar), selera risiko S&P 500 & VIX, berita kripto (ETF, regulasi SEC) & isu global. Mesin belajar melatih ulang tiap jam, setiap hari termasuk Sabtu–Minggu, dan angka peluang berubah mengikuti data terbaru.</p>
+    <p class="small">Yang dihitung: pola candlestick 15 menit & harian, tren EMA, RSI, volume, arah Bitcoin (pemimpin pasar), selera risiko S&P 500 & VIX, berita kripto (ETF, regulasi SEC) & isu global. Mesin belajar melatih ulang terus-menerus (±6–15 menit sekali), setiap hari termasuk Sabtu–Minggu, dan angka peluang berubah mengikuti data terbaru.</p>
     <p class="small warn">Jujur: kripto sangat naik-turun. Bila uji terbaru menunjukkan strategi rugi di pasar kripto, Mode Ketat menahan semua BELI kripto (TUNGGU) sampai hasilnya membaik. Tidak ada jaminan untung.</p>`)}
   ${sec('🧩 Semua fitur', `<ul class="reasons small">
     <li><b>📋 Layak trading hari ini</b>: kesimpulan semua parameter per saham (sinyal, candlestick, tren, RSI, aliran dana, asing, kondisi pasar 20 tahun, isu berita lokal & global, uji 60 hari, rekam jejak live, hasil di jam & hari yang sama).</li>
@@ -923,7 +923,7 @@ async function viewGuide() {
     <li><b>📈 Detail saham</b>: grafik, sinyal & skor, faktor ✅/⚠️, pola candlestick, proyeksi 1/2/5 jam, skenario untung/rugi per jam, perkiraan besok, uji 60 hari, berita saham.</li>
     <li><b>🔎 Pemindai</b>: ±70 saham sekaligus dan 7 strategi siap pakai, masing-masing dengan hasil uji 5 hari yang jujur.</li>
     <li><b>📊 Akurasi</b>: persentase benar/salah per saham, jam, hari, minggu, bulan, tahun, kondisi pasar, isu berita, dan pola candle.</li>
-    <li><b>🧠 Mesin belajar</b>: tiap jam, setiap hari (termasuk akhir pekan) belajar ulang bobot 17 faktor per saham, aturan Mode Ketat, jarak stop/target, dan cara keluar; tiap sinyal live yang benar/salah langsung menggeser bobot ±4%. Hanya dipakai bila lebih baik di data uji.</li>
+    <li><b>🧠 Mesin belajar</b>: terus-menerus (±6–15 menit sekali), setiap hari (termasuk akhir pekan) belajar ulang bobot 17 faktor per saham, aturan Mode Ketat, jarak stop/target, dan cara keluar; tiap sinyal live yang benar/salah langsung menggeser bobot ±4%. Hanya dipakai bila lebih baik di data uji.</li>
     <li><b>📜 Riwayat 10–20 tahun</b>: belajar dari krisis, pemilu Indonesia & AS, perang, dan keputusan suku bunga.</li>
     <li><b>📰 Berita & isu</b>: berita per saham, ekonomi dalam negeri, global, dan politik; risiko peristiwa dideteksi otomatis.</li>
     <li><b>⭐ Watchlist</b>, <b>📱 aplikasi Android</b>, dan <b>Headadmin</b> untuk lisensi fitur pengguna.</li></ul>`)}
@@ -957,13 +957,13 @@ async function viewAccuracy() {
   const isC = accMarket === 'CRYPTO';
   $app.innerHTML = `<h1>📈 Akurasi & mesin belajar</h1>
     <div class="tabs">${['IDX', 'US', 'CRYPTO'].map((m) => `<button class="${m === accMarket ? '' : 'ghost'}" data-am="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
-    ${isC ? `<div class="card"><h2>🪙 Mesin belajar kripto</h2><p class="small" style="margin-top:0">Kripto buka 24 jam, 7 hari, jadi mesinnya belajar <b>tiap jam tanpa henti</b> (termasuk Sabtu–Minggu), dan setiap sinyal kripto yang selesai langsung menggeser bobot faktornya. Angka di halaman ini hanya untuk kripto, terpisah dari saham.</p></div>` : ''}
+    ${isC ? `<div class="card"><h2>🪙 Mesin belajar kripto</h2><p class="small" style="margin-top:0">Kripto buka 24 jam, 7 hari, jadi mesinnya belajar <b>terus-menerus tanpa henti (±6–15 menit sekali)</b> (termasuk Sabtu–Minggu), dan setiap sinyal kripto yang selesai langsung menggeser bobot faktornya. Angka di halaman ini hanya untuk kripto, terpisah dari saham.</p></div>` : ''}
     ${mt ? `<div class="card"><h2>🧪 Uji pasar ${accMarket === 'IDX' ? 'saham Indonesia' : accMarket === 'US' ? 'saham AS' : 'kripto'} (data terbaru, setelah biaya)</h2>
       <div class="grid g4"><div class="stat"><span class="muted small">Transaksi uji</span><b>${mt.trades}</b></div>
       <div class="stat"><span class="muted small">Menang</span><b class="${mt.winRate >= 50 ? 'up' : 'down'}">${fmt(mt.winRate, 1)}%</b></div>
       <div class="stat"><span class="muted small">Rata-rata/transaksi</span><b class="${mt.exp > 0 ? 'up' : 'down'}">${sgn(mt.exp)}</b></div>
       <div class="stat"><span class="muted small">Total</span><b class="${mt.pnl > 0 ? 'up' : 'down'}">${sgn(mt.pnl)}</b></div></div>
-      <p class="small muted">Diuji mesin pada 40% data terakhir yang tidak dipakai saat latihan, dengan tunda data dan biaya. Dilatih ulang tiap jam; terakhir ${esc(timeStr(r.marketTest.at))}. ${mt.exp <= 0 && mt.trades >= 100 ? '<span class="warn">Rata-rata masih rugi, jadi Mode Ketat menahan BELI di pasar ini sampai hasil uji membaik.</span>' : ''}</p></div>` : ''}
+      <p class="small muted">Diuji mesin pada 40% data terakhir yang tidak dipakai saat latihan, dengan tunda data dan biaya. Dilatih ulang terus-menerus (±6–15 menit sekali); terakhir ${esc(timeStr(r.marketTest.at))}. ${mt.exp <= 0 && mt.trades >= 100 ? '<span class="warn">Rata-rata masih rugi, jadi Mode Ketat menahan BELI di pasar ini sampai hasil uji membaik.</span>' : ''}</p></div>` : ''}
     <p class="warn small">Halaman ini menampilkan hasil apa adanya, termasuk saat rugi. Tidak ada sistem yang menang 100%. "Menang" = sinyal ditutup untung setelah biaya (kena target, atau kedaluwarsa dalam posisi untung).</p>
     <div class="grid g4">
       <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${L.all.n}</b></div>
@@ -1004,7 +1004,7 @@ async function viewAccuracy() {
       <p class="small muted">Setiap hari bobot 17 kelompok faktor (tren, RSI, MACD, volume, candlestick, akumulasi/distribusi, berita, konteks pasar, asing, dll.) dihitung ulang per saham dari data 60 hari terbaru. Lalu diuji pada data yang tidak dilihat saat belajar. Bobot baru hanya dipakai bila hasil ujinya lebih baik.</p>
       ${trend.length ? `<div class="table-wrap"><table><thead><tr><th>Tanggal latih</th><th>Saham</th><th>Rata-rata standar</th><th>Rata-rata belajar</th><th>Lolos uji</th></tr></thead><tbody>${trend
         .map((t) => `<tr><td>${esc(t.day)}</td><td>${t.n}</td><td>${fmt(t.baseWin, 1)}% · <span class="${t.base >= 0 ? 'up' : 'down'}">${sgn(t.base)}</span></td><td>${fmt(t.newWin, 1)}% · <span class="${t.learned >= 0 ? 'up' : 'down'}">${sgn(t.learned)}</span></td><td>${t.acc}/${t.n}</td></tr>`)
-        .join('')}</tbody></table></div>` : '<p class="muted">Belum ada pelatihan. Mesin belajar berjalan otomatis tiap jam di server.</p>'}
+        .join('')}</tbody></table></div>` : '<p class="muted">Belum ada pelatihan. Mesin belajar berjalan otomatis terus-menerus di server.</p>'}
       ${r.learning.length ? `<details><summary class="small">Bobot per saham (${r.learning.length})</summary><div class="table-wrap"><table><thead><tr><th>Saham</th><th>Dilatih</th><th>Uji: standar → belajar</th><th>Dipakai</th></tr></thead><tbody>${r.learning
         .map((l) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(l.symbol)}'"><td><b>${esc(l.symbol.replace('.JK', ''))}</b></td><td class="small">${esc(ago(l.trained_at))}</td>
           <td class="small">${l.stats.test && l.stats.test.base ? `${fmt(l.stats.test.base.winRate)}% · ${sgn(l.stats.test.base.totalPnlPct)} → ${fmt(l.stats.test.learned.winRate)}% · ${sgn(l.stats.test.learned.totalPnlPct)}` : '–'}</td><td>${l.accepted ? '✅' : '–'}</td></tr>`)
@@ -2224,7 +2224,7 @@ async function renderIntelligence() {
   el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
     <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
     <h3 style="margin:4px 0">🧪 Kecerdasan algoritma yang sudah diuji</h3>
-    <p class="small muted" style="margin-top:0">% transaksi menang di data uji baru (belum pernah dilihat mesin saat latihan), memakai algoritma yang sedang aktif di tiap saham/koin. Diuji ulang tiap jam. <span class="up">+ ▲</span> = makin pintar, <span class="down">− ▼</span> = menurun dibanding jam/hari/minggu sebelumnya (dihaluskan, tidak dipaksa naik).</p>
+    <p class="small muted" style="margin-top:0">% transaksi menang di data uji baru (belum pernah dilihat mesin saat latihan), memakai algoritma yang sedang aktif di tiap saham/koin. Diuji ulang terus-menerus (±6–15 menit sekali). <span class="up">+ ▲</span> = makin pintar, <span class="down">− ▼</span> = menurun dibanding jam/hari/minggu sebelumnya (dihaluskan, tidak dipaksa naik).</p>
     <div class="grid g4">${tt('ALL', 'Semua pasar')}${tt('IDX', '🇮🇩 Saham Indonesia')}${tt('US', '🇺🇸 Saham AS')}${tt('CRYPTO', '🪙 Kripto')}</div>
     <h3 style="margin:12px 0 4px">📡 Kecerdasan live (sinyal nyata)</h3>
     <p class="small muted" style="margin-top:0">Diukur dari ketepatan analisa dibanding pergerakan harga nyata: setiap sinyal live yang selesai dicek, apakah harga benar bergerak ke arah analisa. 50% = setara lempar koin. Angka besar sudah <b>dihaluskan</b> (rata-rata Bayes: hasil nyata digabung anggapan awal 50% seberat 20 sinyal), jadi 1–2 sinyal tidak membuatnya melonjak atau anjlok tajam. Makin banyak sinyal, makin dekat ke angka nyata. Angka nyata tetap ditulis kecil di bawahnya.</p>
@@ -2250,7 +2250,7 @@ async function renderIntelligence() {
     }).join('')}</div>
     <p class="small" style="margin:6px 0">${mk('IDX')}<br>${mk('US')}<br>${mk('CRYPTO')}<br>Sinyal masih berjalan: ${q.open.n ? `${q.open.rightSoFar} dari ${q.open.n} sudah bergerak ke arah analisa` : 'tidak ada'} · Rata-rata gerak per sinyal: ${L.avgMove === null ? '–' : sgn(L.avgMove)} · Kena target penuh: ${L.target}</p>
     ${q.byDay.length ? `<details><summary class="small">Tren harian (14 hari)</summary><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Sinyal</th><th>Arah benar</th><th>Untung</th><th>Total</th></tr></thead><tbody>${q.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${d.n}</td><td class="${d.directionRaw >= 50 ? 'up' : 'down'}">${d.directionRaw}%</td><td>${d.profitRaw}%</td><td class="${d.pnl >= 0 ? 'up' : 'down'}">${sgn(d.pnl)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
-    <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: tiap jam, setiap hari, belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
+    <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: terus-menerus (±6–15 menit sekali), setiap hari, belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
   </div>`;
   applyFlash(el);
   applyDelta(el);
@@ -2395,7 +2395,7 @@ async function viewAdmin() {
         )
         .join('')}</tbody></table></div>
       <p><button id="refresh" class="ghost">Ambil data sekarang</button> <span class="muted small">Otomatis tiap 1–2 menit: kripto 24 jam, saham saat bursa buka (tiap saham/koin diperbarui ±tiap 4–5 menit karena batas kuota gratis).</span></p>
-      <p><button id="learnall" class="ghost">🧠 Latih ulang mesin belajar (semua saham)</button> <span class="muted small">Server sudah melatih otomatis <b>tiap jam, setiap hari</b> (tanpa HP), dan tiap sinyal yang selesai langsung menggeser bobot. Tombol ini hanya latihan tambahan, dihitung di HP Anda.</span></p></div>
+      <p><button id="learnall" class="ghost">🧠 Latih ulang mesin belajar (semua saham)</button> <span class="muted small">Server sudah melatih otomatis <b>terus-menerus (±6–15 menit sekali), setiap hari</b> (tanpa HP), dan tiap sinyal yang selesai langsung menggeser bobot. Tombol ini hanya latihan tambahan, dihitung di HP Anda.</span></p></div>
 
     <div class="card"><h2>Akurasi sinyal (live)</h2>${
       stats.accuracy.length

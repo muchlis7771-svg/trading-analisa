@@ -85,12 +85,12 @@ export function learningStatements(env: Env, symbol: string, b: any): D1Prepared
   ];
 }
 
-/** Ambil hasil pelatihan harian (GitHub Actions) bila ada yang baru. Dicek paling sering tiap 30 menit. */
+/** Ambil hasil pelatihan (GitHub Actions, berantai terus-menerus) bila ada yang baru. Dicek tiap ±4 menit. */
 export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored?: number; error?: string }> {
   if (!env.LEARNING_URL) return { fetched: false };
   const meta = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'learning_meta'").first<{ data: string }>();
   const m = meta ? JSON.parse(meta.data) : { lastCheck: 0, trainedAt: '' };
-  if (nowSec() - m.lastCheck < 30 * 60) return { fetched: false };
+  if (nowSec() - m.lastCheck < 4 * 60) return { fetched: false }; // cek hasil latihan baru tiap ±4 menit
   m.lastCheck = nowSec();
   const save = () =>
     env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('learning_meta', ?, ?)").bind(JSON.stringify(m), nowSec()).run();
@@ -109,11 +109,15 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     const prevW = new Map((await env.DB.prepare('SELECT symbol, weights, accepted FROM learned_weights').all<any>()).results.map((r) => [r.symbol, { weights: JSON.parse(r.weights || '{}'), accepted: r.accepted }]));
     const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series','ml_summary')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
     const changes: Change[] = [];
+    const logRuns = !m.lastRunLog || nowSec() - m.lastRunLog >= 55 * 60;
+    if (logRuns) m.lastRunLog = nowSec();
     let usedLearned = 0;
     for (const [sym, r] of Object.entries<any>(j.results ?? {})) {
       if (!known.has(sym)) continue;
       try {
-        stmts.push(...learningStatements(env, sym, r)); stored++;
+        // Bobot selalu diperbarui; riwayat latihan (learning_runs) cukup dicatat ±1x per jam agar database tetap ringan.
+        const st = learningStatements(env, sym, r);
+        stmts.push(...(logRuns ? st : st.slice(0, 1))); stored++;
         if (r?.accepted) usedLearned++;
         const c = symbolChange(sym, prevW.get(sym), { weights: r?.weights ?? {}, accepted: r?.accepted ? 1 : 0, test: r?.test });
         if (c) changes.push(c);
@@ -225,7 +229,10 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
         }
         old = [...byAt.values()].map((p) => ({ ...p, ALL: p.ALL.n ? { iq: Math.round((p.ALL.s / p.ALL.n) * 10) / 10, runs: p.ALL.n } : null }));
       }
-      const series = old.concat([point]).slice(-720);
+      // Satu titik per jam: latihan dalam jam yang sama menimpa titik terakhir.
+      const last = old[old.length - 1];
+      const sameHour = last && String(last.at).slice(0, 13) === String(point.at).slice(0, 13);
+      const series = (sameHour ? old.slice(0, -1) : old).concat([point]).slice(-720);
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('iq_series', ?, ?)").bind(JSON.stringify(series), nowSec()));
     } catch { /* lewati */ }
     changes.unshift({ scope: 'SEMUA', kind: 'latihan', title: `Latihan selesai: ${stored} aset diuji ulang, ${usedLearned} memakai bobot hasil belajar, ${changes.length} perubahan`, result: meth.slice(0, 400) });
