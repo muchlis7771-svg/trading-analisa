@@ -587,6 +587,17 @@ async function viewCuan() {
 // ===== Dashboard =====
 let currentMarket = localStorage.getItem('jt_m_dash') || 'IDX';
 
+// Entry/target/stop: BELI layak = normal; BELI belum layak = ada tanda tunggu; TUNGGU = level acuan abu-abu "jangan masuk dulu".
+let todayVerdict = {};
+function levelCells(r) {
+  if (r.action === 'BUY' || r.action === 'SELL') {
+    const v = todayVerdict[r.symbol];
+    const warn = r.action === 'BUY' && v && v !== 'LAYAK' ? `<div class="small warn" style="padding:0 4px">⚠️ belum layak (${v === 'PANTAU' ? 'pantau' : 'hindari'}), tunggu</div>` : '';
+    return `<td>${fmt(r.entry)}${warn}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>`;
+  }
+  if (r.ref_entry == null) return '<td>–</td><td>–</td><td>–</td>';
+  return `<td class="muted">${fmt(r.ref_entry)}<div class="small" style="color:#f59e0b">⛔ jangan masuk dulu</div><div class="small">acuan${r.ref_rough ? ' kasar' : ''}, belum sinyal BELI</div></td><td class="muted">${fmt(r.ref_target)}</td><td class="muted">${fmt(r.ref_stop)}</td>`;
+}
 function sigTableHtml(d) {
   const acc = d.accuracy
     ? `Akurasi sinyal yang sudah selesai: <b>${d.accuracy.winRate}%</b> kena target (${d.accuracy.wins} dari ${d.accuracy.closed}).`
@@ -612,7 +623,7 @@ function sigTableHtml(d) {
             <td data-k="${esc(r.symbol)}|p" data-v="${r.price ?? ''}">${fmt(r.price)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.price)}</div>` : ''}</td>
             <td data-k="${esc(r.symbol)}|c" data-v="${ch ?? ''}" class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
             <td>${r.action ? `<span class="badge ${r.action}">${labelAction(r.action, r.market)}</span>` : '<span class="muted small">belum ada data</span>'}</td>
-            <td data-k="${esc(r.symbol)}|s" data-v="${r.score ?? ''}">${fmt(r.score, 0)}</td>${d.calibration ? `<td data-k="${esc(r.symbol)}|o" data-v="${r.prob ?? ''}">${r.prob != null ? `<b class="${r.prob >= 50 ? 'up' : 'down'}">${fmt(r.prob, 0)}%</b><div class="muted small">${r.prob_n} uji</div>` : '<span class="muted small">–</span>'}</td>` : ''}<td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td><td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>
+            <td data-k="${esc(r.symbol)}|s" data-v="${r.score ?? ''}">${fmt(r.score, 0)}</td>${d.calibration ? `<td data-k="${esc(r.symbol)}|o" data-v="${r.prob ?? ''}">${r.prob != null ? `<b class="${r.prob >= 50 ? 'up' : 'down'}">${fmt(r.prob, 0)}%</b><div class="muted small">${r.prob_n} uji</div>` : '<span class="muted small">–</span>'}</td>` : ''}<td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td>${levelCells(r)}
             <td class="muted small">${timeStr(r.generated_at)}</td></tr>`;
         })
         .join('')}</tbody></table></div></div>`;
@@ -1189,7 +1200,7 @@ async function renderToday(market) {
   const er = c.eventRisk;
   const idx = market === 'IDX' ? (c.ihsg ? `IHSG ${sgn(c.ihsg.changePct)}` : '') : market === 'CRYPTO' ? (c.btc ? `Bitcoin 24 jam ${sgn(c.btc.changePct)}${c.btc.up === false ? ' (tren turun)' : c.btc.up ? ' (tren naik)' : ''}` : '') : (c.spx ? `S&P 500 ${sgn(c.spx.lastDayPct)}` : '');
   const cnt = { LAYAK: 0, PANTAU: 0, HINDARI: 0 };
-  t.items.forEach((x) => cnt[x.verdict]++);
+  t.items.forEach((x) => { cnt[x.verdict]++; todayVerdict[x.symbol] = x.verdict; });
   const card = (x) => {
     const v = VERDICT[x.verdict];
     return `<details class="card" style="margin:0" data-ts="${esc(x.symbol)}"><summary><b>${v[0]} ${esc(x.symbol.replace('.JK', ''))}</b> <span class="badge ${x.verdict === 'LAYAK' ? 'BUY' : x.verdict === 'HINDARI' ? 'SELL' : 'HOLD'}">${v[2]}</span> <span class="muted small">nilai <b data-k="td|${esc(x.symbol)}" data-v="${x.points}">${x.points}</b> · <span data-k="tdp|${esc(x.symbol)}" data-v="${x.price}">${fmt(x.price)}</span>${x.symbol.endsWith('-USD') ? ' (' + idrOf(x.price) + ')' : ''}</span>${todayReason(x) ? `<div class="small ${x.verdict === 'LAYAK' ? 'up' : 'muted'}">${x.verdict === 'LAYAK' ? '✔' : 'Alasan:'} ${esc(todayReason(x))}</div>` : ''}${x.patterns.length ? `<div class="small muted">🕯️ ${esc(x.patterns.join(', '))}</div>` : ''}</summary>
@@ -2189,8 +2200,18 @@ async function renderIntelligence() {
   const bar = (v) => `<div style="height:10px;background:#1f2937;border-radius:6px;overflow:hidden;margin:6px 0"><div style="width:${Math.max(0, Math.min(100, v ?? 0))}%;height:100%;background:${(v ?? 0) >= 52 ? '#22c55e' : (v ?? 0) >= 48 ? '#eab308' : '#ef4444'}"></div></div>`;
   const bt = q.backtest && q.backtest.chosen;
   const mk = (m) => { const x = q.byMarket[m]; return x.n ? `${m}: arah benar <b>${x.direction}%</b>, untung ${x.profit}% dari ${x.n}, total <span class="${x.pnl >= 0 ? 'up' : 'down'}">${sgn(x.pnl)}</span>` : `${m}: belum ada hasil`; };
+  const T = q.tested || {};
+  const tt = (k, x) => {
+    const a = (T[k] || {}).jam || {}, d = (T[k] || {}).hari || {}, w = (T[k] || {}).minggu || {};
+    return `<div class="stat"><span class="muted small">${x}</span><b data-k="tq|${k}" data-v="${a.now ?? d.now ?? ''}">${a.now != null ? fmt(a.now, 1) + '%' : d.now != null ? fmt(d.now, 1) + '%' : '–'}</b>
+      <div class="small">vs jam lalu ${dChip('tqj|' + k, a.delta ?? null)}</div><div class="small">vs kemarin ${dChip('tqd|' + k, d.delta ?? null)}</div><div class="small">vs minggu lalu ${dChip('tqw|' + k, w.delta ?? null)}</div></div>`;
+  };
   el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
     <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
+    <h3 style="margin:4px 0">🧪 Kecerdasan algoritma yang sudah diuji</h3>
+    <p class="small muted" style="margin-top:0">% transaksi menang di data uji baru (belum pernah dilihat mesin saat latihan), memakai algoritma yang sedang aktif di tiap saham/koin. Diuji ulang tiap jam. <span class="up">+ ▲</span> = makin pintar, <span class="down">− ▼</span> = menurun dibanding jam/hari/minggu sebelumnya (dihaluskan, tidak dipaksa naik).</p>
+    <div class="grid g4">${tt('ALL', 'Semua pasar')}${tt('IDX', '🇮🇩 Saham Indonesia')}${tt('US', '🇺🇸 Saham AS')}${tt('CRYPTO', '🪙 Kripto')}</div>
+    <h3 style="margin:12px 0 4px">📡 Kecerdasan live (sinyal nyata)</h3>
     <p class="small muted" style="margin-top:0">Diukur dari ketepatan analisa dibanding pergerakan harga nyata: setiap sinyal live yang selesai dicek, apakah harga benar bergerak ke arah analisa. 50% = setara lempar koin. Angka besar sudah <b>dihaluskan</b> (rata-rata Bayes: hasil nyata digabung anggapan awal 50% seberat 20 sinyal), jadi 1–2 sinyal tidak membuatnya melonjak atau anjlok tajam. Makin banyak sinyal, makin dekat ke angka nyata. Angka nyata tetap ditulis kecil di bawahnya.</p>
     <div class="grid g4">
       <div class="stat"><span class="muted small">Kecerdasan (arah benar)</span><b class="${grade[1]}" data-k="iq|all" data-v="${score ?? ''}">${score ?? '–'}%</b><span class="small ${grade[1]}">${grade[0]}</span><span class="small muted">nyata ${L.directionRaw ?? '–'}%</span></div>
@@ -2217,6 +2238,7 @@ async function renderIntelligence() {
     <p class="small muted" style="margin-bottom:0">Cara mesin memaksa dirinya membaik: tiap jam, setiap hari, belajar ulang bobot ${q.learning.stocks} saham (${q.learning.improved} lebih baik dari standar), menyetel aturan Mode Ketat, jarak stop/target, cara keluar, dan filter masuk, lalu hanya memakai yang lolos uji. Tiap sinyal live yang benar/salah langsung menggeser bobot faktor; saham yang terus gagal diblokir.${q.trainedAt ? ' Terakhir belajar: ' + esc(new Date(q.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })) + '.' : ''}</p>
   </div>`;
   applyFlash(el);
+  applyDelta(el);
   // Diperbarui tiap 30 detik selama dashboard terbuka: angka berkedip hijau bila naik, merah bila turun.
   if (!iqTimer) iqTimer = setInterval(() => {
     if (!document.getElementById('iq')) { clearInterval(iqTimer); iqTimer = 0; return; }

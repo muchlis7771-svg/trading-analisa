@@ -27,6 +27,8 @@ export interface Signal {
   entry: number | null;
   target: number | null;
   stopLoss: number | null;
+  /** Level acuan beli (entry/target/stop) walau sinyal belum BELI: untuk dipantau, bukan untuk masuk. */
+  ref?: { entry: number; target: number; stopLoss: number };
   reasons: string[];
   indicators: Record<string, number | null>;
   patterns: { daily: string[]; intraday: string[] };
@@ -470,6 +472,7 @@ export function evaluateAt(
     target = roundPrice(price - risk * (profile.rewardRisk ?? REWARD_RISK), s.market, 'up');
   }
 
+  const ref = { entry: roundPrice(price, s.market, 'down'), stopLoss: roundPrice(price - risk, s.market, 'down'), target: roundPrice(price + risk * (profile.rewardRisk ?? REWARD_RISK), s.market, 'down') };
   const markOf = (pts: number) => (pts === 0 ? 'ℹ️' : action === 'HOLD' ? (pts > 0 ? '▲' : '▼') : pts * dir > 0 ? '✅' : '⚠️');
   const reasonsOut = factors.map((f) => `${markOf(f.pts)} ${f.text}`);
 
@@ -483,6 +486,7 @@ export function evaluateAt(
     entry,
     target,
     stopLoss,
+    ref,
     reasons: reasonsOut,
     indicators: {
       ema9: r2(s.ema9[i]),

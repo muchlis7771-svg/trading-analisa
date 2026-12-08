@@ -224,7 +224,8 @@ route('GET', '/api/public/archive/:symbol', async (req, env, _ctx, p) => {
 route('GET', '/api/public/top', async (_req, env) => {
   const r = await env.DB.prepare(
     `SELECT s.symbol, s.name, s.market, g.price, g.action, g.score, g.confidence, g.generated_at,
-            json_extract(g.details, '$.flow.status') AS flow, json_extract(g.details, '$.prob.p') AS prob, json_extract(g.details, '$.prob.n') AS prob_n,
+            json_extract(g.details, '$.flow.status') AS flow,
+            json_extract(g.details, '$.prob.p') AS prob, json_extract(g.details, '$.prob.n') AS prob_n,
             (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
      FROM signals g JOIN symbols s ON s.symbol = g.symbol
      WHERE s.active = 1 AND g.action = 'BUY' ORDER BY g.score DESC LIMIT 8`,
@@ -240,6 +241,8 @@ route('GET', '/api/signals', async (req, env, ctx) => {
   const rows = await env.DB.prepare(
     `SELECT s.symbol, s.name, s.market, g.generated_at, g.price, g.action, g.score, g.confidence, g.entry, g.target, g.stop_loss,
             json_extract(g.details, '$.flow.status') AS flow,
+            json_extract(g.details, '$.ref.entry') AS ref_entry, json_extract(g.details, '$.ref.target') AS ref_target, json_extract(g.details, '$.ref.stopLoss') AS ref_stop,
+            json_extract(g.indicators, '$.atr') AS atr15,
             (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
      FROM symbols s LEFT JOIN signals g ON g.symbol = s.symbol
      WHERE s.active = 1 AND s.market = ? ORDER BY ABS(COALESCE(g.score, 0)) DESC`,
@@ -259,7 +262,17 @@ route('GET', '/api/signals', async (req, env, ctx) => {
     market,
     calibration,
     marketOpen: marketOpen(market as Market),
-    items: rows.results,
+    // Level acuan untuk saham yang belum BELI (dipantau, bukan untuk masuk). Data lama tanpa acuan: perkiraan dari ATR 15 menit.
+    items: rows.results.map((r: any) => {
+      if (r.ref_entry == null && r.price && r.atr15) {
+        const risk = 2 * r.atr15, rr = 1.5;
+        const dp = r.price >= 100 ? 0 : r.price >= 1 ? 2 : 6;
+        const rd = (v: number) => Math.round(v * 10 ** dp) / 10 ** dp;
+        r.ref_entry = rd(r.price); r.ref_stop = rd(r.price - risk); r.ref_target = rd(r.price + rr * risk); r.ref_rough = 1;
+      }
+      delete r.atr15;
+      return r;
+    }),
     accuracy: acc && acc.n ? { closed: acc.n, wins: acc.wins, losses: acc.losses, winRate: Math.round((acc.wins / acc.n) * 1000) / 10 } : null,
   });
 });
@@ -687,12 +700,39 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
     if (!byDay.has(d)) byDay.set(d, []);
     byDay.get(d)!.push(r);
   }
+  // Kecerdasan algoritma yang sudah diuji (mesin latihan tiap jam): % menang di data uji baru memakai algoritma aktif tiap aset,
+  // dihaluskan (rata-rata Bayes + bergerak), lalu dibandingkan dengan jam/hari/minggu sebelumnya.
+  // Kecerdasan algoritma yang sudah diuji: deret per latihan (disimpan saat sinkron), dihaluskan lalu dibandingkan jam/hari/minggu lalu.
+  const tested: any = {};
+  try {
+    const ser: any[] = (await env.DB.prepare("SELECT data FROM market_context WHERE key = 'iq_series'").first<{ data: string }>().then((r) => (r ? JSON.parse(r.data) : []))) ?? [];
+    for (const mk of ['ALL', 'IDX', 'US', 'CRYPTO']) {
+      const per: any = {};
+      for (const [unit, len] of [['jam', 13], ['hari', 10], ['minggu', 7]] as const) {
+        const bucket = new Map<string, { s: number; n: number }>();
+        for (const p of ser) {
+          const v = p[mk];
+          if (!v || v.iq == null || !v.runs) continue;
+          const d = new Date(p.at);
+          const k = unit === 'jam' ? p.at.slice(0, 13) : unit === 'hari' ? p.at.slice(0, 10) : `${d.getUTCFullYear()}-${Math.floor((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 1)) / 604800000)}`;
+          const b = bucket.get(k) ?? { s: 0, n: 0 };
+          b.s += v.iq * v.runs; b.n += v.runs; bucket.set(k, b);
+        }
+        const rows = [...bucket.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([, b]) => ({ iq: Math.round((b.s / b.n) * 10) / 10, runs: b.n }));
+        const sm = smoothSeries(rows);
+        per[unit] = { now: sm[0] ?? null, prev: sm[1] ?? null, delta: sm[0] != null && sm[1] != null ? Math.round((sm[0] - sm[1]) * 10) / 10 : null, raw: rows[0]?.iq ?? null, points: rows.length };
+        void len;
+      }
+      tested[mk] = per;
+    }
+  } catch { /* belum ada deret */ }
   const openRows = open.results.filter((r) => r.price && r.entry).map((r) => ({ move: ((r.action === 'BUY' ? r.price - r.entry : r.entry - r.price) / r.entry) * 100 }));
   const ctxd: any = Object.fromEntries(mc.results.map((x) => [x.key, JSON.parse(x.data)]));
   return json({
     live: sum(rows),
     last20: sum(rows.slice(-20)),
     trend: smoothTrend(rows.map((r) => (r.move > 0 ? 1 : 0)), 10),
+    tested,
     byMarket: { IDX: sum(rows.filter((r) => r.market === 'IDX')), US: sum(rows.filter((r) => r.market === 'US')), CRYPTO: sum(rows.filter((r) => r.market === 'CRYPTO')) },
     byDay: [...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 14).map(([d, l]) => ({ day: d, ...sum(l) })),
     open: { n: openRows.length, rightSoFar: openRows.filter((r) => r.move > 0).length, avgMove: openRows.length ? Math.round((openRows.reduce((a, r) => a + r.move, 0) / openRows.length) * 100) / 100 : null, at: nowSec() },

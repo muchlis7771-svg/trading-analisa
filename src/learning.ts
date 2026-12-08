@@ -98,13 +98,14 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const j: any = await res.json();
     if (!j?.trainedAt || j.trainedAt <= m.trainedAt) { await save(); return { fetched: true }; }
-    const active = await env.DB.prepare('SELECT symbol FROM symbols WHERE active = 1').all<{ symbol: string }>();
+    const active = await env.DB.prepare('SELECT symbol, market FROM symbols WHERE active = 1').all<{ symbol: string; market: string }>();
+    const mOf = new Map(active.results.map((r) => [r.symbol, r.market]));
     const known = new Set(active.results.map((r) => r.symbol));
     const stmts: D1PreparedStatement[] = [];
     let stored = 0;
     // Simpan keadaan lama dulu, supaya setiap parameter yang bertambah/berkurang/berubah tercatat (sebelum → sesudah).
     const prevW = new Map((await env.DB.prepare('SELECT symbol, weights, accepted FROM learned_weights').all<any>()).results.map((r) => [r.symbol, { weights: JSON.parse(r.weights || '{}'), accepted: r.accepted }]));
-    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
+    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
     const changes: Change[] = [];
     let usedLearned = 0;
     for (const [sym, r] of Object.entries<any>(j.results ?? {})) {
@@ -177,6 +178,34 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       { risk: j.riskParams, filters: j.entryFilters, strict: sr },
     ));
     const meth = j.methods && typeof j.methods === 'object' ? Object.entries<any>(j.methods).map(([mk, v]) => `${mk}: ${v?.accepted ? 'gabungan metode lolos uji (' + (v.ids ?? []).join(', ') + ')' : 'belum ada metode lolos'}`).join(' · ') : '';
+    // Deret kecerdasan teruji per latihan (% menang di data uji memakai algoritma aktif), untuk naik/turun per jam/hari/minggu.
+    try {
+      const agg: any = { ALL: { s: 0, n: 0 }, IDX: { s: 0, n: 0 }, US: { s: 0, n: 0 }, CRYPTO: { s: 0, n: 0 } };
+      for (const [sym, r] of Object.entries<any>(j.results ?? {})) {
+        const mk = mOf.get(sym); const t = r?.test;
+        const w = r?.accepted ? t?.learned?.winRate : t?.base?.winRate;
+        if (!mk || typeof w !== 'number' || !Number.isFinite(w)) continue;
+        for (const k of ['ALL', mk]) { agg[k].s += w; agg[k].n++; }
+      }
+      const point: any = { at: j.trainedAt };
+      for (const k of Object.keys(agg)) point[k] = agg[k].n ? { iq: Math.round((agg[k].s / agg[k].n) * 10) / 10, runs: agg[k].n } : null;
+      let old: any[] = Array.isArray(ctx.get('iq_series')) ? ctx.get('iq_series') : [];
+      if (!old.length) {
+        // Pertama kali: isi deret dari riwayat latihan 30 hari terakhir (sekali saja).
+        const h = await env.DB.prepare(`SELECT strftime('%Y-%m-%dT%H:00:00Z', r.trained_at) AS at, s.market AS m, COUNT(*) AS n, AVG(CASE WHEN r.accepted = 1 THEN r.new_win ELSE r.base_win END) AS iq
+          FROM learning_runs r JOIN symbols s ON s.symbol = r.symbol WHERE r.trained_at >= datetime('now', '-30 days') AND (r.new_win IS NOT NULL OR r.base_win IS NOT NULL) GROUP BY at, m ORDER BY at`).all<{ at: string; m: string; n: number; iq: number }>();
+        const byAt = new Map<string, any>();
+        for (const r of h.results) {
+          const p = byAt.get(r.at) ?? { at: r.at, ALL: { s: 0, n: 0 } };
+          p[r.m] = { iq: Math.round(r.iq * 10) / 10, runs: r.n };
+          p.ALL.s += r.iq * r.n; p.ALL.n += r.n;
+          byAt.set(r.at, p);
+        }
+        old = [...byAt.values()].map((p) => ({ ...p, ALL: p.ALL.n ? { iq: Math.round((p.ALL.s / p.ALL.n) * 10) / 10, runs: p.ALL.n } : null }));
+      }
+      const series = old.concat([point]).slice(-720);
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('iq_series', ?, ?)").bind(JSON.stringify(series), nowSec()));
+    } catch { /* lewati */ }
     changes.unshift({ scope: 'SEMUA', kind: 'latihan', title: `Latihan selesai: ${stored} aset diuji ulang, ${usedLearned} memakai bobot hasil belajar, ${changes.length} perubahan`, result: meth.slice(0, 400) });
     for (const c of changes.slice(0, 120)) stmts.push(changeStmt(env, c));
     stmts.push(env.DB.prepare("DELETE FROM algo_changes WHERE at < datetime('now', '-400 days')"));
