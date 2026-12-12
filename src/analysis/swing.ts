@@ -55,6 +55,8 @@ export function trainSwing(series: Bar[][], market: Market): SwingModel | null {
     const cut = all[Math.floor(all.length * 0.6)].ts;
     // Jarak H hari antara latih & uji supaya hasil latih tidak "mengintip" periode uji.
     const tr = all.filter((o) => o.ts < cut - H * 86400), te = all.filter((o) => o.ts >= cut);
+    // Patokan jujur: "selalu bilang naik" di periode uji. Arah baru dipercaya bila lebih tepat dari patokan ini.
+    const baseUp = (te.filter((o) => o.ret > 0).length / (te.length || 1)) * 100;
     const keys: Record<string, SwingKey> = {};
     let calls = 0, ok = 0, naikSum = 0, naikN = 0;
     for (const k of new Set(all.map((o) => o.key))) {
@@ -62,7 +64,7 @@ export function trainSwing(series: Bar[][], market: Market): SwingModel | null {
       const call: SwingKey['call'] = a.n >= 60 && a.pUp >= 55 && a.avg > FEE[market] / 2 ? 'naik' : a.n >= 60 && a.pUp <= 45 && a.avg < 0 ? 'turun' : 'netral';
       const hit = call === 'naik' ? tObs.filter((o) => o.ret > 0).length : call === 'turun' ? tObs.filter((o) => o.ret < 0).length : 0;
       const testAcc = tObs.length && call !== 'netral' ? r1((hit / tObs.length) * 100) : 0;
-      const trusted = call !== 'netral' && tObs.length >= 30 && testAcc > 52;
+      const trusted = call !== 'netral' && tObs.length >= 30 && testAcc > 52 && testAcc > (call === 'naik' ? baseUp : 100 - baseUp) + 1;
       keys[k] = { train: a, test: b, call, testAcc, trusted };
       if (trusted) { calls += tObs.length; ok += hit; if (call === 'naik') { naikSum += tObs.reduce((s, o) => s + o.ret, 0); naikN += tObs.length; } }
     }
