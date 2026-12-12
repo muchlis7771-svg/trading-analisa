@@ -19,6 +19,7 @@ import m0015 from '../migrations/0015_drop_events.sql';
 import m0016 from '../migrations/0016_shadow_signals.sql';
 import m0017 from '../migrations/0017_drop_pred.sql';
 import m0018 from '../migrations/0018_trend_calls.sql';
+import m0019 from '../migrations/0019_swing_calls.sql';
 import type { Env } from './lib/http.ts';
 
 const MIGRATIONS: [string, string][] = [
@@ -40,6 +41,7 @@ const MIGRATIONS: [string, string][] = [
   ['0016_shadow_signals.sql', m0016],
   ['0017_drop_pred.sql', m0017],
   ['0018_trend_calls.sql', m0018],
+  ['0019_swing_calls.sql', m0019],
 ];
 
 let ready: Promise<void> | null = null;

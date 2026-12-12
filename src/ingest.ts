@@ -10,10 +10,11 @@ import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { archiveIntraday } from './archive.ts';
 import { changeStmt, describeDiff, weightDiff } from './evolution.ts';
-import { fires, series } from './analysis/methods.ts';
+import { fires, firingNow, METHOD_NAMES, series, type MethodId } from './analysis/methods.ts';
 import { liveInputs, MODEL_NAMES, predictAll, type ModelId } from './analysis/ml.ts';
 import { forecastDown, type DownForecast } from './analysis/downside.ts';
 import { shortTrendNow, type TrendNow } from './analysis/shorttrend.ts';
+import { swingNow, SWING_H, type SwingH } from './analysis/swing.ts';
 import { causeStats, diagnoseDrop, measureDrop, sectorOf, type CauseStat } from './analysis/drop.ts';
 import { applyOutcome, combineWeights, emptyOnline, type OnlineState } from './analysis/online.ts';
 import { BARS_PER_DAY, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
@@ -407,6 +408,24 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       }
     }
   } catch { /* tanpa algoritma khusus */ }
+  // Gabungan strategi pasar (aturan sendiri + strategi terkenal dari luar) yang lolos uji di data baru.
+  let combo: any = null;
+  try {
+    const mr = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'market_methods'").first<{ data: string }>();
+    const M = mr ? JSON.parse(mr.data)?.[s.market] : null;
+    if (M?.accepted && sig.action === 'HOLD' && !special && intraday.length >= 60) {
+      const on = firingNow(intraday, M.ids);
+      const ser = series(intraday), i = intraday.length - 1;
+      if (on.length >= M.votes && Number.isFinite(ser.atr[i]) && ser.atr[i] > 0) {
+        const risk = 1.5 * ser.atr[i];
+        combo = { ids: on };
+        sig.action = 'BUY'; sig.entry = sig.price;
+        sig.stopLoss = Math.round((sig.price - risk) * 1e4) / 1e4;
+        sig.target = Math.round((sig.price + 1.5 * risk) * 1e4) / 1e4;
+        sig.reasons.unshift(`🧩 Gabungan strategi lolos uji pasar ${s.market}: ${on.map((x: MethodId) => METHOD_NAMES[x]).join(' + ')} (uji ${M.test?.trades}x, menang ${M.test?.winRate}%, ${M.test?.exp}%/transaksi setelah biaya).`);
+      }
+    }
+  } catch { /* tanpa gabungan strategi */ }
   // Machine learning (model yang lolos uji di data baru untuk pasar ini): bisa memberi BELI sendiri, atau memberi catatan bila tidak mendukung.
   let mlInfo: any = null;
   try {
@@ -460,6 +479,27 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     if (trendNow && trendNow.dir !== 'datar') {
       const lastCall = await env.DB.prepare('SELECT at FROM trend_calls WHERE symbol = ? ORDER BY at DESC LIMIT 1').bind(s.symbol).first<{ at: number }>();
       if (!lastCall || lastTs - lastCall.at >= 3600) dropStmts.push(env.DB.prepare('INSERT INTO trend_calls (symbol, market, at, dir, strength, price) VALUES (?,?,?,?,?,?)').bind(s.symbol, s.market, lastTs, trendNow.dir, trendNow.strength, intraday[intraday.length - 1].close));
+    }
+  } catch { /* tabel/model belum ada */ }
+  // Trading harian/mingguan/bulanan: dicatat sekali sehari per aset, dinilai live saat jangka waktunya habis.
+  let swing: any = null;
+  try {
+    const sm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'swing'").first<{ data: string }>();
+    const price = intraday[intraday.length - 1].close, lastTs = intraday[intraday.length - 1].ts;
+    swing = swingNow(daily, price, sm ? JSON.parse(sm.data)?.[s.market] ?? null : null);
+    const open = await env.DB.prepare('SELECT id, horizon, made_at, price FROM swing_calls WHERE symbol = ? AND closed_at IS NULL AND made_at > ?').bind(s.symbol, lastTs - 70 * 86400).all<{ id: number; horizon: SwingH; made_at: number; price: number }>();
+    for (const e of open.results) {
+      const k = daily.findIndex((b) => b.ts > e.made_at), due = k + (SWING_H[e.horizon] ?? 1) - 1;
+      // Hanya bar harian yang sudah selesai (bukan bar hari ini yang masih berjalan).
+      if (k >= 0 && due < daily.length - 1) dropStmts.push(env.DB.prepare('UPDATE swing_calls SET ret = ?, closed_at = ? WHERE id = ?').bind(Math.round((daily[due].close / e.price - 1) * 10000) / 100, daily[due].ts, e.id));
+    }
+    if (swing) {
+      const lastCall = await env.DB.prepare('SELECT made_at FROM swing_calls WHERE symbol = ? ORDER BY made_at DESC LIMIT 1').bind(s.symbol).first<{ made_at: number }>();
+      const day = (t: number) => Math.floor((t + 8 * 3600) / 86400);
+      if (!lastCall || day(lastCall.made_at) !== day(lastTs)) for (const h of Object.keys(SWING_H) as SwingH[]) {
+        const c = swing[h];
+        if (c) dropStmts.push(env.DB.prepare('INSERT INTO swing_calls (symbol, market, horizon, made_at, dir, p, trusted, price) VALUES (?,?,?,?,?,?,?,?)').bind(s.symbol, s.market, h, lastTs, c.dir, c.p, c.trusted ? 1 : 0, price));
+      }
     }
   } catch { /* tabel/model belum ada */ }
   try {
@@ -520,7 +560,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, down: downFc, trend: trendNow, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, down: downFc, trend: trendNow, swing, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, combo, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
   const recent = sig.action !== 'HOLD'
@@ -638,12 +678,26 @@ async function trendLive(env: Env) {
   return out;
 }
 
+/** Penilaian live trading harian/mingguan/bulanan: % arah yang tepat (yang teruji & semua analisa), per pasar & jangka. */
+async function swingLive(env: Env) {
+  const r = await env.DB.prepare("SELECT market, horizon, trusted, COUNT(*) AS n, SUM(CASE WHEN (dir = 'naik' AND ret > 0) OR (dir = 'turun' AND ret < 0) THEN 1 ELSE 0 END) AS okT, SUM(CASE WHEN (p >= 50 AND ret > 0) OR (p < 50 AND ret < 0) THEN 1 ELSE 0 END) AS okA, SUM(dir != 'netral') AS calls, AVG(CASE WHEN dir = 'naik' THEN ret END) AS avgNaik FROM swing_calls WHERE closed_at IS NOT NULL AND made_at > strftime('%s','now','-365 days') GROUP BY market, horizon, trusted").all<any>();
+  const out: any = {};
+  for (const x of r.results) {
+    const o = ((out[x.market] ??= {})[x.horizon] ??= { n: 0, okA: 0, calls: 0, okT: 0, avgNaik: null });
+    o.n += x.n; o.okA += x.okA;
+    if (x.trusted) { o.calls += x.calls; o.okT += x.okT; o.avgNaik = x.avgNaik == null ? null : Math.round(x.avgNaik * 100) / 100; }
+  }
+  for (const m of Object.values<any>(out)) for (const o of Object.values<any>(m)) { o.all = o.n ? Math.round((o.okA / o.n) * 1000) / 10 : null; o.acc = o.calls ? Math.round((o.okT / o.calls) * 1000) / 10 : null; }
+  return out;
+}
+
 export async function updateDropStats(env: Env) {
   const r = await env.DB.prepare("SELECT market, causes, after_pct FROM drop_events WHERE after_pct IS NOT NULL AND at > strftime('%s','now','-365 days') ORDER BY at DESC LIMIT 3000").all<{ market: string; causes: string; after_pct: number }>();
   await env.DB.batch([
-    env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('drop_stats', ?, ?)").bind(JSON.stringify({ ...causeStats(r.results), at: nowSec(), n: r.results.length, downLive: await downLive(env), trendLive: await trendLive(env) }), nowSec()),
+    env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('drop_stats', ?, ?)").bind(JSON.stringify({ ...causeStats(r.results), at: nowSec(), n: r.results.length, downLive: await downLive(env), trendLive: await trendLive(env), swingLive: await swingLive(env) }), nowSec()),
     env.DB.prepare("DELETE FROM drop_events WHERE at < strftime('%s','now','-400 days')"),
     env.DB.prepare("DELETE FROM trend_calls WHERE at < strftime('%s','now','-120 days')"),
+    env.DB.prepare("DELETE FROM swing_calls WHERE made_at < strftime('%s','now','-400 days')"),
   ]);
 }
 

@@ -320,6 +320,25 @@ route('GET', '/api/drops', async (req, env, ctx) => {
   });
 });
 
+// Trading harian / mingguan / bulanan per aset (terpisah dari sinyal live) + ketepatan uji & live.
+route('GET', '/api/swing', async (req, env, ctx) => {
+  const market = parseMarket(new URL(req.url).searchParams.get('market'));
+  requireFeature(ctx, featureForMarket(market));
+  const [rows, sm, ds] = await Promise.all([
+    env.DB.prepare(`SELECT g.symbol, s.name, g.price, g.action, g.generated_at, json_extract(g.details, '$.swing') AS swing FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE s.market = ? AND s.active = 1`).bind(market).all<any>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'swing'").first<{ data: string }>(),
+    env.DB.prepare("SELECT data FROM market_context WHERE key = 'drop_stats'").first<{ data: string }>(),
+  ]);
+  const model = sm ? JSON.parse(sm.data) : null, st = ds ? JSON.parse(ds.data) : null;
+  const mm = model?.[market];
+  return json({
+    market, trainedAt: model?.trainedAt ?? null,
+    items: rows.results.map((r) => ({ symbol: r.symbol, name: r.name, price: r.price, action: r.action, at: r.generated_at, swing: r.swing ? JSON.parse(r.swing) : null })),
+    test: mm ? Object.fromEntries(Object.entries<any>(mm.h).map(([k, v]) => [k, v.test])) : null,
+    live: st?.swingLive?.[market] ?? null,
+  });
+});
+
 // Tren jangka pendek (±1 & ±3 jam) per aset + perbandingan jujur analisa naik vs turun (uji mesin & live).
 route('GET', '/api/trend', async (req, env, ctx) => {
   const market = parseMarket(new URL(req.url).searchParams.get('market'));
@@ -689,6 +708,13 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     marketOnline: mk ? online.get(mk) ?? null : null,
     iq: { live: liveTrend(outs.results.map((o) => o.ok)) },
     timeline: { minute, hour, day, week, month },
+    ...(await (async () => {
+      // Grafik kecerdasan (deret per latihan) + perpustakaan strategi + trading harian/mingguan/bulanan.
+      const rows = (await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('iq_series','market_methods','swing','drop_stats')").all<{ key: string; data: string }>()).results;
+      const g = (k: string) => { const r = rows.find((x) => x.key === k); try { return r ? JSON.parse(r.data) : null; } catch { return null; } };
+      const sw = g('swing'), ds = g('drop_stats');
+      return { iqSeries: (g('iq_series') ?? []).slice(-720), strategies: g('market_methods'), swing: sw ? { trainedAt: sw.trainedAt, IDX: sw.IDX ? { h: Object.fromEntries(Object.entries<any>(sw.IDX.h).map(([k, v]) => [k, v.test])) } : null, US: sw.US ? { h: Object.fromEntries(Object.entries<any>(sw.US.h).map(([k, v]) => [k, v.test])) } : null, CRYPTO: sw.CRYPTO ? { h: Object.fromEntries(Object.entries<any>(sw.CRYPTO.h).map(([k, v]) => [k, v.test])) } : null } : null, swingLive: ds?.swingLive ?? null };
+    })()),
     ml: mlSummary,
     changes: changes.results,
     profiles,

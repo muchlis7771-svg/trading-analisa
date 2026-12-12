@@ -107,7 +107,7 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
     let stored = 0;
     // Simpan keadaan lama dulu, supaya setiap parameter yang bertambah/berkurang/berubah tercatat (sebelum → sesudah).
     const prevW = new Map((await env.DB.prepare('SELECT symbol, weights, accepted FROM learned_weights').all<any>()).results.map((r) => [r.symbol, { weights: JSON.parse(r.weights || '{}'), accepted: r.accepted }]));
-    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series','ml_summary','downside','short_trend')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
+    const ctx = new Map((await env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','entry_filters','strict_rules','symbol_methods','iq_series','ml_summary','downside','short_trend','swing','market_methods')").all<any>()).results.map((r) => [r.key, JSON.parse(r.data)]));
     const changes: Change[] = [];
     const logRuns = !m.lastRunLog || nowSec() - m.lastRunLog >= 55 * 60;
     if (logRuns) m.lastRunLog = nowSec();
@@ -239,6 +239,43 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
       }
       stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('short_trend', ?, ?)").bind(JSON.stringify(tOut), nowSec()));
     }
+    if (j.swing && typeof j.swing === 'object') {
+      const nm = (v: any) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : 0);
+      const ss = (x: any) => ({ n: nm(x?.n), pUp: nm(x?.pUp), avg: nm(x?.avg), q25: nm(x?.q25), q75: nm(x?.q75) });
+      const sOut: any = { trainedAt: j.trainedAt }, prevS = ctx.get('swing') ?? {};
+      for (const m of ['IDX', 'US', 'CRYPTO']) {
+        const x = j.swing[m];
+        if (!x || typeof x !== 'object') continue;
+        const h: any = {};
+        for (const hn of ['harian', 'mingguan', 'bulanan']) {
+          const v = x.h?.[hn];
+          if (!v) continue;
+          const keys: any = {};
+          for (const [k, kv] of Object.entries<any>(v.keys ?? {})) if (/^(naik|turun)\|[+-]\|(rendah|sedang|tinggi)$/.test(k)) keys[k] = { train: ss(kv.train), test: ss(kv.test), call: ['naik', 'turun'].includes(kv.call) ? kv.call : 'netral', testAcc: nm(kv.testAcc), trusted: !!kv.trusted };
+          h[hn] = { keys, test: { calls: nm(v.test?.calls), acc: nm(v.test?.acc), base: nm(v.test?.base), coverage: nm(v.test?.coverage), avgNaik: nm(v.test?.avgNaik) } };
+          const a = prevS[m]?.h?.[hn]?.test?.acc, b = h[hn].test.acc;
+          if (a == null || Math.abs(a - b) >= 1) changes.push({ scope: m, kind: 'swing', title: `Trading ${hn} ${m}: ketepatan uji ${a == null ? 'pertama' : b > a ? 'naik' : 'turun'}`, before: a == null ? '(belum ada)' : `${a}%`, after: `${b}%`, result: `${h[hn].test.calls} panggilan di data uji, patokan selalu-naik ${h[hn].test.base}%, cakupan ${h[hn].test.coverage}%` });
+        }
+        sOut[m] = { trained: nm(x.trained), h };
+      }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('swing', ?, ?)").bind(JSON.stringify(sOut), nowSec()));
+    }
+    if (j.methods && typeof j.methods === 'object') {
+      // Gabungan metode per pasar (termasuk strategi terkenal dari luar): dipakai live hanya bila lolos uji data baru.
+      const mm: any = { trainedAt: j.trainedAt }, prevM = ctx.get('market_methods') ?? {};
+      for (const m of ['IDX', 'US', 'CRYPTO']) {
+        const v = j.methods[m];
+        if (!v) continue;
+        const ids = (v.ids ?? []).filter((x: any) => METHOD_IDS.includes(x));
+        const st = (x: any) => (x ? { trades: Number(x.trades) || 0, winRate: Number(x.winRate) || 0, exp: Number(x.exp) || 0 } : null);
+        const per: any = {};
+        for (const [id, r] of Object.entries<any>(v.per ?? {})) if (METHOD_IDS.includes(id as any)) per[id] = { train: st(r.train), test: st(r.test) };
+        mm[m] = { accepted: !!v.accepted && ids.length > 0, ids, votes: Math.max(1, Number(v.votes) || 1), test: st(v.test), per };
+        const a = prevM[m], sig = (x: any) => (x?.accepted ? x.ids.join('+') + ' (' + x.votes + ' suara)' : '(tidak ada)');
+        if (sig(a) !== sig(mm[m])) changes.push({ scope: m, kind: 'metode', title: mm[m].accepted ? `Gabungan strategi ${m} lolos uji & dipakai` : `Gabungan strategi ${m}: tidak ada yang lolos`, before: sig(a), after: sig(mm[m]), result: mm[m].test ? `uji ${mm[m].test.trades}x menang ${mm[m].test.winRate}%, ${mm[m].test.exp}%/transaksi` : '' });
+      }
+      stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('market_methods', ?, ?)").bind(JSON.stringify(mm), nowSec()));
+    }
     const sr = cleanStrictRules(j.strictRules);
     if (sr) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('strict_rules', ?, ?)").bind(JSON.stringify({ ...sr, trainedAt: j.trainedAt }), nowSec()));
     changes.push(...marketChanges(
@@ -256,6 +293,8 @@ export async function syncLearning(env: Env): Promise<{ fetched: boolean; stored
         for (const k of ['ALL', mk]) { agg[k].s += w; agg[k].n++; }
       }
       const point: any = { at: j.trainedAt };
+      // Ketepatan uji trading harian/mingguan/bulanan per pasar (untuk grafik kecerdasan).
+      if (j.swing && typeof j.swing === 'object') { point.swing = {}; for (const m of ['IDX', 'US', 'CRYPTO']) { const h = j.swing[m]?.h; if (h) point.swing[m] = { harian: Number(h.harian?.test?.acc) || null, mingguan: Number(h.mingguan?.test?.acc) || null, bulanan: Number(h.bulanan?.test?.acc) || null }; } }
       for (const k of Object.keys(agg)) point[k] = agg[k].n ? { iq: Math.round((agg[k].s / agg[k].n) * 10) / 10, runs: agg[k].n } : null;
       let old: any[] = Array.isArray(ctx.get('iq_series')) ? ctx.get('iq_series') : [];
       if (!old.length) {

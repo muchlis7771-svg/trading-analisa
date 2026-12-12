@@ -16,6 +16,7 @@ import { searchSymbol } from '../src/analysis/persymbol.ts';
 import { trainMarket } from '../src/analysis/ml.ts';
 import { trainDownside } from '../src/analysis/downside.ts';
 import { trainShortTrend } from '../src/analysis/shorttrend.ts';
+import { trainSwing } from '../src/analysis/swing.ts';
 import { METHOD_IDS, stat, testEnsemble, testMethod, type MethodId, type MTrade } from '../src/analysis/methods.ts';
 import { targetStats } from '../src/analysis/targets.ts';
 import { exchangeSlot, WEEKDAYS } from '../src/analysis/today.ts';
@@ -308,7 +309,17 @@ for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
     for (const h of r.horizons) console.log(`SETEL TREN ${m} ${h * 15} menit: uji naik lanjut ${r.compare[h].naik.cont}% (${r.compare[h].naik.n}x, rata ${r.compare[h].naik.avg}%) | turun lanjut ${r.compare[h].turun.cont}% (${r.compare[h].turun.n}x, rata ${r.compare[h].turun.avg}%) | dipercaya: ${Object.entries<any>(r.keys[h]).filter(([, v]) => v.trusted).map(([k]) => k).join(',') || '-'}`);
   } catch (e) { console.error('tren', m, String(e)); }
 }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), shortTrend, downside, ml, results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
+// Trading harian / mingguan / bulanan (grafik harian), terpisah dari sinyal live.
+const swing: any = {};
+for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
+  try {
+    const r = trainSwing(downPool[m].daily, m);
+    if (!r) continue;
+    swing[m] = r;
+    for (const [h, v] of Object.entries<any>(r.h)) console.log(`SETEL SWING ${m} ${h}: uji ${v.test.calls} panggilan, tepat ${v.test.acc}% (patokan selalu-naik ${v.test.base}%), cakupan ${v.test.coverage}%, rata naik ${v.test.avgNaik}% | dipercaya: ${Object.entries<any>(v.keys).filter(([, k]) => k.trusted).map(([k, x]) => `${k}=${x.call} ${x.testAcc}%`).join(', ') || '-'}`);
+  } catch (e) { console.error('swing', m, String(e)); }
+}
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), swing, shortTrend, downside, ml, results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);

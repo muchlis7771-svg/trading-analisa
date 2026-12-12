@@ -476,14 +476,14 @@ test('pelacak penurunan: deteksi, urutkan penyebab, belajar dari sesudahnya', ()
 });
 
 import { character, searchSymbol } from '../src/analysis/persymbol.ts';
-test('algoritma per saham: sifat aset & pilih dari data latih, uji sekali di data baru', () => {
+test('algoritma per saham: sifat aset & pilih dari data latih, uji sekali di data baru', async () => {
   let p = 100; const bars: any[] = [];
   for (let i = 0; i < 1500; i++) { const o = p; p = p * (1 + (i % 2 ? 0.012 : -0.011)); bars.push({ ts: 1_700_000_000 + i * 900, open: o, high: Math.max(o, p) * 1.002, low: Math.min(o, p) * 0.998, close: p, volume: 1000 }); }
   const daily = Array.from({ length: 120 }, (_, i) => ({ ts: 1_690_000_000 + i * 86400, open: 100, high: 104, low: 96, close: i % 2 ? 103 : 97, volume: 1 }));
   const ch = character(bars, daily);
   assert.ok(ch.autocorr < -0.5 && ch.label.includes('memantul'));
   const r = searchSymbol(bars, daily, 'CRYPTO');
-  assert.ok(r.tried === 24 && typeof r.accepted === 'boolean' && r.why.length > 0);
+  assert.ok(r.tried === (await import('../src/analysis/methods.ts')).METHOD_IDS.length * 4 && typeof r.accepted === 'boolean' && r.why.length > 0);
   assert.equal(searchSymbol(bars.slice(0, 100), daily, 'CRYPTO').why, 'data 15 menit belum cukup');
 });
 
@@ -545,4 +545,25 @@ test('tren pendek: naik & turun dinilai sama, keadaan teruji hanya bila lolos la
   assert.ok(m.compare['4'].naik.cont > 50 && m.compare['4'].turun.cont > 50);
   const now = shortTrendNow(mk().slice(0, 50), m);
   assert.ok(now && ['naik', 'turun', 'datar'].includes(now.dir));
+});
+
+test('swing harian/mingguan/bulanan: dilatih & diuji, live hanya sebut arah bila teruji', async () => {
+  const { trainSwing, swingNow } = await import('../src/analysis/swing.ts');
+  let seed = 11; const rnd = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+  const mk = () => { const out: Bar[] = []; let p = 100; for (let i = 0; i < 2000; i++) { const o = p; p = p * (1 + 0.0008 + (rnd() - 0.5) * 0.03); out.push({ ts: 1.5e9 + i * 86400, open: o, high: Math.max(o, p) * 1.01, low: Math.min(o, p) * 0.99, close: p, volume: 1 }); } return out; };
+  const a = mk(), m = trainSwing([a, mk(), mk()], 'US')!;
+  assert.ok(m && m.h.harian && m.h.mingguan && m.h.bulanan);
+  for (const h of Object.values(m.h)) for (const k of Object.values(h.keys)) if (k.trusted) assert.ok(k.call !== 'netral' && k.testAcc > 52);
+  const now = swingNow(a.slice(-300), a[a.length - 1].close, m)!;
+  for (const h of ['harian', 'mingguan', 'bulanan'] as const) if (now[h] && !now[h]!.trusted) assert.equal(now[h]!.dir, 'netral');
+});
+
+test('strategi luar: semua metode terdaftar bisa dihitung tanpa error', async () => {
+  const { METHOD_IDS, testMethod } = await import('../src/analysis/methods.ts');
+  const bars: Bar[] = []; let p = 100;
+  for (let i = 0; i < 800; i++) { const o = p; p = p * (1 + Math.sin(i / 15) * 0.006); bars.push({ ts: 1.7e9 + i * 900, open: o, high: Math.max(o, p) * 1.003, low: Math.min(o, p) * 0.997, close: p, volume: 1000 + (i % 9) * 300 }); }
+  assert.ok(METHOD_IDS.length >= 14);
+  let fired = 0;
+  for (const id of METHOD_IDS) { const t = testMethod(id, bars, 'US'); for (const x of t) assert.ok(Number.isFinite(x.pnl)); fired += t.length ? 1 : 0; }
+  assert.ok(fired >= 6, `hanya ${fired} metode menyala`);
 });

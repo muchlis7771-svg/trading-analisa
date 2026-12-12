@@ -78,7 +78,7 @@ function renderNav() {
   }
   nav.innerHTML =
     link('#/', 'Dashboard') +
-    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') + link('#/cuan', 'Cuan 2–5%') + link('#/tren', 'Tren pendek') : '') +
+    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') + link('#/cuan', 'Cuan 2–5%') + link('#/tren', 'Tren pendek') + link('#/swing', 'Harian–Bulanan') : '') +
     link('#/akurasi', 'Akurasi') +
     link('#/panduan', 'Panduan') +
     (isAdmin() ? link('#/evolusi', 'Perkembangan') : '') +
@@ -103,6 +103,7 @@ const routes = [
   [/^#\/scanner$/, viewScanner],
   [/^#\/cuan$/, viewCuan],
   [/^#\/tren$/, viewTrend],
+  [/^#\/swing$/, viewSwing],
   [/^#\/evolusi$/, viewEvolution],
   [/^#\/akurasi$/, viewAccuracy],
   [/^#\/panduan$/, viewGuide],
@@ -424,11 +425,58 @@ async function renderDrops(el, q, showSym, openDefault) {
   if (d.market === 'CRYPTO') cryptoWords(el, true);
 }
 
+// Grafik garis kecerdasan dari waktu ke waktu (SVG sederhana, tanpa pustaka luar).
+function lineChart(lines, opt = {}) {
+  const W = 340, H = 170, P = { l: 30, r: 8, t: 10, b: 22 };
+  const pts = lines.flatMap((l) => l.pts);
+  if (pts.length < 2) return '<p class="small muted">Belum cukup titik untuk grafik. Titik bertambah tiap jam saat mesin berlatih.</p>';
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs) || x0 + 1;
+  let y0 = Math.floor(Math.min(...ys) - 2), y1 = Math.ceil(Math.max(...ys) + 2);
+  if (opt.ref != null) { y0 = Math.min(y0, opt.ref - 2); y1 = Math.max(y1, opt.ref + 2); }
+  const X = (x) => P.l + ((x - x0) / (x1 - x0 || 1)) * (W - P.l - P.r), Y = (y) => H - P.b - ((y - y0) / (y1 - y0 || 1)) * (H - P.t - P.b);
+  const grid = [y0, (y0 + y1) / 2, y1].map((v) => `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#1f2937"/><text x="2" y="${Y(v) + 3}" font-size="9" fill="#9ca3af">${Math.round(v)}%</text>`).join('');
+  const ref = opt.ref != null ? `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(opt.ref)}" y2="${Y(opt.ref)}" stroke="#6b7280" stroke-dasharray="3 3"/><text x="${W - P.r - 2}" y="${Y(opt.ref) - 3}" font-size="9" text-anchor="end" fill="#9ca3af">${esc(opt.refLabel || '')}</text>` : '';
+  const dt = (x) => new Date(x).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const paths = lines.filter((l) => l.pts.length).map((l) => `<polyline fill="none" stroke="${l.color}" stroke-width="2" points="${l.pts.map((p) => `${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(' ')}"/><circle cx="${X(l.pts[l.pts.length - 1].x)}" cy="${Y(l.pts[l.pts.length - 1].y)}" r="3" fill="${l.color}"/>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:640px;height:auto">${grid}${ref}${paths}<text x="${P.l}" y="${H - 6}" font-size="9" fill="#9ca3af">${esc(dt(x0))}</text><text x="${W - P.r}" y="${H - 6}" font-size="9" text-anchor="end" fill="#9ca3af">${esc(dt(x1))}</text></svg>
+    <div class="small">${lines.filter((l) => l.pts.length).map((l) => `<span style="color:${l.color}">● ${esc(l.name)} ${fmt(l.pts[l.pts.length - 1].y, 1)}%</span>`).join(' &nbsp; ')}</div>`;
+}
+const smoothPts = (pts, a = 0.3) => { let e = null; return pts.map((p) => ({ x: p.x, y: (e = e == null ? p.y : e + a * (p.y - e)) })); };
+const IQ_COL = { ALL: '#a855f7', IDX: '#ef4444', US: '#3b82f6', CRYPTO: '#f59e0b' };
+function iqChartHtml(d) {
+  const ser = d.iqSeries || [];
+  const mk = evoMarket === 'SEMUA' ? ['ALL', 'IDX', 'US', 'CRYPTO'] : [evoMarket];
+  const lines = mk.map((k) => ({ name: k === 'ALL' ? 'Semua' : MARKET_TAB[k] ?? k, color: IQ_COL[k], pts: smoothPts(ser.filter((p) => p[k]?.iq != null).map((p) => ({ x: Date.parse(p.at), y: p[k].iq }))) }));
+  const swM = evoMarket === 'SEMUA' ? 'IDX' : evoMarket;
+  const swCol = { harian: '#22c55e', mingguan: '#3b82f6', bulanan: '#a855f7' };
+  const swLines = ['harian', 'mingguan', 'bulanan'].map((h) => ({ name: h, color: swCol[h], pts: ser.filter((p) => p.swing?.[swM]?.[h] != null).map((p) => ({ x: Date.parse(p.at), y: p.swing[swM][h] })) }));
+  const sl = d.swingLive?.[swM] || {};
+  return `<details class="card" data-open="sec|iqchart" ${evoOpen.has('sec|iqchart') ? 'open' : ''}><summary style="cursor:pointer"><b>📈 Grafik kecerdasan JTRADING</b> <span class="muted small">ketuk untuk tampilkan</span></summary>
+    <p class="small muted">% menang di data uji baru memakai algoritma aktif, per latihan (dihaluskan). Naik = mesin makin pintar di data terbaru.</p>${lineChart(lines, { ref: 50, refLabel: '50%' })}
+    <h3 style="margin-bottom:4px">📅 Harian / mingguan / bulanan (${esc(MARKET_TAB[swM] ?? swM)}): ketepatan arah di uji</h3>${lineChart(swLines, { ref: 50, refLabel: '50%' })}
+    <p class="small">Live: ${['harian', 'mingguan', 'bulanan'].map((h) => `${h} ${sl[h]?.calls ? `<b>${fmt(sl[h].acc, 1)}%</b> (${sl[h].calls}x)` : sl[h]?.n ? `semua ${fmt(sl[h].all, 1)}% (${sl[h].n}x)` : '<span class="muted">menunggu</span>'}`).join(' · ')}</p></details>`;
+}
+function stratHtml(d) {
+  const S = d.strategies;
+  if (!S) return '';
+  const mk = evoMarket === 'SEMUA' ? ['IDX', 'US', 'CRYPTO'] : [evoMarket];
+  const body = mk.filter((m) => S[m]).map((m) => {
+    const x = S[m], per = Object.entries(x.per || {}).sort((a, b) => (b[1].test?.exp ?? -9) - (a[1].test?.exp ?? -9));
+    return `<h3 style="margin-bottom:4px">${esc(MARKET_TAB[m] ?? m)}: ${x.accepted ? `<span class="up">✅ dipakai: ${esc(x.ids.join(' + '))} (${x.votes} suara)</span>` : '<span class="muted">belum ada gabungan yang lolos uji</span>'}</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th>Strategi</th><th>Latih</th><th>Uji data baru</th></tr></thead><tbody>${per.map(([id, v]) => `<tr><td>${esc(METHOD_LABEL[id] || id)}${METHOD_SRC[id] ? `<div class="small muted">${esc(METHOD_SRC[id])}</div>` : ''}</td><td class="small">${v.train ? `${v.train.trades}x, ${fmt(v.train.winRate, 1)}%, <span class="${v.train.exp > 0 ? 'up' : 'down'}">${sgn(v.train.exp)}</span>` : '–'}</td><td class="small">${v.test ? `${v.test.trades}x, ${fmt(v.test.winRate, 1)}%, <b class="${v.test.exp > 0 ? 'up' : 'down'}">${sgn(v.test.exp)}</b>` : '–'}</td></tr>`).join('')}</tbody></table></div>`;
+  }).join('');
+  return `<details class="card" data-open="sec|strat" ${evoOpen.has('sec|strat') ? 'open' : ''}><summary style="cursor:pointer"><b>📚 Perpustakaan strategi (termasuk dari luar)</b> <span class="muted small">diuji ulang terus-menerus · ketuk untuk tampilkan</span></summary>
+    <p class="small muted">Strategi terkenal dari trader/analis luar ditulis ulang dari rumus publiknya, lalu diuji otomatis tiap latihan di data 15 menit (tunda data, biaya, stop/target ATR). Angka = transaksi, % menang, rata-rata per transaksi setelah biaya. Strategi hanya dipakai live bila untung di data latih <b>dan</b> data uji baru (juara vs penantang). Juga dicoba per saham/koin di "Algoritma khusus".</p>${body}</details>`;
+}
+const METHOD_LABEL = { rsi_bounce: 'Pantulan RSI jenuh jual', bb_revert: 'Kembali dari Bollinger bawah', breakout: 'Breakout 20 bar + volume', ema_pullback: 'Koreksi ke EMA20', gap_fill: 'Pantulan setelah turun tajam', momentum3: 'Momentum 3 candle hijau', turtle: 'Turtle (tembus tertinggi 55 bar)', supertrend: 'Supertrend berbalik naik', ichimoku: 'Ichimoku Tenkan/Kijun di atas awan', keltner: 'Tembus Keltner atas', williams_r: 'Williams %R keluar jenuh jual', connors_rsi2: 'Connors RSI-2 < 10', macd_cross: 'MACD potong ke atas di bawah nol', golden_cross: 'Golden cross EMA9/EMA21' };
+const METHOD_SRC = { turtle: 'Richard Dennis & William Eckhardt', supertrend: 'Olivier Seban', ichimoku: 'Goichi Hosoda', keltner: 'Chester Keltner / Linda Raschke', williams_r: 'Larry Williams', connors_rsi2: 'Larry Connors', macd_cross: 'Gerald Appel', golden_cross: 'klasik' };
+
 // ===== Hasil belajar & perkembangan algoritma (khusus headadmin) =====
 let evoMarket = localStorage.getItem('jt_m_evo') || 'SEMUA', evoTl = localStorage.getItem('jt_evo_tl') || 'hour', evoTimer = 0;
 const EVO_TL = { minute: 'Menit', hour: 'Jam', day: 'Hari', week: 'Minggu', month: 'Bulan' };
 const EVO_SPAN = { minute: '60 menit', hour: '48 jam', day: '30 hari', week: '12 minggu', month: '12 bulan' };
-const EVO_KIND = { tren: '⏱️ Tren pendek', turun: '📉 Tren turun', ml: '🤖 Machine learning', metode: '🔑 Algoritma khusus', bayangan: '👻 Bayangan', latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
+const EVO_KIND = { swing: '📅 Harian–bulanan', tren: '⏱️ Tren pendek', turun: '📉 Tren turun', ml: '🤖 Machine learning', metode: '🔑 Algoritma khusus', bayangan: '👻 Bayangan', latihan: '🏋️ Latihan', bobot: '⚖️ Bobot', live: '⚡ Live', 'stop/target': '🎯 Stop/target', filter: '🚦 Filter', 'mode ketat': '🛡️ Mode Ketat' };
 function evoKey(k, tl) {
   if (tl === 'minute' || tl === 'hour') {
     const d = new Date(k.replace(' ', 'T') + (tl === 'hour' ? ':00' : '') + 'Z');
@@ -543,7 +591,7 @@ async function viewEvolution() {
     const keptN = d.profiles.filter((p) => p.kept).length;
     const spN = d.profiles.filter((p) => p.special?.accepted).length;
     const mlTxt = d.ml ? ['IDX', 'US', 'CRYPTO'].filter((m) => d.ml[m]).map((m) => `${m}: ${d.ml[m].chosen ? '<span class="up">' + esc(ML_NAMES[d.ml[m].chosen]) + '</span>' : 'belum lolos'}`).join(' · ') : 'menunggu latihan';
-    box.innerHTML = `<details class="card" data-open="sec|nexus" style="border:1px solid #a855f7"><summary style="cursor:pointer"><b>🧬 Algoritma aktif: JT-NEXUS</b> <span class="muted small">gabungan 15 lapisan · ketuk untuk tampilkan</span></summary>
+    box.innerHTML = `<details class="card" data-open="sec|nexus" style="border:1px solid #a855f7"><summary style="cursor:pointer"><b>🧬 Algoritma aktif: JT-NEXUS</b> <span class="muted small">gabungan 17 lapisan · ketuk untuk tampilkan</span></summary>
       <p class="small">JT-NEXUS adalah nama gabungan semua algoritma JTRADING. Semuanya berjalan di server <b>walau HP dan halaman tidak dibuka</b>: analisa harga tiap menit (kripto 24 jam), latihan ulang terus-menerus (±6–15 menit sekali), dan belajar langsung dari setiap sinyal live yang selesai. Lapisan yang belum lolos uji tetap belajar, tapi tidak dipakai untuk menyarankan beli.</p>
       <ol class="small">
         <li><b>Skor 17 faktor</b> (tren, RSI, MACD, volume, candlestick, akumulasi/distribusi, asing, berita, konteks pasar…) dengan bobot khusus tiap aset: ${d.profiles.filter((p) => p.accepted).length} aset memakai bobot hasil belajar.</li>
@@ -560,14 +608,17 @@ async function viewEvolution() {
         <li><b>Pelacak penyebab penurunan</b> + peringatan BELI dari penyebab yang terbukti berlanjut.</li>
         <li><b>Pembelajar tren turun</b>: saat harga turun, perkiraan turun lagi berapa % dan kapan titik terendahnya (dalam hari & beberapa hari), diuji di data baru dan dinilai live.</li>
         <li><b>Tren jangka pendek</b> ±1 & ±3 jam: naik dan turun dinilai dengan cara yang sama, live dan di data uji.</li>
+        <li><b>Trading harian, mingguan, bulanan</b> dari grafik harian, dinilai live saat jangka waktunya habis.</li>
+        <li><b>Perpustakaan strategi terkenal dari luar</b> (Turtle, Supertrend, Ichimoku, Keltner, Williams %R, Connors RSI-2, MACD, golden cross) diuji terus; dipakai hanya bila lolos.</li>
         <li><b>Juara vs penantang</b>: algoritma aktif hanya diganti bila penantangnya terbukti lebih baik di data uji terbaru.</li>
       </ol>
       <p class="small warn">Jujur: berkembang terus tidak sama dengan pasti untung. Angka di halaman ini adalah hasil nyata, termasuk yang masih rugi.</p></details>
+      ${iqChartHtml(d)}${stratHtml(d)}
       <div class="card" style="border:1px solid var(--accent, #3b82f6)"><h2 style="margin-top:0">🧠 Perubahan kecerdasan mesin</h2>
       <div class="grid g4">
         <div class="stat"><span class="muted small">Kecerdasan mesin (uji, ${EVO_TL[evoTl].toLowerCase()} terakhir)</span><b data-k="evo|iq|${evoMarket}" data-v="${iqNow?.iq ?? ''}">${iqNow ? fmt(iqNow.iq, 1) + '%' : '–'}</b><span class="small">${dChip('iqd|' + evoMarket + '|' + evoTl, iqDelta)} <span class="muted">vs ${EVO_TL[evoTl].toLowerCase()} sebelumnya</span></span></div>
         <div class="stat"><span class="muted small">Kecerdasan live (arah benar)</span><b data-k="evo|lv|${evoMarket}" data-v="${L.now ?? ''}">${L.now != null ? fmt(L.now, 1) + '%' : '–'}</b><span class="small">${dChip('lvd|' + evoMarket, L.delta)} <span class="muted">${L.prev != null ? `vs sebelum ${L.window} sinyal terakhir · nyata ${fmt(L.raw, 1)}%` : 'butuh ≥2 sinyal selesai'}</span></span></div>
-        <div class="stat"><span class="muted small">Aset makin pintar sejak latihan lalu</span><b class="up" data-k="evo|upn|${evoMarket}" data-v="${upN}">${upN} ▲</b><span class="small muted">menurun: <span class="down">${dnN} ▼</span> · stabil: ${stN}${keptN ? ` · 🛡️ juara dipertahankan: ${keptN}` : ''}</span><span class="small muted">Turun di sini = data pasar baru lebih sulit, bukan mesin lupa. Algoritma aktif hanya diganti bila penantang terbukti lebih baik.</span></div>
+        <div class="stat"><span class="muted small">Aset makin pintar sejak latihan lalu</span><b class="up" data-k="evo|upn|${evoMarket}" data-v="${upN}">${upN} ▲</b><span class="small muted">menurun: <span class="down">${dnN} ▼</span> · stabil: ${stN}${keptN ? ` · 🛡️ juara dipertahankan: ${keptN}` : ''}</span><br><span class="small muted">Turun di sini = data pasar baru lebih sulit, bukan mesin lupa. Algoritma aktif hanya diganti bila penantang terbukti lebih baik.</span></div>
         <div class="stat"><span class="muted small">Aset dengan algoritma sendiri</span><b data-k="evo|sp" data-v="${d.now.specialized}">${d.now.specialized} / ${d.now.symbols}</b><span class="small muted">bobot khusus atau belajar live</span></div>
       </div><p class="small muted" style="margin:6px 0 0">Kecerdasan mesin = % transaksi menang di data uji baru, memakai algoritma yang sedang aktif tiap aset. ▲ hijau = naik, ▼ merah = turun (dalam poin persen). Semua angka dihaluskan (rata-rata bergerak + rata-rata Bayes) agar 1–2 hasil tidak membuatnya naik/turun tajam; tetap jujur, tidak dipaksa naik. 50% live = setara lempar koin.</p></div>
       <div class="grid g4">
@@ -601,6 +652,45 @@ async function viewEvolution() {
   };
   await draw();
   evoTimer = setInterval(() => { if (!document.getElementById('evo')) return clearInterval(evoTimer); if (!document.hidden) draw(); }, 30000);
+}
+
+// ===== Trading harian / mingguan / bulanan (grafik harian, terpisah dari sinyal live) =====
+let swMarket = localStorage.getItem('jt_m_sw') || 'IDX', swTimer = 0;
+const SW_H = [['harian', 'Harian (besok)'], ['mingguan', 'Mingguan (5 hari bursa)'], ['bulanan', 'Bulanan (±21 hari bursa)']];
+async function viewSwing() {
+  clearInterval(swTimer);
+  const markets = [has('signals_idx') && 'IDX', has('signals_global') && 'US', has('signals_crypto') && 'CRYPTO'].filter(Boolean);
+  if (!markets.length) return viewNoLicense();
+  if (!markets.includes(swMarket)) swMarket = markets[0];
+  $app.innerHTML = `<h1>📅 Trading harian, mingguan, bulanan</h1>
+    <div class="tabs">${markets.map((m) => `<button class="${m === swMarket ? '' : 'ghost'}" data-sm="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
+    <div id="swing"><p class="muted">Menghitung…</p></div>`;
+  $app.querySelectorAll('[data-sm]').forEach((b) => (b.onclick = () => { swMarket = b.dataset.sm; localStorage.setItem('jt_m_sw', swMarket); viewSwing(); }));
+  const draw = async () => {
+    const box = document.getElementById('swing');
+    if (!box) return clearInterval(swTimer);
+    const r = await api('/swing?market=' + swMarket).catch((e) => ({ error: e.message }));
+    if (r.error) return (box.innerHTML = `<p class="muted">Gagal memuat: ${esc(r.error)}</p>`);
+    const isC = swMarket === 'CRYPTO', T = r.test || {}, L = r.live || {};
+    const tiles = SW_H.map(([k, lab]) => {
+      const t = T[k], l = L[k];
+      return `<div class="stat"><span class="muted small">${lab}</span><b data-k="sw|${swMarket}|${k}" data-v="${t?.acc ?? ''}" class="${t && t.calls ? (t.acc > 52 ? 'up' : 'down') : ''}">${t && t.calls ? fmt(t.acc, 1) + '%' : '–'}</b>
+        <span class="small muted">${t && t.calls ? `tepat di uji (${t.calls}x, selalu-naik ${fmt(t.base, 1)}%)` : 'belum ada keadaan lolos uji'}</span>
+        <span class="small">Live: ${l && l.calls ? `<b>${fmt(l.acc, 1)}%</b> tepat (${l.calls}x)` : l && l.n ? `semua analisa ${fmt(l.all, 1)}% (${l.n}x), belum ada arah teruji` : '<span class="muted">menunggu jangka waktunya habis</span>'}</span></div>`;
+    }).join('');
+    const cell = (c) => !c ? '<td class="muted">–</td>' : `<td>${c.dir === 'naik' ? '<b class="up">▲ NAIK</b>' : c.dir === 'turun' ? '<b class="down">▼ TURUN</b>' : '<span class="muted">◆ netral</span>'}<div class="small muted">peluang naik ${fmt(c.p, 1)}% · rata ${sgn(c.avg)}</div>${c.dir === 'naik' ? `<div class="small">target ${fmt(c.target)} · stop ${fmt(c.stop)}</div>` : c.dir === 'turun' ? '<div class="small" style="color:#f59e0b">hindari beli / pertimbangkan jual</div>' : ''}${c.trusted ? `<div class="small up">✅ teruji ${fmt(c.testAcc, 1)}%</div>` : ''}</td>`;
+    const items = r.items.filter((x) => x.swing).sort((a, b) => (b.swing.mingguan?.p ?? 0) - (a.swing.mingguan?.p ?? 0));
+    box.innerHTML = `<div class="card"><h2 style="margin-top:0">🎯 Ketepatan analisa</h2><div class="grid g3">${tiles}</div>
+      <p class="small muted">Dihitung dari grafik harian (tren EMA20/EMA50, momentum 20 hari, RSI), dipelajari dari riwayat bertahun-tahun dan diuji di 40% data terakhir yang belum dilihat mesin. Arah NAIK/TURUN hanya ditampilkan bila keadaan itu tepat &gt;52% di latih <b>dan</b> uji; selain itu "netral". Setiap hari analisanya dicatat, lalu dinilai live saat jangka waktunya habis (besok, minggu depan, bulan depan). Fitur ini terpisah: tidak mengubah sinyal BELI/TUNGGU live.</p></div>
+      <div class="card"><div style="overflow-x:auto"><table><thead><tr><th>Aset</th><th>Harga</th>${SW_H.map(([, l]) => `<th>${l.split(' ')[0]}</th>`).join('')}</tr></thead><tbody>
+      ${items.map((x) => `<tr><td><a href="#/stock/${encodeURIComponent(x.symbol)}"><b>${esc(x.symbol)}</b></a><div class="muted small">${esc(x.name || '')}</div></td><td data-k="sw|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>${SW_H.map(([k]) => cell(x.swing[k])).join('')}</tr>`).join('') || '<tr><td colspan="5" class="muted">Belum ada data. Muncul setelah latihan mesin berikutnya (±6–15 menit) dan analisa berikutnya.</td></tr>'}
+      </tbody></table></div>
+      <p class="small warn">Jujur: ketepatan di atas 50% belum tentu untung setelah biaya, dan pasar bisa berubah. Ini alat bantu keputusan, bukan jaminan penghasilan.</p></div>`;
+    applyFlash(box);
+    if (isC) cryptoWords(box, true);
+  };
+  draw();
+  swTimer = setInterval(() => { if (!document.getElementById('swing')) return clearInterval(swTimer); if (!document.hidden) draw(); }, 120000);
 }
 
 // ===== Tren jangka pendek (±1 jam & ±3 jam): naik dan turun dinilai dengan cara yang sama =====
@@ -2311,7 +2401,7 @@ async function renderIntelligence() {
   };
   el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
     <h2 style="margin-top:0">🧠 Skor kecerdasan JTRADING <span class="pill">khusus headadmin</span></h2>
-    <p class="small" style="margin-top:0">Algoritma aktif: <b style="color:#a855f7">🧬 JT-NEXUS</b> (gabungan 15 lapisan, berjalan di server 24 jam walau HP tidak dibuka). <a href="#/evolusi">Lihat perkembangannya ›</a></p>
+    <p class="small" style="margin-top:0">Algoritma aktif: <b style="color:#a855f7">🧬 JT-NEXUS</b> (gabungan 17 lapisan, berjalan di server 24 jam walau HP tidak dibuka). <a href="#/evolusi">Lihat perkembangannya ›</a></p>
     <h3 style="margin:4px 0">🧪 Kecerdasan algoritma yang sudah diuji</h3>
     <p class="small muted" style="margin-top:0">% transaksi menang di data uji baru (belum pernah dilihat mesin saat latihan), memakai algoritma yang sedang aktif di tiap saham/koin. Diuji ulang terus-menerus (±6–15 menit sekali). <span class="up">+ ▲</span> = makin pintar, <span class="down">− ▼</span> = menurun dibanding jam/hari/minggu sebelumnya (dihaluskan, tidak dipaksa naik).</p>
     <div class="grid g4">${tt('ALL', 'Semua pasar')}${tt('IDX', '🇮🇩 Saham Indonesia')}${tt('US', '🇺🇸 Saham AS')}${tt('CRYPTO', '🪙 Kripto')}</div>
