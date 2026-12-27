@@ -1,9 +1,9 @@
-import { analyze, marketOf, PROFILES } from './analysis/signal.ts';
+import { analyze, MAIN_PLAN, marketOf, PROFILES } from './analysis/signal.ts';
 import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached, fetchSpark } from './data/yahoo.ts';
 import { archiveStats } from './archive.ts';
-import { analyzeSymbol, dayProfile, liveRegime, loadOnline, getContext, loadBars, loadForeign, loadModels, loadWeights, marketRegime, marketTestOf, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
+import { analyzeSymbol, dayProfile, liveRegime, loadOnline, getContext, loadBars, loadForeign, loadModels, loadWeights, marketRegime, marketTestAt, marketTestOf, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
 import { runScanner, UNIVERSE } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
@@ -13,7 +13,7 @@ import { shares, type Cause } from './analysis/drop.ts';
 import { gateBuy, isAvoid, MIN_BUY_SCORE, splitStats } from './analysis/orders.ts';
 import { lastRetention, POLICIES, retentionMode, runRetention } from './retention.ts';
 import { contextScore } from './analysis/context.ts';
-import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
+import { audit, body, type Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
 import { breakEven, chanceNow, stateKey, TARGETS } from './analysis/targets.ts';
 import { tgClear, tgLink, tgSaveToken, tgSend, tgStatus, cryptoAlertText } from './telegram.ts';
@@ -473,7 +473,7 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const regime = (() => { try { return liveRegime(JSON.parse(lwRow?.stats || '{}').daily?.currentRegime, context); } catch { return null; } })();
   const tuned = sr ? JSON.parse(sr.data)?.[interval === '15m' ? 'day' : 'hour']?.[s.market] ?? null : null;
   const marketTest = marketTestOf(await loadModels(env), s.market);
-  return json({ marketTest, symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, regimeSwitch: marketRegime(s.market, context), profile: interval === '15m' ? PROFILES.swing : null, dayProfile: interval === '15m' ? await dayProfile(env, s.market) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
+  return json({ marketTest, symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, regimeSwitch: marketRegime(s.market, context), profile: interval === '15m' ? PROFILES[MAIN_PLAN[s.market]] : null, dayProfile: interval === '15m' ? await dayProfile(env, s.market) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------
@@ -644,7 +644,7 @@ route('GET', '/api/learning', async (req, env, ctx) => {
     market: mk,
     testBreakdown: mk ? await (async () => { const c = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>(); try { return c ? JSON.parse(c.data)?.breakdown?.[mk] ?? null : null; } catch { return null; } })() : null,
     minScore: MIN_BUY_SCORE,
-    marketTest: mk ? await (async () => { const M = await loadModels(env), t = marketTestOf(M, mk as Market); return t ? { standard: t, at: Math.floor(Date.parse((M.plan_tests?.[mk]?.swing ? M.plan_tests : M.entry_filters)?.trainedAt ?? '') / 1000) || null } : null; })() : null,
+    marketTest: mk ? await (async () => { const M = await loadModels(env), t = marketTestOf(M, mk as Market); return t ? { standard: t, at: marketTestAt(M, mk as Market) } : null; })() : null,
     regime: mk ? marketRegime(mk as Market, await getContext(env)) : null,
   });
 });

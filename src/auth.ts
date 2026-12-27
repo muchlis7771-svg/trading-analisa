@@ -1,4 +1,4 @@
-import { audit, body, Env, HttpError, json } from './lib/http.ts';
+import { audit, body, type Env, HttpError, json } from './lib/http.ts';
 
 // Catatan: Workers membatasi PBKDF2 maks 100.000 iterasi, dan paket gratis punya
 // batas CPU 10 ms per request. 30.000 iterasi adalah kompromi; angka disimpan di

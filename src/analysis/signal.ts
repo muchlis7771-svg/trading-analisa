@@ -44,8 +44,8 @@ export const BARS_PER_DAY: Record<Market, number> = { IDX: 24, US: 26, CRYPTO: 9
 
 /**
  * Profil horizon trading.
- * - swing: bar 15 menit, horizon 1-5 hari bursa, stop lebih lebar dari intraday (default)
- * - day : bar 15 menit, horizon 5 jam - 1 hari (sekunder)
+ * - swing: bar 15 menit, horizon 1-5 hari bursa, stop lebih lebar dari intraday (utama IDX & kripto, lihat MAIN_PLAN)
+ * - day : bar 15 menit, horizon 5 jam - 1 hari (utama saham AS, sekunder di pasar lain)
  * - hour: bar 5 menit, horizon ±1 jam (target & stop lebih rapat)
  */
 export interface Profile {
@@ -70,6 +70,12 @@ export const PROFILES: Record<'swing' | 'day' | 'hour', Profile> = {
   day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, netRR: 2, maxHold: BARS_PER_DAY, threshold: 35, minAgreement: 65 },
   hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, netRR: 2, maxHold: { IDX: 12, US: 12, CRYPTO: 12 }, threshold: 50, minAgreement: 65 },
 };
+
+/**
+ * Aturan order utama per pasar. Bawaan: swing. Saham AS memakai intraday atas pilihan pemilik (27 Des 2026),
+ * karena hanya di sana intraday untung tipis pada data uji sedangkan swing rugi.
+ */
+export const MAIN_PLAN: Record<Market, 'swing' | 'day'> = { IDX: 'swing', US: 'day', CRYPTO: 'swing' };
 
 /** Perkiraan biaya beli+jual (%) termasuk pajak; IDX ±0,35-0,45% di kebanyakan sekuritas. */
 /** Kripto: perkiraan biaya taker beli+jual di exchange lokal (±0,3%). */

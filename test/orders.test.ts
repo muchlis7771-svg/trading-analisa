@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, idxTick, PROFILES, ROUND_TRIP_FEE_PCT, roundPrice } from '../src/analysis/signal.ts';
+import { analyze, BARS_PER_DAY, idxTick, MAIN_PLAN, PROFILES, ROUND_TRIP_FEE_PCT, roundPrice } from '../src/analysis/signal.ts';
 import { positionSize } from '../src/analysis/strict.ts';
 import { arbPrice, arbRisk, costShare, displaySymbol, gateBuy, isAvoid, MAX_COST_SHARE, MIN_BUY_SCORE, netRewardRisk, regimeSwitch, splitStats, swingLow } from '../src/analysis/orders.ts';
+import { marketTestAt, marketTestOf, resolveOutcomes } from '../src/ingest.ts';
 import { isUpCandidate } from '../src/scanner.ts';
 import type { Bar } from '../src/analysis/indicators.ts';
 
@@ -101,4 +102,30 @@ test('kode koin tampilan & kandidat pemindai', () => {
   assert.equal(displaySymbol('BBCA.JK'), 'BBCA.JK');
   assert.equal(isUpCandidate({ mom30: -0.01, reasons: [] } as any), false);
   assert.equal(isUpCandidate({ mom30: 0.4, reasons: [] } as any), false);
+});
+
+test('gerbang pasar memakai uji aturan utama: intraday untuk saham AS, swing untuk IDX & kripto', () => {
+  assert.deepEqual(MAIN_PLAN, { IDX: 'swing', US: 'day', CRYPTO: 'swing' });
+  const t = (exp: number, trades = 200) => ({ trades, winRate: 40, exp });
+  const models = {
+    plan_tests: { trainedAt: '2026-12-27T00:00:00Z', US: { swing: t(-0.4), day: t(0.16) }, IDX: { swing: t(-0.7), day: t(-0.6) }, CRYPTO: { swing: t(-0.1, 50), day: t(0.5) } },
+    entry_filters: { trainedAt: '2026-12-26T00:00:00Z', CRYPTO: { test: { standard: t(-0.03) } } },
+  };
+  assert.equal(marketTestOf(models, 'US')!.exp, 0.16);
+  assert.equal(marketTestOf(models, 'IDX')!.exp, -0.7);
+  // Uji swing kripto belum cukup banyak: uji lama dipakai, bukan uji intraday yang kebetulan untung.
+  assert.equal(marketTestOf(models, 'CRYPTO')!.exp, -0.03);
+  assert.equal(marketTestAt(models, 'US'), Date.parse('2026-12-27T00:00:00Z') / 1000);
+  assert.equal(marketTestAt(models, 'CRYPTO'), Date.parse('2026-12-26T00:00:00Z') / 1000);
+});
+
+test('sinyal intraday baru berakhir setelah 1 hari bursa dengan cara keluar tetap', () => {
+  const at = Math.floor(Date.now() / 1000) - 10 * 86400;
+  const bars: Bar[] = Array.from({ length: 60 }, (_, k) => ({ ts: at + (k + 1) * 900, open: 100, high: k === 3 ? 102.5 : 100.5, low: 99.5, close: 100, volume: 1 }));
+  const row = (factors: object) => ({ id: 1, generated_at: at, action: 'BUY', entry: 100, target: 106, stop_loss: 98, factors: JSON.stringify(factors) });
+  const [now] = resolveOutcomes([row({ hz: 'day', ex: 'fixed' })], bars, 'US', 'partial');
+  assert.deepEqual([now.outcome, now.exit, now.at], ['expired', 100, bars[BARS_PER_DAY.US - 1].ts]);
+  // Sinyal lama tetap dinilai dengan cara keluar setelan mesin.
+  assert.notEqual(resolveOutcomes([row({ hz: 'day' })], bars, 'US', 'partial')[0].exit, 100);
+  assert.equal(resolveOutcomes([row({ hz: 'swing' })], bars, 'US').length, 0);
 });

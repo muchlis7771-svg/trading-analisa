@@ -1,6 +1,6 @@
 // Menyimpan hasil mesin belajar (dari GitHub Actions harian atau dari browser headadmin).
 import { FACTOR_CATS } from './analysis/signal.ts';
-import { Env, HttpError, nowSec } from './lib/http.ts';
+import { type Env, HttpError, nowSec } from './lib/http.ts';
 import { METHOD_IDS } from './analysis/methods.ts';
 import { MODEL_NAMES, type ModelId } from './analysis/ml.ts';
 const MODEL_IDS = Object.keys(MODEL_NAMES);

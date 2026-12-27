@@ -4,7 +4,7 @@
 // belum diperbarui lebih dulu).
 
 import type { Bar } from './analysis/indicators.ts';
-import { marketOf, PROFILES, type Profile } from './analysis/signal.ts';
+import { MAIN_PLAN, marketOf, PROFILES, type Profile } from './analysis/signal.ts';
 import { exchangeLocal, marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
@@ -32,7 +32,7 @@ import type { ForeignRow, ForeignStats } from './analysis/foreign.ts';
 import { gateBuy, indexTrendAt, isAvoid, marketBlocked, regimeSwitch, type IndexTrend, type MarketTest } from './analysis/orders.ts';
 import { evaluateAt, buildSeries } from './analysis/signal.ts';
 import { scheduledRetention } from './retention.ts';
-import { Env, nowSec } from './lib/http.ts';
+import { type Env, nowSec } from './lib/http.ts';
 
 interface SymbolRow {
   symbol: string;
@@ -109,14 +109,19 @@ export async function loadModels(env: Env): Promise<Record<string, any>> {
 }
 
 /**
- * Uji pasar terbaru yang menjadi dasar gerbang BELI. Dipakai uji aturan swing yang baru bila sudah ada;
+ * Uji pasar terbaru yang menjadi dasar gerbang BELI. Dipakai uji aturan utama pasar itu (MAIN_PLAN) bila sudah ada;
  * selama mesin belajar belum mengirimnya, dipakai uji aturan lama (intraday) dan diberi label apa adanya.
  */
 export function marketTestOf(models: Record<string, any>, market: Market): MarketTest | null {
-  const sw = models.plan_tests?.[market]?.swing;
-  if (sw && sw.trades >= 100) return { ...sw, rule: 'aturan swing baru' };
+  const main = models.plan_tests?.[market]?.[MAIN_PLAN[market]];
+  if (main && main.trades >= 100) return { ...main, rule: MAIN_PLAN[market] === 'swing' ? 'aturan swing baru' : 'aturan intraday baru' };
   const old = models.entry_filters?.[market]?.test?.standard;
   return old ? { ...old, rule: 'aturan intraday lama' } : null;
+}
+/** Kapan uji yang dipakai marketTestOf dijalankan (detik), atau null. */
+export function marketTestAt(models: Record<string, any>, market: Market): number | null {
+  const fromPlan = (models.plan_tests?.[market]?.[MAIN_PLAN[market]]?.trades ?? 0) >= 100;
+  return Math.floor(Date.parse((fromPlan ? models.plan_tests : models.entry_filters)?.trainedAt ?? '') / 1000) || null;
 }
 export const marketRegime = (market: Market, ctx: MarketContext | null) =>
   regimeSwitch(market, (ctx?.trend?.[market] as IndexTrend | undefined) ?? null, ctx?.vix?.price ?? null);
@@ -134,6 +139,10 @@ type OpenSignal = { id: number; generated_at: number; action: string; entry?: nu
 export function horizonOf(factors: string | null | undefined): 'swing' | 'day' {
   try { return JSON.parse(factors || '{}').hz === 'swing' ? 'swing' : 'day'; } catch { return 'day'; }
 }
+/** Cara keluar yang tersimpan bersama sinyal; sinyal lama tidak menyimpannya. */
+function exitOf(factors: string | null | undefined): 'fixed' | null {
+  try { return JSON.parse(factors || '{}').ex === 'fixed' ? 'fixed' : null; } catch { return null; }
+}
 export function resolveOutcomes(history: OpenSignal[], bars: Bar[], market: Market, dayExit: 'fixed' | 'partial' | 'trail' = 'fixed') {
   const updates: { id: number; outcome: string; exit: number; at: number }[] = [];
   for (const h of history) {
@@ -141,7 +150,7 @@ export function resolveOutcomes(history: OpenSignal[], bars: Bar[], market: Mark
     const long = h.action === 'BUY';
     const hz = horizonOf(h.factors);
     const maxBars = PROFILES[hz].maxHold[market];
-    const mode = long && h.entry && hz === 'day' ? dayExit : 'fixed';
+    const mode = long && h.entry && hz === 'day' ? exitOf(h.factors) ?? dayExit : 'fixed';
     const entry = h.entry ?? 0, risk = Math.abs(entry - h.stop_loss);
     let stop = h.stop_loss, banked = 0, bankedPx = 0, best = entry;
     let outcome: string | null = null;
@@ -444,13 +453,15 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
   if (intraday.length < 30) return null;
-  // Rencana utama: swing 1–5 hari bursa. Rencana intraday (sekunder) dihitung dari deret yang sama.
+  // Rencana utama mengikuti MAIN_PLAN, dengan profil persis seperti yang diuji mesin (planTests) dan menjadi dasar gerbang.
+  // Bila utamanya swing, rencana intraday (sekunder) dihitung dari deret yang sama.
+  const hz = MAIN_PLAN[s.market];
   const ser0 = buildSeries(intraday, daily, s.market), last0 = intraday.length - 1;
-  const sig = evaluateAt(ser0, last0, sent, PROFILES.swing, extra, weights ?? undefined);
+  const sig = evaluateAt(ser0, last0, sent, PROFILES[hz], extra, weights ?? undefined);
   if (!sig) return null;
   const regime = marketRegime(s.market, context);
   const marketTest = marketTestOf(models, s.market);
-  const dayPlan = evaluateAt(ser0, last0, sent, await dayProfile(env, s.market), extra, weights ?? undefined);
+  const dayPlan = hz === 'day' ? null : evaluateAt(ser0, last0, sent, await dayProfile(env, s.market), extra, weights ?? undefined);
   const origBuy = sig.action === 'BUY' && sig.entry && sig.target && sig.stopLoss ? { entry: sig.entry, target: sig.target, stop: sig.stopLoss, score: sig.score } : null;
   // Filter masuk yang lolos uji mesin (tren indeks, jam sesi, di atas harga buka): bila gagal, BELI ditahan.
   if (sig.action === 'BUY') {
@@ -465,8 +476,8 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       }
     }
   }
-  // Peluang terkalibrasi untuk aturan swing (kosong selama mesin belajar belum menguji aturan baru; angka aturan lama tidak dipakai).
-  const prob = sig.action === 'BUY' ? probFor(models.calibration?.swing?.[s.market], sig.score) : null;
+  // Peluang terkalibrasi untuk aturan utama pasar ini (kosong selama mesin belajar belum mengujinya).
+  const prob = sig.action === 'BUY' ? probFor(models.calibration?.[hz]?.[s.market], sig.score) : null;
   // Algoritma khusus saham/koin ini (ditemukan mesin & lolos uji data baru KHUSUS di aset ini): boleh mengusulkan BELI,
   // tetapi tetap harus lolos gerbang akhir yang sama dengan sinyal biasa.
   const dropPre: D1PreparedStatement[] = [];
@@ -533,7 +544,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       if (!openSh?.n) {
         const why = sig.reasons.filter((r) => r.startsWith('Tahan beli')).slice(-2).join(' · ').slice(0, 300) || 'ditahan';
         dropPre.push(env.DB.prepare('INSERT INTO shadow_signals (symbol, market, generated_at, source, why, score, entry, target, stop_loss, factors) VALUES (?,?,?,?,?,?,?,?,?,?)')
-          .bind(s.symbol, s.market, intraday[intraday.length - 1].ts, marketBlocked(marketTest) ? 'gerbang pasar' : 'filter masuk', why, origBuy.score, origBuy.entry, origBuy.target, origBuy.stop, JSON.stringify({ pts: sig.factorPts, hz: 'swing' })));
+          .bind(s.symbol, s.market, intraday[intraday.length - 1].ts, marketBlocked(marketTest) ? 'gerbang pasar' : 'filter masuk', why, origBuy.score, origBuy.entry, origBuy.target, origBuy.stop, JSON.stringify({ pts: sig.factorPts, hz, ex: 'fixed' })));
       }
     } catch { /* tabel belum ada */ }
   }
@@ -584,11 +595,11 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     const lastTs = intraday[intraday.length - 1].ts;
     const recentDrops = await env.DB.prepare('SELECT id, at, price, drop_pct, after_pct FROM drop_events WHERE symbol = ? AND at > ? ORDER BY at DESC').bind(s.symbol, lastTs - 3 * 86400).all<{ id: number; at: number; price: number; drop_pct: number; after_pct: number | null }>();
     // Apa yang terjadi sesudah penurunan (lanjut turun atau memantul)? Inilah yang dipelajari per penyebab.
-    const hz = s.market === 'CRYPTO' ? 24 : 12;
+    const after = s.market === 'CRYPTO' ? 24 : 12;
     for (const e of recentDrops.results) {
       if (e.after_pct != null) continue;
       const k = intraday.findIndex((b) => b.ts > e.at);
-      if (k >= 0 && k + hz - 1 < intraday.length) { const b = intraday[k + hz - 1]; dropStmts.push(env.DB.prepare('UPDATE drop_events SET after_pct = ?, after_at = ? WHERE id = ?').bind(Math.round(((b.close - e.price) / e.price) * 10000) / 100, b.ts, e.id)); }
+      if (k >= 0 && k + after - 1 < intraday.length) { const b = intraday[k + after - 1]; dropStmts.push(env.DB.prepare('UPDATE drop_events SET after_pct = ?, after_at = ? WHERE id = ?').bind(Math.round(((b.close - e.price) / e.price) * 10000) / 100, b.ts, e.id)); }
     }
     // Nilai perkiraan tren turun secara live: titik terendah yang benar-benar tercapai dalam cakrawala perkiraan.
     const predOpen = await env.DB.prepare('SELECT id, at, price, pred FROM drop_events WHERE symbol = ? AND pred IS NOT NULL AND low_pct IS NULL AND at > ?').bind(s.symbol, lastTs - 40 * 86400).all<{ id: number; at: number; price: number; pred: string }>();
@@ -637,7 +648,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, hz: 'swing', gate: { wanted, blocks }, intraday: intradayPlan, prevClose: prevCloseOf(daily, s.market), dayChg: drop.dayPct, down: downFc, trend: trendNow, swing, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, combo, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, hz, gate: { wanted, blocks }, intraday: intradayPlan, prevClose: prevCloseOf(daily, s.market), dayChg: drop.dayPct, down: downFc, trend: trendNow, swing, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, combo, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
   const recent = sig.action !== 'HOLD'
@@ -651,7 +662,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     try { regimeOf = lw ? JSON.parse(lw.stats).daily?.currentRegime : undefined; } catch { /* lama */ }
     stmts.push(
       env.DB.prepare('INSERT INTO signal_history (symbol, generated_at, action, score, entry, target, stop_loss, confidence, factors) VALUES (?,?,?,?,?,?,?,?,?)')
-        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ hz: 'swing', pts: sig.factorPts, learned: !!weights, sp: special?.best?.id ?? null, ml: mlInfo?.pass && origBuy === null ? mlInfo.model : null, ctx: {
+        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ hz, ex: 'fixed', pts: sig.factorPts, learned: !!weights, sp: special?.best?.id ?? null, ml: mlInfo?.pass && origBuy === null ? mlInfo.model : null, ctx: {
           // Semua parameter saat sinyal dibuat: dipelajari nanti per jam/hari/bulan/kondisi pasar.
           agree: sig.agreement, pat: sig.patterns.daily, ipat: sig.patterns.intraday, flow: sig.flow?.status ?? null,
           fgn: foreign?.status ?? null, rsi: sig.indicators.rsi, drsi: sig.indicators.dailyRsi, adx: sig.indicators.adx,

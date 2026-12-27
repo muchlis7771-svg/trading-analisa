@@ -5,7 +5,7 @@
 import { writeFileSync } from 'node:fs';
 import type { Bar } from '../src/analysis/indicators.ts';
 import { learnWeights } from '../src/analysis/learn.ts';
-import { PROFILES, backtest } from '../src/analysis/signal.ts';
+import { MAIN_PLAN, PROFILES, backtest } from '../src/analysis/signal.ts';
 import { STRICT } from '../src/analysis/strict.ts';
 import { tuneStrict, type TuneInput } from '../src/analysis/tune.ts';
 import { UNIVERSE } from '../src/scanner.ts';
@@ -216,7 +216,7 @@ try {
     console.log(`SETEL FILTER ${m}: ${accepted ? 'DIPAKAI' : 'tetap standar'} ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
   }
 } catch (e) { console.error('filter', String(e)); }
-// Uji aturan order yang dipakai live (stop ATR/swing low, target bersih >= 2x setelah biaya): swing 1–5 hari (utama) & intraday,
+// Uji aturan order yang dipakai live (stop ATR/swing low, target bersih >= 2x setelah biaya): swing 1–5 hari & intraday (yang utama per pasar: MAIN_PLAN),
 // di 40% data terakhir, data tertunda. Hasil inilah yang menentukan gerbang BELI per pasar di Worker.
 const planTests: any = {};
 for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
@@ -245,8 +245,8 @@ try {
         if (it.bars.length < 100) continue;
         const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
         const log: any[] = [];
-        backtest(it.bars, it.daily, m, h === 'swing' ? PROFILES.swing : { ...PROFILES[h], dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk }, undefined,
-          { weights: it.weights, delayBars: h === 'hour' ? 3 : 1, fillBars: h === 'hour' ? 6 : 2, exitMode: h === 'swing' ? 'fixed' : (rp.exitMode as any), log });
+        backtest(it.bars, it.daily, m, h === MAIN_PLAN[m] || h === 'swing' ? PROFILES[h] : { ...PROFILES[h], dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk }, undefined,
+          { weights: it.weights, delayBars: h === 'hour' ? 3 : 1, fillBars: h === 'hour' ? 6 : 2, exitMode: h === MAIN_PLAN[m] || h === 'swing' ? 'fixed' : (rp.exitMode as any), log });
         for (const x of log) (x.ts < cut ? train : test).push(x);
       }
       if (train.length + test.length < 40) continue;

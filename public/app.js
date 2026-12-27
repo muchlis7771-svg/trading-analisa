@@ -210,7 +210,7 @@ async function viewLanding() {
     <section class="hero">
       <h1 style="font-size:28px;margin-bottom:6px">Analisa saham IDX & AS, <span style="color:var(--accent)">dalam satu layar</span></h1>
       <p class="muted" style="margin-top:0">JTRADING memantau harga, pola candlestick, aliran dana (akumulasi/distribusi), berita, dan kondisi IHSG/Wall Street,
-      lalu memberi rencana entry, target, dan stop-loss untuk horizon swing 1–5 hari bursa.</p>
+      lalu memberi rencana entry, target, dan stop-loss untuk swing 1–5 hari bursa (saham AS: intraday, maks. 1 hari bursa).</p>
       <p><a class="btn reg-cta" href="#/register">🚀 Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a> <a class="btn ghost-link" href="/panduan.pdf" target="_blank" rel="noopener">📖 Panduan PDF</a></p>
     </section>
     <div class="card"><h2>🔥 Saham dengan skor beli tertinggi saat ini</h2><div id="top"><p class="muted">Memuat…</p></div>
@@ -365,8 +365,8 @@ function cryptoWords(root, keepDays) {
 
 /** Peluang terkalibrasi: % sinyal BELI dengan skor serupa yang untung setelah biaya di data uji. */
 function renderChance(d) {
-  const isSwing = !!(d.calibration && d.calibration.swing);
-  const cal = d.calibration && (d.calibration.swing || d.calibration.day);
+  const main = JT.MAIN_PLAN[d.market], isMain = !!(d.calibration && d.calibration[main]);
+  const cal = d.calibration && (d.calibration[main] || d.calibration.day);
   if (!cal) return '';
   const hot = d.items.filter((r) => r.action === 'BUY' && r.prob != null && r.prob >= 50 && r.entry && todayVerdict[r.symbol] === 'LAYAK');
   const rows = cal.filter((b) => b.n + b.trainN > 0);
@@ -374,7 +374,7 @@ function renderChance(d) {
   return `<div class="card"><h2>🎯 Peluang ≥50% (dari uji mesin)</h2>
     ${hot.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Peluang</th><th>Masuk</th><th>Ambil untung</th><th>Stop-loss</th></tr></thead><tbody>${hot.map((r) => `<tr class="click" data-s="${esc(r.symbol)}"><td><b>${esc(sy(r.symbol))}</b></td><td class="up"><b>${fmt(r.prob, 0)}%</b></td><td>${fmt(r.entry)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.entry)}</div>` : ''}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td></tr>`).join('')}</tbody></table></div>`
       : '<p class="small">⏸️ <b>Belum ada sinyal dengan peluang ≥50%</b> saat ini. Mesin terus memeriksa; bila muncul, tampil di sini (dan dikirim ke Telegram untuk kripto).</p>'}
-    ${isSwing ? '' : '<p class="small muted">Tabel di bawah masih dari uji <b>aturan intraday lama</b>. Uji aturan swing 1–5 hari tersedia setelah mesin latihan berjalan lagi.</p>'}<details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
+    ${isMain ? '' : '<p class="small muted">Tabel di bawah masih dari uji <b>aturan intraday lama</b>. Uji aturan yang baru tersedia setelah mesin latihan berjalan lagi.</p>'}<details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
     <div class="table-wrap"><table><thead><tr><th>Skor</th><th>Uji</th><th>Untung</th><th>Kena target</th><th>Rata²/transaksi</th><th>Latih</th></tr></thead><tbody>${rows.map((b) => `<tr><td>${lbl(b)}</td><td>${b.n}</td><td class="${b.winRate >= 50 ? 'up' : 'down'}"><b>${fmt(b.winRate, 1)}%</b></td><td>${fmt(b.targetRate, 1)}%</td><td class="${b.exp > 0 ? 'up' : 'down'}">${sgn(b.exp)}</td><td class="muted">${b.trainN}× ${fmt(b.trainWin, 1)}%</td></tr>`).join('')}</tbody></table></div>
     <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang terus-menerus (±6–15 menit sekali). Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
 }
@@ -1121,7 +1121,7 @@ async function viewGuide() {
   const pos = bt.filter((x) => x.d.totalPnlPct > 0).length;
   const sec = (t, body) => `<div class="card"><h2>${t}</h2>${body}</div>`;
   $app.innerHTML = `<h1>📖 Panduan JTRADING</h1>
-  <p class="muted">JTRADING membantu memilih saham Indonesia (IDX), saham AS, dan kripto untuk swing pendek 1–5 hari bursa, dengan peluang ±1 jam sebagai pilihan kedua. Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
+  <p class="muted">JTRADING membantu memilih saham Indonesia (IDX), saham AS, dan kripto untuk swing pendek 1–5 hari bursa (saham AS: intraday, maks. 1 hari bursa), dengan peluang ±1 jam sebagai pilihan kedua. Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
   <p><a class="btn" href="/panduan.pdf" target="_blank" rel="noopener">📥 Unduh panduan lengkap (PDF, 16 halaman)</a> <span class="small muted">Semua tombol dijelaskan dengan gambar.</span></p>
   ${sec('🎯 Seberapa sering JTRADING benar? (angka nyata)', `
     <div class="grid g4" style="margin-bottom:8px">
@@ -1138,7 +1138,7 @@ async function viewGuide() {
   ${sec('🧭 Cara pakai harian', `<ol class="small">
     <li>Buka <b>Dashboard</b>. Lihat kartu <b>📋 Layak trading hari ini</b>: ✅ Layak, 👀 Pantau, ⛔ Hindari, lengkap dengan alasan.</li>
     <li>Atur <b>modal & risiko</b> di panel 💼 Modal, terpisah per pasar (IDX rupiah, saham AS dan kripto dolar). JTRADING menghitung jumlah lot, lembar, atau koin.</li>
-    <li>Ikuti <b>Aturan order</b> di kartu BELI: pasang limit di area beli, langsung pasang stop-loss, dan tutup paling lambat 5 hari bursa. Bila tidak ada kartu BELI, tunggu.</li>
+    <li>Ikuti <b>Aturan order</b> di kartu BELI: pasang limit di area beli, langsung pasang stop-loss, dan tutup paling lambat 5 hari bursa (saham AS: 1 hari bursa). Bila tidak ada kartu BELI, tunggu.</li>
     <li>Saham di daftar <b>Pantau / tidak dieksekusi</b> punya sinyal beli tetapi ditahan. Alasannya tertulis di sebelahnya; jangan dibeli dulu.</li></ol>`)}
   ${sec('🪙 Trading Kripto (Bitcoin dll) 24 jam', `<p class="small">Pasar kripto buka 24 jam, 7 hari. JTRADING memantau BTC, ETH, SOL, BNB, XRP (Dashboard) dan 20 koin besar di Pemindai. Harga hampir real-time, dicek ulang ±tiap 4 menit, ditampilkan dalam US$ dan ≈ Rupiah.</p>
     <ol class="small">
@@ -1151,7 +1151,7 @@ async function viewGuide() {
     <p class="small warn">Jujur: kripto sangat naik-turun. Bila uji terbaru menunjukkan strategi rugi di pasar kripto, Mode Ketat menahan semua BELI kripto (TUNGGU) sampai hasilnya membaik. Tidak ada jaminan untung.</p>`)}
   ${sec('🧩 Semua fitur', `<ul class="reasons small">
     <li><b>📋 Layak trading hari ini</b>: kesimpulan semua parameter per saham (sinyal, candlestick, tren, RSI, aliran dana, asing, kondisi pasar 20 tahun, isu berita lokal & global, uji 60 hari, rekam jejak live, hasil di jam & hari yang sama).</li>
-    <li><b>🛒 Rencana beli</b> sesi ini/berikutnya (swing 1–5 hari bursa) dengan stop-loss dari ATR dan swing low, target minimal 2× risiko bersih setelah biaya, dan kalkulator posisi. <b>⚡ Peluang 1–2 jam</b> adalah pilihan kedua dengan saringan yang sama.</li>
+    <li><b>🛒 Rencana beli</b> sesi ini/berikutnya (IDX dan kripto swing 1–5 hari, saham AS intraday maks. 1 hari bursa) dengan stop-loss dari ATR dan swing low, target minimal 2× risiko bersih setelah biaya, dan kalkulator posisi. <b>⚡ Peluang 1–2 jam</b> adalah pilihan kedua dengan saringan yang sama.</li>
     <li><b>⏸️ Mode WAIT / CASH</b>: aktif otomatis bila IHSG, S&P 500, atau Bitcoin turun berat (di bawah EMA20, dan EMA20 di bawah EMA50) atau VIX 30 ke atas. Semua BELI ditahan.</li>
     <li><b>🛑 JUAL/HINDARI</b> di saham Indonesia dan kripto spot berarti jangan beli dulu, bukan posisi short. Hasilnya dicatat terpisah sebagai Keberhasilan Filter Hindari.</li>
     <li><b>🔒 Peringatan ARB</b>: muncul bila stop-loss dekat batas auto reject bawah harian BEI.</li>
@@ -1200,7 +1200,7 @@ async function viewAccuracy() {
       <div class="stat"><span class="muted small">Menang</span><b class="${mt.winRate >= 50 ? 'up' : 'down'}">${fmt(mt.winRate, 1)}%</b></div>
       <div class="stat"><span class="muted small">Rata-rata/transaksi</span><b class="${mt.exp > 0 ? 'up' : 'down'}">${sgn(mt.exp)}</b></div>
       <div class="stat"><span class="muted small">Total</span><b class="${mt.exp > 0 ? 'up' : 'down'}">${sgn(mt.pnl ?? mt.exp * mt.trades)}</b></div></div>
-      <p class="small muted">Diuji mesin pada 40% data terakhir yang tidak dipakai saat latihan, dengan tunda data dan biaya. Dilatih ulang terus-menerus (±6–15 menit sekali); terakhir ${esc(timeStr(r.marketTest.at))}. ${mt.rule === 'aturan intraday lama' ? 'Uji ini masih memakai <b>aturan intraday lama</b>; uji aturan swing 1–5 hari muncul setelah mesin latihan berjalan lagi.' : ''}</p></div>` : ''}
+      <p class="small muted">Diuji mesin pada 40% data terakhir yang tidak dipakai saat latihan, dengan tunda data dan biaya. Dilatih ulang terus-menerus (±6–15 menit sekali); terakhir ${esc(timeStr(r.marketTest.at))}. ${mt.rule === 'aturan intraday lama' ? 'Uji ini masih memakai <b>aturan intraday lama</b>; uji aturan yang baru muncul setelah mesin latihan berjalan lagi.' : ''}</p></div>` : ''}
     <div class="card ${strictStatus(accMarket, mt, r.regime).hold ? 'waitbox' : ''}"><p class="small" style="margin:0">${strictStatus(accMarket, mt, r.regime).html}</p></div>
     <p class="warn small">Halaman ini menampilkan hasil apa adanya, termasuk saat rugi. Tidak ada sistem yang menang 100%. "Menang" = sinyal ditutup untung setelah biaya (kena target, atau kedaluwarsa dalam posisi untung).</p>
     <div class="grid g4">
@@ -1371,6 +1371,10 @@ function arbLine(prevClose, stop, market) {
   const a = JT.arbRisk(prevClose, stop, JT.idxTick, JT.exchangeLocal('IDX', Math.floor(Date.now() / 1000)).ymd);
   return a.level === 'aman' ? `<p class="small muted" style="margin:6px 0 0">${esc(a.text)}</p>` : `<p class="warn small" style="margin:8px 0 0">🔒 <b>Risiko terkunci ARB.</b> ${esc(a.text)}</p>`;
 }
+/** Nama & lama pegang rencana utama pasar ini (IDX/kripto swing, saham AS intraday). */
+const isIntraday = (market) => JT.MAIN_PLAN[market] === 'day';
+const planName = (market) => (isIntraday(market) ? 'intraday, maks. 1 hari bursa' : 'swing 1–5 ' + (market === 'CRYPTO' ? 'hari' : 'hari bursa'));
+
 /** Batas waktu pegang: 5 hari bursa (kripto 5 hari kalender) setelah order terisi. */
 function holdUntil(market, fromYmd, days = 5) {
   let d = fromYmd;
@@ -1379,7 +1383,7 @@ function holdUntil(market, fromYmd, days = 5) {
 }
 
 const evalCache = {};
-/** Periksa satu saham terhadap Mode Ketat (dihitung di HP dari data 60 hari). profile: 'day' (rencana utama, swing 1–5 hari) atau 'hour' (±1 jam, sekunder). */
+/** Periksa satu saham terhadap Mode Ketat (dihitung di HP dari data 60 hari). profile: 'day' (rencana utama: swing, atau intraday untuk saham AS) atau 'hour' (±1 jam, sekunder). */
 async function strictEval(symbol, market, profile = 'day') {
   const k = symbol + profile;
   if (evalCache[k] && Date.now() - evalCache[k].at < (profile === 'hour' ? 90000 : 4 * 60000)) return evalCache[k].v;
@@ -1459,7 +1463,7 @@ async function renderStrictCard(d) {
   try {
     if (!lastCtx) lastCtx = (await api('/context').catch(() => null))?.context || null;
     const parts = [];
-    for (const [p, label] of [['day', 'Rencana swing 1–5 hari bursa (utama)'], ['hour', 'Peluang ±1 jam (sekunder)']]) {
+    for (const [p, label] of [['day', `Rencana ${planName(d.market)} (utama)`], ['hour', 'Peluang ±1 jam (sekunder)']]) {
       const ev = await strictEval(d.symbol, d.market, p);
       const s = ev.sig;
       parts.push(`<h3 style="margin:12px 0 4px">${label}</h3>${strictBox(ev)}
@@ -1630,7 +1634,7 @@ async function renderBuyPlan(d) {
     } catch (e) { extra = `<li class="muted">Detail tambahan gagal dihitung: ${esc(e.message)}</li>`; }
     if (seq !== planSeq || !document.getElementById('plancards')) return;
     card.innerHTML = `<div class="ohead"><b>${esc(sy(r.symbol))}</b><span class="badge BUY">BELI · skor ${fmt(r.score, 0)}</span></div>
-      <div class="muted small">${[r.name, 'swing 1–5 ' + day, r.confidence ? 'keyakinan ' + r.confidence : ''].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="muted small">${[r.name, planName(M), r.confidence ? 'keyakinan ' + r.confidence : ''].filter(Boolean).map(esc).join(' · ')}</div>
       <div class="plan" style="margin-top:8px"><div><span class="muted small">Area beli</span><b>${zone}</b></div>
         <div><span class="muted small">Target</span><b class="up">${fmt(r.target)}</b><span class="small up">${pctOf(r.target, r.entry)}</span></div>
         <div><span class="muted small">Stop-loss</span><b class="down">${fmt(r.stop_loss)}</b><span class="small down">${pctOf(r.stop_loss, r.entry)}</span></div></div>
@@ -1641,7 +1645,7 @@ async function renderBuyPlan(d) {
         ${orderLine(M, r.entry, r.target)}
         <li>🛑 Pasang <b>stop-loss ${fmt(r.stop_loss)}</b> segera setelah order terisi. Jangan digeser turun dan jangan menambah posisi saat rugi.</li>
         <li>🎯 Pasang jual di <b>${fmt(r.target)}</b>. Bila harga sudah menyentuh ${fmt(half)} (untung sebesar 1× risiko), stop boleh dinaikkan ke harga beli. Ini pengaman pilihan, belum terbukti menambah hasil.</li>
-        <li>⏳ Bila target dan stop belum kena, tutup posisi paling lambat <b>${esc(holdUntil(M, target))}</b> (5 ${day}).</li></ul>
+        <li>⏳ Bila target dan stop belum kena, tutup posisi paling lambat ${isIntraday(M) ? '<b>1 hari bursa setelah order terisi</b> (jam yang sama di sesi berikutnya)' : `<b>${esc(holdUntil(M, target))}</b> (5 ${day})`}.</li></ul>
       <details><summary class="small">Rincian tambahan</summary><ul class="reasons small">${extra}</ul></details>
       <p class="small" style="margin:8px 0 0"><a href="#/stock/${encodeURIComponent(r.symbol)}">Lihat analisa lengkap →</a></p>`;
     box.appendChild(card);
@@ -1921,7 +1925,7 @@ async function viewStock(symbol) {
               ? `<div class="plan"><div><span class="muted small">Entry</span><b>${fmt(s.entry)}</b></div>
                  <div><span class="muted small">Target</span><b class="up">${fmt(s.target)}</b></div>
                  <div><span class="muted small">Stop-loss</span><b class="down">${fmt(s.stop_loss)}</b></div></div>
-                 <p class="small muted">Rasio untung:rugi bersih ${fmt(rr, 2)} : 1 setelah biaya · ${s.details && s.details.hz === 'swing' ? 'swing 1–5 ' + (d.market === 'CRYPTO' ? 'hari' : 'hari bursa') : 'aturan lama, 5 jam – 1 hari bursa'}.</p>${arbLine(prevCloseOf(d), s.stop_loss, d.market)}`
+                 <p class="small muted">Rasio untung:rugi bersih ${fmt(rr, 2)} : 1 setelah biaya · ${s.details && s.details.hz ? planName(d.market) : 'aturan lama, 5 jam – 1 hari bursa'}.</p>${arbLine(prevCloseOf(d), s.stop_loss, d.market)}`
               : JT.isAvoid(d.market, s.action) ? '<p>Hindari beli dulu. Uang tetap tunai, tidak ada posisi yang dibuka.</p>' : heldBox(s.details) || '<p class="muted">Belum ada setup yang cukup kuat. Sebaiknya tunggu.</p>'
           }
           ${s.action === 'SELL' && d.market === 'CRYPTO' ? '<p class="warn">Untuk kripto spot, sinyal ini berarti jual jika Anda memegang koin ini, atau hindari beli dulu.</p>' : ''}${s.action === 'SELL' && d.market === 'IDX' ? '<p class="warn">Untuk IDX, sinyal ini berarti jual jika Anda memegang saham ini, atau hindari beli. Short selling tidak tersedia untuk investor ritel.</p>' : ''}
@@ -1969,7 +1973,7 @@ async function viewStock(symbol) {
               .join('')}</tbody></table></div>`
           : '<p class="muted">Belum ada riwayat.</p>'
       }
-      ${has('backtest') ? '<p><button id="bt" class="ghost" data-mode="day">Uji aturan swing (60 hari)</button> <button id="bth" class="ghost" data-mode="hour">Uji akurasi per jam (60 hari)</button></p><div id="btres"></div>' : ''}</div>
+      ${has('backtest') ? '<p><button id="bt" class="ghost" data-mode="day">Uji aturan ' + (isIntraday(d.market) ? 'intraday' : 'swing') + ' (60 hari)</button> <button id="bth" class="ghost" data-mode="hour">Uji akurasi per jam (60 hari)</button></p><div id="btres"></div>' : ''}</div>
     </div>`;
 
   drawChart(d, '15m');
@@ -2012,7 +2016,7 @@ async function viewStock(symbol) {
           <div class="stat"><span class="muted small">Win rate</span><b class="${r.winRate >= 50 ? 'up' : 'down'}">${fmt(r.winRate, 2)}%</b></div>
           <div class="stat"><span class="muted small">Total hasil</span><b class="${r.totalPnlPct >= 0 ? 'up' : 'down'}">${fmt(r.totalPnlPct, 2)}%</b></div>
           <div class="stat"><span class="muted small">Drawdown maks</span><b class="down">${fmt(r.maxDrawdownPct, 2)}%</b></div></div>
-          <p class="muted small">Mode ${r.mode === 'hour' ? 'per jam (bar 5 menit, maks. tahan 1 jam)' : 'swing (bar 15 menit, maks. tahan 5 hari)'}: simulasi pada ${r.bars} bar (±60 hari), sudah dipotong biaya transaksi perkiraan. Hasil masa lalu tidak menjamin hasil ke depan.
+          <p class="muted small">Mode ${r.mode === 'hour' ? 'per jam (bar 5 menit, maks. tahan 1 jam)' : isIntraday(d.market) ? 'intraday (bar 15 menit, maks. tahan 1 hari bursa)' : 'swing (bar 15 menit, maks. tahan 5 hari)'}: simulasi pada ${r.bars} bar (±60 hari), sudah dipotong biaya transaksi perkiraan. Hasil masa lalu tidak menjamin hasil ke depan.
           ${r.totalPnlPct < 0 ? '<b>Strategi ini merugi pada saham ini dalam periode uji. Pertimbangkan untuk tidak mengikuti sinyalnya.</b>' : ''}</p>`;
       } catch (e) {
         toast(e.message, true);
