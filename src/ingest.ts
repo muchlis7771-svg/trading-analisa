@@ -4,8 +4,8 @@
 // belum diperbarui lebih dulu).
 
 import type { Bar } from './analysis/indicators.ts';
-import { analyze, marketOf, PROFILES, type Profile } from './analysis/signal.ts';
-import { marketStatus } from './analysis/calendar.ts';
+import { marketOf, PROFILES, type Profile } from './analysis/signal.ts';
+import { exchangeLocal, marketStatus } from './analysis/calendar.ts';
 import type { Market, Weights } from './analysis/signal.ts';
 import { contextScore } from './analysis/context.ts';
 import { archiveIntraday } from './archive.ts';
@@ -29,6 +29,9 @@ import { maybeAlertCrypto, tgSystemAlert } from './telegram.ts';
 import { probFor } from './analysis/calibrate.ts';
 import { foreignStats } from './analysis/foreign.ts';
 import type { ForeignRow, ForeignStats } from './analysis/foreign.ts';
+import { gateBuy, indexTrendAt, isAvoid, marketBlocked, regimeSwitch, type IndexTrend, type MarketTest } from './analysis/orders.ts';
+import { evaluateAt, buildSeries } from './analysis/signal.ts';
+import { scheduledRetention } from './retention.ts';
 import { Env, nowSec } from './lib/http.ts';
 
 interface SymbolRow {
@@ -83,6 +86,41 @@ export async function loadBars(env: Env, symbol: string, interval: string, limit
   return r.results.reverse();
 }
 
+/** Bar harian jarang berubah (diperbarui tiap 12 jam): disimpan di memori Worker 30 menit supaya tidak membaca 300 baris D1 tiap analisa. */
+const dailyCache = new Map<string, { at: number; bars: Bar[] }>();
+async function loadDaily(env: Env, symbol: string): Promise<Bar[]> {
+  const hit = dailyCache.get(symbol);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.bars;
+  const bars = await loadBars(env, symbol, '1d', 300);
+  dailyCache.set(symbol, { at: Date.now(), bars });
+  return bars;
+}
+
+/** Semua hasil uji/model mesin dibaca sekali lalu dipakai bersama (sebelumnya ±9 kueri terpisah per saham). */
+const MODEL_KEYS = ['risk_params', 'entry_filters', 'calibration', 'symbol_methods', 'market_methods', 'ml_models', 'downside', 'short_trend', 'swing', 'drop_stats', 'plan_tests'];
+let modelCache: { at: number; data: Record<string, any> } | null = null;
+export async function loadModels(env: Env): Promise<Record<string, any>> {
+  if (modelCache && Date.now() - modelCache.at < 10 * 60_000) return modelCache.data;
+  const r = await env.DB.prepare(`SELECT key, data FROM market_context WHERE key IN (${MODEL_KEYS.map(() => '?').join(',')})`).bind(...MODEL_KEYS).all<{ key: string; data: string }>();
+  const data: Record<string, any> = {};
+  for (const x of r.results) try { data[x.key] = JSON.parse(x.data); } catch { /* lewati data rusak */ }
+  modelCache = { at: Date.now(), data };
+  return data;
+}
+
+/**
+ * Uji pasar terbaru yang menjadi dasar gerbang BELI. Dipakai uji aturan swing yang baru bila sudah ada;
+ * selama mesin belajar belum mengirimnya, dipakai uji aturan lama (intraday) dan diberi label apa adanya.
+ */
+export function marketTestOf(models: Record<string, any>, market: Market): MarketTest | null {
+  const sw = models.plan_tests?.[market]?.swing;
+  if (sw && sw.trades >= 100) return { ...sw, rule: 'aturan swing baru' };
+  const old = models.entry_filters?.[market]?.test?.standard;
+  return old ? { ...old, rule: 'aturan intraday lama' } : null;
+}
+export const marketRegime = (market: Market, ctx: MarketContext | null) =>
+  regimeSwitch(market, (ctx?.trend?.[market] as IndexTrend | undefined) ?? null, ctx?.vix?.price ?? null);
+
 export async function newsSentiment(env: Env, symbol: string): Promise<number> {
   const r = await env.DB.prepare('SELECT AVG(sentiment) AS s, COUNT(*) AS n FROM news_items WHERE symbol = ? AND published_at > ?')
     .bind(symbol, nowSec() - 48 * 3600)
@@ -91,26 +129,34 @@ export async function newsSentiment(env: Env, symbol: string): Promise<number> {
 }
 
 /** Perbarui hasil sinyal yang masih terbuka (target/stop/expired) berdasarkan bar baru. */
-function resolveOutcomes(history: { id: number; generated_at: number; action: string; entry?: number; target: number; stop_loss: number }[], bars: Bar[], exitMode: 'fixed' | 'partial' | 'trail' = 'fixed') {
+type OpenSignal = { id: number; generated_at: number; action: string; entry?: number; target: number; stop_loss: number; factors?: string | null };
+/** Horizon sinyal disimpan saat dibuat; sinyal lama (tanpa tanda) memakai batas 1 hari bursa. */
+export function horizonOf(factors: string | null | undefined): 'swing' | 'day' {
+  try { return JSON.parse(factors || '{}').hz === 'swing' ? 'swing' : 'day'; } catch { return 'day'; }
+}
+export function resolveOutcomes(history: OpenSignal[], bars: Bar[], market: Market, dayExit: 'fixed' | 'partial' | 'trail' = 'fixed') {
   const updates: { id: number; outcome: string; exit: number; at: number }[] = [];
   for (const h of history) {
     const after = bars.filter((b) => b.ts > h.generated_at);
     const long = h.action === 'BUY';
-    const mode = long && h.entry ? exitMode : 'fixed';
+    const hz = horizonOf(h.factors);
+    const maxBars = PROFILES[hz].maxHold[market];
+    const mode = long && h.entry && hz === 'day' ? dayExit : 'fixed';
     const entry = h.entry ?? 0, risk = Math.abs(entry - h.stop_loss);
     let stop = h.stop_loss, banked = 0, bankedPx = 0, best = entry;
     let outcome: string | null = null;
     let exit = 0, at = 0;
-    for (const b of after) {
-      if (long ? b.low <= stop : b.high >= stop) { outcome = 'stop'; exit = stop; at = b.ts; break; }
+    for (const b of after.slice(0, maxBars)) {
+      // Gap antar hari: bila bar membuka langsung melewati stop, hasil dicatat di harga buka (lebih buruk dari stop).
+      if (long ? b.low <= stop : b.high >= stop) { outcome = 'stop'; exit = long ? Math.min(stop, b.open) : Math.max(stop, b.open); at = b.ts; break; }
       if (long ? b.high >= h.target : b.low <= h.target) { outcome = 'target'; exit = h.target; at = b.ts; break; }
       best = Math.max(best, b.high);
       if (mode === 'partial' && !banked && b.high >= entry + risk) { banked = 0.5; bankedPx = entry + risk; stop = entry; }
       if (mode === 'trail' && best >= entry + risk && best - risk > stop) stop = best - risk;
     }
-    // Kedaluwarsa setelah ±1 hari bursa: dicatat dengan harga penutupan saat itu (untung/rugi apa adanya).
-    if (!outcome && after.length >= 24 && nowSec() - h.generated_at > 20 * 3600) {
-      const last = after[Math.min(after.length - 1, 23)];
+    // Kedaluwarsa saat horizonnya habis (swing 5 hari bursa, intraday 1 hari): dicatat dengan harga saat itu, apa adanya.
+    if (!outcome && after.length >= maxBars && nowSec() - h.generated_at > 20 * 3600) {
+      const last = after[maxBars - 1];
       outcome = 'expired'; exit = last.close; at = last.ts;
     }
     if (outcome && banked) { exit = bankedPx * banked + exit * (1 - banked); if (outcome === 'stop') outcome = 'expired'; }
@@ -140,11 +186,11 @@ export async function updateContext(env: Env, force = false): Promise<number> {
   if (force || !prev || nowSec() - prev.updated_at > CONTEXT_EVERY_MIN * 60) {
     const [ihsg, spx, idr, vix, ihsgD, btcD] = await Promise.allSettled([
       fetchChart('^JKSE', '5m', '1d'),
-      fetchChart('^GSPC', '1d', '3mo'),
+      fetchChart('^GSPC', '1d', '6mo'),
       fetchChart('IDR=X', '1d', '5d'),
       fetchChart('^VIX', '1d', '5d'),
-      fetchChart('^JKSE', '1d', '3mo'),
-      fetchChart('BTC-USD', '1d', '3mo'),
+      fetchChart('^JKSE', '1d', '6mo'),
+      fetchChart('BTC-USD', '1d', '6mo'),
     ]);
     fetches += 6;
     const out: any = { ...(prev?.data ?? {}) };
@@ -171,6 +217,11 @@ export async function updateContext(env: Env, force = false): Promise<number> {
       const b = btcD.value.bars;
       out.btc = { price: b[b.length - 1].close, changePct: pct(b[b.length - 1].close, b[b.length - 2].close), up: indexUpAt(b, 'CRYPTO', nowSec()) };
     }
+    // EMA20/EMA50 indeks acuan untuk saklar rezim (WAIT / CASH). Gagal ambil = nilai terakhir tetap dipakai.
+    const tr: any = { ...(prev?.data?.trend ?? {}) };
+    for (const [m, q] of [['IDX', ihsgD], ['US', spx], ['CRYPTO', btcD]] as const)
+      if (q.status === 'fulfilled') { const t = indexTrendAt(q.value.bars, m, nowSec()); if (t) tr[m] = t; }
+    out.trend = tr;
     const vx = dayChange(vix);
     if (vx) out.vix = { price: vx.price };
     await putStored(env, 'markets', out);
@@ -226,6 +277,7 @@ export async function getContext(env: Env): Promise<MarketContext | null> {
     btc: m.data.btc ?? null,
     macroCrypto: Math.round(get('MACRO_CRYPTO') * 100) / 100,
     spxUp: m.data.spxUp ?? null,
+    trend: m.data.trend ?? null,
   };
 }
 
@@ -274,7 +326,6 @@ export async function updateForeign(env: Env, force = false): Promise<{ fetched:
           ).bind(...chunk.flatMap((r) => [r.code, date, r.close, r.prev, r.volume, r.value, r.freq, r.fbuy, r.fsell])),
         );
       }
-      stmts.push(env.DB.prepare('DELETE FROM foreign_flow WHERE date < ?').bind(ymd(new Date(Date.now() - 60 * 86400000))));
       await env.DB.batch(stmts);
     }
     meta.error = null;
@@ -307,10 +358,9 @@ export function liveRegime(stored: Regime | undefined, ctx: MarketContext | null
  * Bobot hasil belajar: bobot jangka pendek (60 hari, 15 menit) bila lolos uji,
  * lalu faktor harian ditimpa bobot per kondisi pasar dari riwayat 10–20 tahun bila lolos uji.
  */
-/** Profil 5 jam–1 hari dengan jarak stop/target hasil setelan otomatis mesin (bila lolos uji di data baru). */
+/** Profil intraday (sekunder) dengan jarak stop/target hasil setelan otomatis mesin (bila lolos uji di data baru). */
 export async function dayProfile(env: Env, market?: Market): Promise<Profile> {
-  const r = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'risk_params'").first<{ data: string }>();
-  const all = r ? JSON.parse(r.data) : null;
+  const all = (await loadModels(env)).risk_params;
   // Kripto punya setelan stop/target sendiri (dilatih dari data kripto); saham memakai setelan saham.
   const rp = market === 'CRYPTO' ? all?.CRYPTO ?? null : all;
   return rp?.accepted ? { ...PROFILES.day, dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk, exitMode: rp.exitMode ?? 'fixed' } : PROFILES.day;
@@ -332,32 +382,79 @@ export async function loadWeights(env: Env, symbol: string, ctx: MarketContext |
   return combineWeights(Object.keys(w).length ? w : null, on.get(symbol) ?? null, on.get(market) ?? null);
 }
 
+/**
+ * Bobot belajar live versi bersih ("v2:"): hanya dari posisi yang benar-benar bisa diambil (BELI, dan short AS).
+ * Baris lama (tanpa awalan) ikut menghitung JUAL IDX/kripto sebagai short, jadi tidak dipakai lagi, tetapi tidak dihapus.
+ */
+const V2 = 'v2:';
 export async function loadOnline(env: Env, scopes: string[]): Promise<Map<string, OnlineState>> {
   const m = new Map<string, OnlineState>();
   if (!scopes.length) return m;
-  const r = await env.DB.prepare(`SELECT scope, adj, n, wins, pnl, last FROM online_weights WHERE scope IN (${scopes.map(() => '?').join(',')})`).bind(...scopes).all<any>();
-  for (const x of r.results) m.set(x.scope, { adj: JSON.parse(x.adj), n: x.n, wins: x.wins, pnl: x.pnl, last: x.last });
+  const r = await env.DB.prepare(`SELECT scope, adj, n, wins, pnl, last FROM online_weights WHERE scope IN (${scopes.map(() => '?').join(',')})`).bind(...scopes.map((x) => V2 + x)).all<any>();
+  for (const x of r.results) m.set(x.scope.slice(V2.length), { adj: JSON.parse(x.adj), n: x.n, wins: x.wins, pnl: x.pnl, last: x.last });
   return m;
+}
+const saveOnline = (env: Env, scope: string, v: OnlineState) =>
+  env.DB.prepare(
+    `INSERT INTO online_weights (scope, adj, n, wins, pnl, last, updated_at) VALUES (?,?,?,?,?,?, datetime('now'))
+     ON CONFLICT(scope) DO UPDATE SET adj = excluded.adj, n = excluded.n, wins = excluded.wins, pnl = excluded.pnl, last = excluded.last, updated_at = excluded.updated_at`,
+  ).bind(V2 + scope, JSON.stringify(v.adj), v.n, v.wins, v.pnl, v.last);
+
+/** Sekali per pasar: susun ulang bobot v2 dari riwayat sinyal yang sudah selesai, tanpa JUAL IDX/kripto. */
+export async function rebuildOnline(env: Env): Promise<string | null> {
+  const done = new Set((await env.DB.prepare("SELECT scope FROM online_weights WHERE scope IN ('v2:IDX','v2:US','v2:CRYPTO')").all<{ scope: string }>()).results.map((r) => r.scope));
+  const market = (['IDX', 'US', 'CRYPTO'] as Market[]).find((m) => !done.has(V2 + m));
+  if (!market) return null;
+  const rows = (await env.DB.prepare(
+    `SELECT h.symbol, h.action, h.entry, h.exit_price, h.outcome, h.factors, h.closed_at, '' AS tag FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ?1 AND h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.entry IS NOT NULL
+     UNION ALL SELECT symbol, 'BUY', entry, exit_price, outcome, factors, closed_at, ' (bayangan)' FROM shadow_signals WHERE market = ?1 AND outcome IS NOT NULL AND exit_price IS NOT NULL ORDER BY closed_at`,
+  ).bind(market).all<{ symbol: string; action: 'BUY' | 'SELL'; entry: number; exit_price: number; outcome: string; factors: string; tag: string }>()).results.filter((r) => !isAvoid(market, r.action));
+  const st = new Map<string, OnlineState>([[market, emptyOnline()]]);
+  for (const r of rows) {
+    let pts = {}; try { pts = JSON.parse(r.factors || '{}').pts ?? {}; } catch { /* rusak */ }
+    const pnl = ((r.action === 'BUY' ? r.exit_price - r.entry : r.entry - r.exit_price) / r.entry) * 100 - ROUND_TRIP_FEE_PCT[market];
+    const label = `${r.symbol} ${r.action === 'BUY' ? 'BELI' : 'JUAL'}${r.tag} ${r.outcome} ${pnl > 0 ? '+' : ''}${pnl.toFixed(2)}%`;
+    for (const k of [r.symbol, market]) st.set(k, applyOutcome(st.get(k) ?? emptyOnline(), r.action, pts, pnl, label));
+  }
+  await env.DB.batch([...st].map(([k, v]) => saveOnline(env, k, v)));
+  return `${market}: ${rows.length} hasil`;
+}
+
+/** Penutupan hari bursa terakhir yang sudah selesai (dasar hitungan ARB). */
+function prevCloseOf(daily: Bar[], market: Market): number | null {
+  const today = exchangeLocal(market, nowSec()).ymd, open = marketStatus(market).phase;
+  for (let k = daily.length - 1; k >= 0; k--) {
+    const d = exchangeLocal(market, daily[k].ts).ymd;
+    if (d < today || (d === today && open === 'sudah tutup')) return daily[k].close;
+  }
+  return null;
 }
 
 export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'market'>, ctx?: MarketContext | null) {
   const context = ctx === undefined ? await getContext(env) : ctx;
-  const [intraday, daily, sent, foreign, weights] = await Promise.all([
-    loadBars(env, s.symbol, '15m', 400),
-    loadBars(env, s.symbol, '1d', 300),
+  const [intraday, daily, sent, foreign, weights, models] = await Promise.all([
+    // Kripto 24 jam: 500 bar ±5 hari, supaya sinyal swing bisa dinilai sampai horizonnya habis.
+    loadBars(env, s.symbol, '15m', s.market === 'CRYPTO' ? 500 : 400),
+    loadDaily(env, s.symbol),
     newsSentiment(env, s.symbol),
     loadForeign(env, s.symbol),
     loadWeights(env, s.symbol, context),
+    loadModels(env),
   ]);
   const extra = contextScore(s.market, context);
   if (foreign) extra.factors.push(...foreign.factors);
-  const sig = analyze(intraday, daily, s.market, sent, await dayProfile(env, s.market), extra, weights ?? undefined);
+  if (intraday.length < 30) return null;
+  // Rencana utama: swing 1–5 hari bursa. Rencana intraday (sekunder) dihitung dari deret yang sama.
+  const ser0 = buildSeries(intraday, daily, s.market), last0 = intraday.length - 1;
+  const sig = evaluateAt(ser0, last0, sent, PROFILES.swing, extra, weights ?? undefined);
   if (!sig) return null;
+  const regime = marketRegime(s.market, context);
+  const marketTest = marketTestOf(models, s.market);
+  const dayPlan = evaluateAt(ser0, last0, sent, await dayProfile(env, s.market), extra, weights ?? undefined);
   const origBuy = sig.action === 'BUY' && sig.entry && sig.target && sig.stopLoss ? { entry: sig.entry, target: sig.target, stop: sig.stopLoss, score: sig.score } : null;
   // Filter masuk yang lolos uji mesin (tren indeks, jam sesi, di atas harga buka): bila gagal, BELI ditahan.
   if (sig.action === 'BUY') {
-    const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
-    const f = ef ? JSON.parse(ef.data)?.[s.market] : null;
+    const f = models.entry_filters?.[s.market] ?? null;
     if (f?.accepted && f.filters) {
       const fc = filterCtxAt(intraday, intraday.length - 1, s.market, null);
       fc.indexUp = s.market === 'IDX' ? context?.ihsgUp ?? null : s.market === 'CRYPTO' ? context?.btc?.up ?? null : context?.spxUp ?? null;
@@ -368,42 +465,20 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       }
     }
   }
-  // Peluang terkalibrasi dari uji mesin belajar (khusus sinyal BELI).
-  let prob: ReturnType<typeof probFor> = null;
-  if (sig.action === 'BUY') {
-    try {
-      const cal = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>();
-      prob = cal ? probFor(JSON.parse(cal.data)?.day?.[s.market], sig.score) : null;
-    } catch { /* belum ada kalibrasi */ }
-  }
-  // Gerbang pasar: bila uji terbaru mesin (>=100 transaksi, tunda data, setelah biaya) di pasar ini masih rugi rata-rata,
-  // BELI ditahan, kecuali peluang terkalibrasi sinyal ini >= 50%. Mesin tidak lagi menyarankan beli di kondisi yang terbukti rugi.
-  if (sig.action === 'BUY') {
-    try {
-      const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
-      const mt = ef ? JSON.parse(ef.data)?.[s.market]?.test?.standard : null;
-      if (mt && mt.trades >= 100 && mt.exp !== null && mt.exp <= 0 && !(prob && prob.p >= 50)) {
-        sig.action = 'HOLD';
-        sig.reasons.push(`Tahan beli: uji terbaru mesin di pasar ini masih rugi (${mt.trades} transaksi, menang ${mt.winRate}%, rata-rata ${mt.exp}%/transaksi)`);
-      }
-    } catch { /* tanpa data uji: biarkan */ }
-  }
-  // Algoritma khusus saham/koin ini (ditemukan mesin & lolos uji data baru KHUSUS di aset ini): boleh memberi BELI
-  // walau skor umum/gerbang pasar menahan, karena aset ini terbukti punya pola sendiri.
+  // Peluang terkalibrasi untuk aturan swing (kosong selama mesin belajar belum menguji aturan baru; angka aturan lama tidak dipakai).
+  const prob = sig.action === 'BUY' ? probFor(models.calibration?.swing?.[s.market], sig.score) : null;
+  // Algoritma khusus saham/koin ini (ditemukan mesin & lolos uji data baru KHUSUS di aset ini): boleh mengusulkan BELI,
+  // tetapi tetap harus lolos gerbang akhir yang sama dengan sinyal biasa.
   const dropPre: D1PreparedStatement[] = [];
   let special: any = null;
   try {
-    const smRow = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'symbol_methods'").first<{ data: string }>();
-    const sm = smRow ? JSON.parse(smRow.data)?.symbols?.[s.symbol] : null;
+    const sm = models.symbol_methods?.symbols?.[s.symbol] ?? null;
     if (sm?.accepted && sm.best && sig.action === 'HOLD' && intraday.length >= 60) {
       const ser = series(intraday), i = intraday.length - 1;
       if (fires(sm.best.id, intraday, ser, i) && Number.isFinite(ser.atr[i]) && ser.atr[i] > 0) {
-        const risk = sm.best.k * ser.atr[i];
         special = sm;
         sig.action = 'BUY';
-        sig.entry = sig.price;
-        sig.stopLoss = Math.round((sig.price - risk) * 1e4) / 1e4;
-        sig.target = Math.round((sig.price + sm.best.rr * risk) * 1e4) / 1e4;
+        if (sig.ref) { sig.entry = sig.ref.entry; sig.stopLoss = sig.ref.stopLoss; sig.target = sig.ref.target; }
         sig.reasons.unshift(`🔑 Algoritma khusus ${s.symbol}: ${sm.best.name} (uji data baru ${sm.best.test.trades}x, menang ${sm.best.test.winRate}%, rata-rata ${sm.best.test.exp}%/transaksi setelah biaya). Sifat: ${sm.character.label}.`);
       }
     }
@@ -411,17 +486,14 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   // Gabungan strategi pasar (aturan sendiri + strategi terkenal dari luar) yang lolos uji di data baru.
   let combo: any = null;
   try {
-    const mr = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'market_methods'").first<{ data: string }>();
-    const M = mr ? JSON.parse(mr.data)?.[s.market] : null;
+    const M = models.market_methods?.[s.market] ?? null;
     if (M?.accepted && sig.action === 'HOLD' && !special && intraday.length >= 60) {
       const on = firingNow(intraday, M.ids);
       const ser = series(intraday), i = intraday.length - 1;
       if (on.length >= M.votes && Number.isFinite(ser.atr[i]) && ser.atr[i] > 0) {
-        const risk = 1.5 * ser.atr[i];
         combo = { ids: on };
-        sig.action = 'BUY'; sig.entry = sig.price;
-        sig.stopLoss = Math.round((sig.price - risk) * 1e4) / 1e4;
-        sig.target = Math.round((sig.price + 1.5 * risk) * 1e4) / 1e4;
+        sig.action = 'BUY';
+        if (sig.ref) { sig.entry = sig.ref.entry; sig.stopLoss = sig.ref.stopLoss; sig.target = sig.ref.target; }
         sig.reasons.unshift(`🧩 Gabungan strategi lolos uji pasar ${s.market}: ${on.map((x: MethodId) => METHOD_NAMES[x]).join(' + ')} (uji ${M.test?.trades}x, menang ${M.test?.winRate}%, ${M.test?.exp}%/transaksi setelah biaya).`);
       }
     }
@@ -429,8 +501,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   // Machine learning (model yang lolos uji di data baru untuk pasar ini): bisa memberi BELI sendiri, atau memberi catatan bila tidak mendukung.
   let mlInfo: any = null;
   try {
-    const mr = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'ml_models'").first<{ data: string }>();
-    const M = mr ? JSON.parse(mr.data)?.[s.market] : null;
+    const M = models.ml_models?.[s.market] ?? null;
     if (M?.chosen) {
       const inp = liveInputs(intraday);
       if (inp) {
@@ -445,6 +516,16 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       }
     }
   } catch { /* tanpa model ML */ }
+  // Gerbang akhir: skor minimal, uji pasar, saklar rezim, dan rasio biaya. Berlaku untuk SEMUA sumber BELI di atas.
+  const wanted = sig.action === 'BUY';
+  const blocks = wanted ? gateBuy({ market: s.market, score: sig.score, entry: sig.entry, stop: sig.stopLoss, target: sig.target, feePct: ROUND_TRIP_FEE_PCT[s.market], marketTest, regime }) : [];
+  if (blocks.length) {
+    sig.action = 'HOLD'; sig.entry = sig.target = sig.stopLoss = null;
+    sig.reasons.unshift(...blocks.map((b) => 'Tahan beli: ' + b.text));
+  }
+  // Rencana intraday tidak pernah tampil BELI bila gerbang yang sama menahannya.
+  const dayBlocks = dayPlan?.action === 'BUY' ? gateBuy({ market: s.market, score: dayPlan.score, entry: dayPlan.entry, stop: dayPlan.stopLoss, target: dayPlan.target, feePct: ROUND_TRIP_FEE_PCT[s.market], marketTest: models.plan_tests?.[s.market]?.day ?? models.entry_filters?.[s.market]?.test?.standard ?? null, regime }) : [];
+  const intradayPlan = dayPlan ? { action: dayBlocks.length ? 'HOLD' : dayPlan.action, score: dayPlan.score, entry: dayPlan.ref?.entry ?? null, target: dayPlan.ref?.target ?? null, stop: dayPlan.ref?.stopLoss ?? null, blocks: dayBlocks.map((b) => b.text) } : null;
   // Sinyal bayangan: BELI yang ditahan tetap dicatat & dinilai supaya mesin terus belajar dari aset yang diblokir.
   if (origBuy && sig.action !== 'BUY') {
     try {
@@ -452,7 +533,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
       if (!openSh?.n) {
         const why = sig.reasons.filter((r) => r.startsWith('Tahan beli')).slice(-2).join(' · ').slice(0, 300) || 'ditahan';
         dropPre.push(env.DB.prepare('INSERT INTO shadow_signals (symbol, market, generated_at, source, why, score, entry, target, stop_loss, factors) VALUES (?,?,?,?,?,?,?,?,?,?)')
-          .bind(s.symbol, s.market, intraday[intraday.length - 1].ts, why.includes('rugi') ? 'gerbang pasar' : 'filter masuk', why, origBuy.score, origBuy.entry, origBuy.target, origBuy.stop, JSON.stringify({ pts: sig.factorPts })));
+          .bind(s.symbol, s.market, intraday[intraday.length - 1].ts, marketBlocked(marketTest) ? 'gerbang pasar' : 'filter masuk', why, origBuy.score, origBuy.entry, origBuy.target, origBuy.stop, JSON.stringify({ pts: sig.factorPts, hz: 'swing' })));
       }
     } catch { /* tabel belum ada */ }
   }
@@ -462,16 +543,14 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   // Tren turun: bila harga sedang turun, perkiraan seberapa jauh lagi & berapa lama sampai dasar (dipelajari CI, diuji).
   let downFc: DownForecast | null = null;
   try {
-    const dm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'downside'").first<{ data: string }>();
-    if (dm) downFc = forecastDown(intraday, daily, s.market, JSON.parse(dm.data)?.[s.market] ?? null);
+    if (models.downside) downFc = forecastDown(intraday, daily, s.market, models.downside[s.market] ?? null);
   } catch { /* model belum ada */ }
   // Tren jangka pendek (±1 jam & ±3 jam) + penilaian live: naik dan turun dicatat dan dinilai dengan cara yang sama.
   let trendNow: TrendNow | null = null;
   try {
-    const tm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'short_trend'").first<{ data: string }>();
-    trendNow = shortTrendNow(intraday, tm ? JSON.parse(tm.data)?.[s.market] ?? null : null);
+    trendNow = shortTrendNow(intraday, models.short_trend?.[s.market] ?? null);
     const lastTs = intraday[intraday.length - 1].ts;
-    const open = await env.DB.prepare('SELECT id, at, price FROM trend_calls WHERE symbol = ? AND r3 IS NULL AND at > ?').bind(s.symbol, lastTs - 10 * 86400).all<{ id: number; at: number; price: number }>();
+    const open = await env.DB.prepare('SELECT id, at, price FROM trend_calls WHERE symbol = ? AND r3 IS NULL AND at > ?').bind(s.symbol, lastTs - 6 * 86400).all<{ id: number; at: number; price: number }>();
     for (const e of open.results) {
       const k = intraday.findIndex((b) => b.ts >= e.at);
       if (k >= 0 && k + 12 < intraday.length) dropStmts.push(env.DB.prepare('UPDATE trend_calls SET r1 = ?, r3 = ? WHERE id = ?').bind(Math.round((intraday[k + 4].close / e.price - 1) * 10000) / 100, Math.round((intraday[k + 12].close / e.price - 1) * 10000) / 100, e.id));
@@ -484,9 +563,8 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   // Trading harian/mingguan/bulanan: dicatat sekali sehari per aset, dinilai live saat jangka waktunya habis.
   let swing: any = null;
   try {
-    const sm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'swing'").first<{ data: string }>();
     const price = intraday[intraday.length - 1].close, lastTs = intraday[intraday.length - 1].ts;
-    swing = swingNow(daily, price, sm ? JSON.parse(sm.data)?.[s.market] ?? null : null);
+    swing = swingNow(daily, price, models.swing?.[s.market] ?? null);
     const open = await env.DB.prepare('SELECT id, horizon, made_at, price FROM swing_calls WHERE symbol = ? AND closed_at IS NULL AND made_at > ?').bind(s.symbol, lastTs - 70 * 86400).all<{ id: number; horizon: SwingH; made_at: number; price: number }>();
     for (const e of open.results) {
       const k = daily.findIndex((b) => b.ts > e.made_at), due = k + (SWING_H[e.horizon] ?? 1) - 1;
@@ -545,8 +623,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     }
     // Umpan balik ke analisa: bila BELI muncul saat penyebab yang dulu sering diikuti penurunan lanjutan sedang aktif, beri peringatan.
     if (sig.action === 'BUY') {
-      const ds = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'drop_stats'").first<{ data: string }>();
-      const stats: CauseStat[] = ds ? JSON.parse(ds.data)?.[s.market] ?? [] : [];
+      const stats: CauseStat[] = models.drop_stats?.[s.market] ?? [];
       const active = diagnoseDrop({ symbol: s.symbol, market: s.market, intraday, daily, sig, ctx: context, news: sent, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5 } : null, drop, breadth: null, peers: null });
       for (const c of active) {
         const st = stats.find((x) => x.key === c.key);
@@ -560,13 +637,13 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     env.DB.prepare(
       `INSERT OR REPLACE INTO signals (symbol, generated_at, price, action, score, confidence, entry, target, stop_loss, reasons, indicators, details)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, dayChg: drop.dayPct, down: downFc, trend: trendNow, swing, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, combo, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
+    ).bind(s.symbol, ts, sig.price, sig.action, sig.score, sig.confidence, sig.entry, sig.target, sig.stopLoss, JSON.stringify(sig.reasons), JSON.stringify(sig.indicators), JSON.stringify({ prob, hz: 'swing', gate: { wanted, blocks }, intraday: intradayPlan, prevClose: prevCloseOf(daily, s.market), dayChg: drop.dayPct, down: downFc, trend: trendNow, swing, ref: sig.ref ?? null, ml: mlInfo, special: special ? { id: special.best.id, name: special.best.name, test: special.best.test, character: special.character.label } : null, combo, patterns: sig.patterns, flow: sig.flow, agreement: sig.agreement, conflicts: sig.conflicts, learned: !!weights, foreign: foreign ? { status: foreign.status, pct5: foreign.pct5, net5Value: foreign.net5Value, date: foreign.latestDate } : null })),
   ];
   // Jangan mengulang sinyal: maks. 1 sinyal terbuka per saham, dan jeda 1 hari bursa (±20 jam) setelah kena stop.
   const recent = sig.action !== 'HOLD'
     ? await env.DB.prepare(
-        "SELECT SUM(outcome IS NULL) AS open, SUM(outcome = 'stop' AND closed_at > ?) AS stops FROM signal_history WHERE symbol = ?",
-      ).bind(nowSec() - 20 * 3600, s.symbol).first<{ open: number | null; stops: number | null }>()
+        "SELECT SUM(outcome IS NULL) AS open, SUM(outcome = 'stop' AND closed_at > ?) AS stops FROM signal_history WHERE symbol = ? AND action = ?",
+      ).bind(nowSec() - 20 * 3600, s.symbol, sig.action).first<{ open: number | null; stops: number | null }>()
     : null;
   if (sig.action !== 'HOLD' && prev?.action !== sig.action && !(recent?.open ?? 0) && !(recent?.stops ?? 0)) {
     const lw = await env.DB.prepare('SELECT stats FROM learned_weights WHERE symbol = ?').bind(s.symbol).first<{ stats: string }>();
@@ -574,7 +651,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     try { regimeOf = lw ? JSON.parse(lw.stats).daily?.currentRegime : undefined; } catch { /* lama */ }
     stmts.push(
       env.DB.prepare('INSERT INTO signal_history (symbol, generated_at, action, score, entry, target, stop_loss, confidence, factors) VALUES (?,?,?,?,?,?,?,?,?)')
-        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ pts: sig.factorPts, learned: !!weights, sp: special?.best?.id ?? null, ml: mlInfo?.pass && origBuy === null ? mlInfo.model : null, ctx: {
+        .bind(s.symbol, ts, sig.action, sig.score, sig.entry, sig.target, sig.stopLoss, sig.confidence, JSON.stringify({ hz: 'swing', pts: sig.factorPts, learned: !!weights, sp: special?.best?.id ?? null, ml: mlInfo?.pass && origBuy === null ? mlInfo.model : null, ctx: {
           // Semua parameter saat sinyal dibuat: dipelajari nanti per jam/hari/bulan/kondisi pasar.
           agree: sig.agreement, pat: sig.patterns.daily, ipat: sig.patterns.intraday, flow: sig.flow?.status ?? null,
           fgn: foreign?.status ?? null, rsi: sig.indicators.rsi, drsi: sig.indicators.dailyRsi, adx: sig.indicators.adx,
@@ -588,9 +665,8 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   if (s.market === 'CRYPTO' && sig.action === 'BUY' && sig.entry && sig.target && sig.stopLoss) {
     // Notifikasi Telegram headadmin (bila dihubungkan): peluang terkalibrasi >= 50% atau lolos filter inti.
     try {
-      const ef = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
-      const mt = ef ? JSON.parse(ef.data)?.CRYPTO?.test?.standard ?? null : null;
-      const lv = await env.DB.prepare('SELECT COUNT(*) AS n, SUM(exit_price > entry) AS wins FROM signal_history WHERE symbol = ? AND outcome IS NOT NULL').bind(s.symbol).first<{ n: number; wins: number | null }>();
+      const mt = marketTest ? { trades: marketTest.trades, winRate: marketTest.winRate, exp: marketTest.exp ?? 0 } : null;
+      const lv = await env.DB.prepare("SELECT COUNT(*) AS n, SUM((exit_price - entry) / entry * 100 > 0.3) AS wins FROM signal_history WHERE symbol = ? AND action = 'BUY' AND outcome IS NOT NULL").bind(s.symbol).first<{ n: number; wins: number | null }>();
       await maybeAlertCrypto(env, {
         symbol: s.symbol, price: sig.price, entry: sig.entry, target: sig.target, stop: sig.stopLoss, score: sig.score, agreement: sig.agreement,
         rsi: sig.indicators.rsi ?? null, patterns: [...sig.patterns.daily, ...sig.patterns.intraday], reasons: sig.reasons,
@@ -603,17 +679,18 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
   )
     .bind(s.symbol)
     .all<{ id: number; generated_at: number; action: string; entry: number; target: number; stop_loss: number; factors: string }>();
-  const resolved = resolveOutcomes(open.results, intraday, (await dayProfile(env, s.market)).exitMode ?? 'fixed');
+  const resolved = resolveOutcomes(open.results, intraday, s.market, (await dayProfile(env, s.market)).exitMode ?? 'fixed');
   for (const u of resolved) {
     stmts.push(env.DB.prepare('UPDATE signal_history SET outcome = ?, exit_price = ?, closed_at = ? WHERE id = ?').bind(u.outcome, u.exit, u.at, u.id));
   }
   // Sinyal bayangan yang sudah selesai: dinilai dengan aturan yang sama, lalu ikut dipelajari.
   const shOpen = await env.DB.prepare("SELECT id, generated_at, 'BUY' AS action, entry, target, stop_loss, factors FROM shadow_signals WHERE symbol = ? AND outcome IS NULL")
     .bind(s.symbol).all<{ id: number; generated_at: number; action: string; entry: number; target: number; stop_loss: number; factors: string }>().catch(() => ({ results: [] as any[] }));
-  const shResolved = resolveOutcomes(shOpen.results, intraday, 'fixed');
+  const shResolved = resolveOutcomes(shOpen.results, intraday, s.market);
   for (const u of shResolved) stmts.push(env.DB.prepare('UPDATE shadow_signals SET outcome = ?, exit_price = ?, closed_at = ? WHERE id = ?').bind(u.outcome, u.exit, u.at, u.id));
   const learnList = [
-    ...resolved.map((u) => ({ u, h: open.results.find((x) => x.id === u.id)!, tag: '' })),
+    // JUAL di IDX/kripto = hindari beli, bukan posisi: tidak ikut mengubah bobot belajar.
+    ...resolved.map((u) => ({ u, h: open.results.find((x) => x.id === u.id)!, tag: '' })).filter((x) => !isAvoid(s.market, x.h.action)),
     ...shResolved.map((u) => ({ u, h: shOpen.results.find((x: any) => x.id === u.id)!, tag: ' (bayangan)' })),
   ];
   if (learnList.length) {
@@ -632,12 +709,7 @@ export async function analyzeSymbol(env: Env, s: Pick<SymbolRow, 'symbol' | 'mar
     for (const [scope, v] of [[s.symbol, st], [s.market, mk]] as const) {
       const d = weightDiff(on.get(scope)?.adj ?? {}, v.adj, 0.005);
       if (d.length) stmts.push(changeStmt(env, { scope, kind: 'live', title: `${scope === s.market ? 'Pasar ' + scope : scope}: belajar dari hasil live (${v.last})`, ...describeDiff(d), result: `${v.n} hasil live, menang ${v.n ? Math.round((v.wins / v.n) * 100) : 0}%, total ${v.pnl}%` }));
-      stmts.push(
-        env.DB.prepare(
-          `INSERT INTO online_weights (scope, adj, n, wins, pnl, last, updated_at) VALUES (?,?,?,?,?,?, datetime('now'))
-           ON CONFLICT(scope) DO UPDATE SET adj = excluded.adj, n = excluded.n, wins = excluded.wins, pnl = excluded.pnl, last = excluded.last, updated_at = excluded.updated_at`,
-        ).bind(scope, JSON.stringify(v.adj), v.n, v.wins, v.pnl, v.last),
-      );
+      stmts.push(saveOnline(env, scope, v));
     }
   }
   stmts.push(...dropStmts);
@@ -695,9 +767,6 @@ export async function updateDropStats(env: Env) {
   const r = await env.DB.prepare("SELECT market, causes, after_pct FROM drop_events WHERE after_pct IS NOT NULL AND at > strftime('%s','now','-365 days') ORDER BY at DESC LIMIT 3000").all<{ market: string; causes: string; after_pct: number }>();
   await env.DB.batch([
     env.DB.prepare("INSERT OR REPLACE INTO market_context (key, data, updated_at) VALUES ('drop_stats', ?, ?)").bind(JSON.stringify({ ...causeStats(r.results), at: nowSec(), n: r.results.length, downLive: await downLive(env), trendLive: await trendLive(env), swingLive: await swingLive(env) }), nowSec()),
-    env.DB.prepare("DELETE FROM drop_events WHERE at < strftime('%s','now','-400 days')"),
-    env.DB.prepare("DELETE FROM trend_calls WHERE at < strftime('%s','now','-120 days')"),
-    env.DB.prepare("DELETE FROM swing_calls WHERE made_at < strftime('%s','now','-400 days')"),
   ]);
 }
 
@@ -705,10 +774,18 @@ async function watchdog(env: Env, rows: SymbolRow[]) {
   const lm = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'learning_meta'").first<{ data: string }>();
   const trainedAt = lm ? JSON.parse(lm.data).trainedAt : '';
   const ageH = trainedAt ? (Date.now() - Date.parse(trainedAt)) / 3600000 : 99;
-  if (ageH > 2) await tgSystemAlert(env, 'learn', `Mesin belajar terakhir berlatih ${trainedAt ? Math.round(ageH) + ' jam lalu' : 'belum pernah'}. Biasanya terus-menerus (tiap ±6–15 menit). Cek GitHub → Actions → "Mesin belajar JTRADING" (mungkin jadwalnya dimatikan); belajar langsung dari sinyal live tetap berjalan.`);
+  if (ageH > 9) await tgSystemAlert(env, 'learn', `Mesin belajar terakhir berlatih ${trainedAt ? Math.round(ageH) + ' jam lalu' : 'belum pernah'}. Hasil latihan biasanya diambil tiap ±6 jam. Cek GitHub → Actions → "Mesin belajar JTRADING" (mungkin jadwalnya dimatikan); belajar langsung dari sinyal live tetap berjalan.`);
   const crypto = rows.filter((r) => r.market === 'CRYPTO' && r.last_intraday_at);
   const newest = crypto.reduce((a, r) => Math.max(a, Date.parse(String(r.last_intraday_at).replace(' ', 'T') + 'Z')), 0);
   if (crypto.length && newest && Date.now() - newest > 45 * 60000) await tgSystemAlert(env, 'data', `Harga kripto tidak berhasil diperbarui selama ${Math.round((Date.now() - newest) / 60000)} menit. Sumber data mungkin sedang gangguan; JTRADING terus mencoba ulang tiap menit.`);
+}
+
+let onlineReady = false;
+async function rebuildOnlineOnce(env: Env) {
+  if (onlineReady) return null;
+  const r = await rebuildOnline(env);
+  if (!r) onlineReady = true;
+  return r;
 }
 
 export async function runIngest(env: Env, force = false): Promise<IngestReport> {
@@ -723,6 +800,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
      WHERE active = 1 ORDER BY COALESCE(last_intraday_at, '1970-01-01') ASC`,
   ).all<SymbolRow>();
   let batch = Number(env.BATCH_SIZE ?? 6);
+  try { const rb = await rebuildOnlineOnce(env); if (rb) batch = Math.min(batch, 1); } catch (e) { report.errors.push('bobot: ' + String(e)); }
   if (new Date().getUTCMinutes() % 15 === 0) await watchdog(env, rows.results).catch(() => {});
   if (new Date().getUTCMinutes() === 10) await updateDropStats(env).catch(() => {});
   try {
@@ -739,7 +817,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
     const lr = await syncLearning(env);
     if (lr.fetched) {
       report.fetches++;
-      if (lr.stored) batch = Math.min(batch, 2);
+      if (lr.stored) { batch = Math.min(batch, 2); modelCache = null; }
     }
     if (lr.error) report.errors.push(lr.error);
   } catch (e) {
@@ -787,6 +865,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
         const q = await fetchChart(s.symbol, '1d', needBackfill ? '5y' : '1mo');
         report.fetches++;
         await insertBars(env, s.symbol, '1d', q.bars.filter((b) => b.ts >= last));
+        dailyCache.delete(s.symbol);
         sets.push("last_daily_at = datetime('now')");
         if (needBackfill) sets.push('history_backfilled = 1');
       }
@@ -817,13 +896,7 @@ export async function runIngest(env: Env, force = false): Promise<IngestReport> 
     }
   }
 
-  // Bersihkan data lama supaya tetap di bawah kuota D1 gratis.
-  if (new Date().getUTCMinutes() === 7) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM price_bars WHERE interval = '15m' AND ts < ?").bind(nowSec() - 90 * 86400),
-      env.DB.prepare('DELETE FROM news_items WHERE published_at < ?').bind(nowSec() - 30 * 86400),
-      env.DB.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')"),
-    ]);
-  }
+  // Data lama hanya DIHITUNG (dry-run) sekali sehari; penghapusan butuh persetujuan headadmin (lihat retention.ts).
+  try { await scheduledRetention(env); } catch (e) { report.errors.push('retensi: ' + String(e)); }
   return report;
 }

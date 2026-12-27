@@ -291,7 +291,7 @@ test('Mode Ketat: syarat & ukuran posisi', async () => {
   assert.ok(!strictPass(strictChecks({ ...sig, factorPts: { trend_daily: -5 } }, 'IDX', 1e10)));
   assert.ok(!strictPass(strictChecks(sig, 'IDX', 1e8))); // tidak likuid
   const p = positionSize(10_000_000, 1000, 975, 'IDX', 1)!;
-  assert.equal(p.lots, 40); // risiko Rp100rb / Rp25 per lembar = 4000 lembar
+  assert.equal(p.lots, 34); // risiko Rp100rb / (Rp25 + biaya 0,4% = Rp4) per lembar = 3448 lembar
   assert.ok(p.maxLoss <= 100_000);
 });
 

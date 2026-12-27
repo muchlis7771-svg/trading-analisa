@@ -3,18 +3,21 @@ import type { Market } from './analysis/signal.ts';
 import { AuthContext, loadAuth, login, logout, register, requireAdmin, requireAuth, requireFeature } from './auth.ts';
 import { fetchChart, fetchChartCached, fetchSpark } from './data/yahoo.ts';
 import { archiveStats } from './archive.ts';
-import { analyzeSymbol, dayProfile, liveRegime, loadOnline, getContext, loadBars, loadForeign, loadWeights, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
+import { analyzeSymbol, dayProfile, liveRegime, loadOnline, getContext, loadBars, loadForeign, loadModels, loadWeights, marketRegime, marketTestOf, marketOpen, newsSentiment, runIngest, updateForeign } from './ingest.ts';
 import { runScanner, UNIVERSE } from './scanner.ts';
 import { learningStatements } from './learning.ts';
 import { FACTOR_CATS, ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
 import { combineWeights } from './analysis/online.ts';
 import { bayes, smoothSeries, smoothTrend } from './analysis/smooth.ts';
 import { shares, type Cause } from './analysis/drop.ts';
+import { gateBuy, isAvoid, MIN_BUY_SCORE, splitStats } from './analysis/orders.ts';
+import { lastRetention, POLICIES, retentionMode, runRetention } from './retention.ts';
 import { contextScore } from './analysis/context.ts';
 import { audit, body, Env, HttpError, json, nowSec } from './lib/http.ts';
 import { ensureSchema } from './migrate.ts';
 import { breakEven, chanceNow, stateKey, TARGETS } from './analysis/targets.ts';
 import { tgClear, tgLink, tgSaveToken, tgSend, tgStatus, cryptoAlertText } from './telegram.ts';
+import { dateLabel, marketStatus } from './analysis/calendar.ts';
 import { exchangeSlot, judgeToday, MONTHS, WEEKDAYS } from './analysis/today.ts';
 
 type Handler = (req: Request, env: Env, ctx: AuthContext | null, params: Record<string, string>, ec: ExecutionContext) => Promise<Response>;
@@ -28,6 +31,11 @@ function route(method: string, path: string, handler: Handler) {
 
 const featureForMarket = (m: string) => (m === 'IDX' ? 'signals_idx' : m === 'CRYPTO' ? 'signals_crypto' : 'signals_global');
 const parseMarket = (v: string | null): Market => { const m = (v ?? 'IDX').toUpperCase(); return m === 'US' || m === 'CRYPTO' ? m : 'IDX'; };
+
+/** Baris JUAL di IDX/kripto bukan posisi (tidak bisa short): dikeluarkan dari win rate & PnL, dihitung sebagai filter hindari. */
+const TRADE_SQL = "(h.action = 'BUY' OR (h.action = 'SELL' AND s.market = 'US'))";
+/** Sinyal BELI peninggalan aturan lama (belum dianalisa ulang) yang tidak memenuhi batas skor tidak ditampilkan sebagai BELI. */
+const liveAction = (r: any) => (r.action === 'BUY' && r.score < MIN_BUY_SCORE ? 'HOLD' : r.action);
 
 async function symbolRow(env: Env, symbol: string) {
   const row = await env.DB.prepare('SELECT symbol, name, market, active FROM symbols WHERE symbol = ?')
@@ -228,7 +236,7 @@ route('GET', '/api/public/top', async (_req, env) => {
             json_extract(g.details, '$.prob.p') AS prob, json_extract(g.details, '$.prob.n') AS prob_n,
             (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
      FROM signals g JOIN symbols s ON s.symbol = g.symbol
-     WHERE s.active = 1 AND g.action = 'BUY' ORDER BY g.score DESC LIMIT 8`,
+     WHERE s.active = 1 AND g.action = 'BUY' AND g.score >= ${MIN_BUY_SCORE} ORDER BY g.score DESC LIMIT 8`,
   ).all();
   const total = await env.DB.prepare('SELECT COUNT(*) AS n FROM symbols WHERE active = 1').first<{ n: number }>();
   return json({ items: r.results, monitored: total?.n ?? 0, marketOpen: { IDX: marketOpen('IDX'), US: marketOpen('US') } });
@@ -243,6 +251,7 @@ route('GET', '/api/signals', async (req, env, ctx) => {
             json_extract(g.details, '$.flow.status') AS flow,
             json_extract(g.details, '$.ref.entry') AS ref_entry, json_extract(g.details, '$.ref.target') AS ref_target, json_extract(g.details, '$.ref.stopLoss') AS ref_stop,
             json_extract(g.indicators, '$.atr') AS atr15,
+            json_extract(g.details, '$.prob.p') AS prob, json_extract(g.details, '$.gate') AS gate, json_extract(g.details, '$.intraday') AS intraday, json_extract(g.details, '$.prevClose') AS arb_base, json_extract(g.details, '$.hz') AS hz,
             (SELECT close FROM price_bars p WHERE p.symbol = s.symbol AND p.interval = '1d' ORDER BY ts DESC LIMIT 1 OFFSET 1) AS prev_close
      FROM symbols s LEFT JOIN signals g ON g.symbol = s.symbol
      WHERE s.active = 1 AND s.market = ? ORDER BY ABS(COALESCE(g.score, 0)) DESC`,
@@ -250,30 +259,38 @@ route('GET', '/api/signals', async (req, env, ctx) => {
     .bind(market)
     .all<any>();
   const acc = await env.DB.prepare(
-    `SELECT COUNT(*) AS n, SUM(outcome = 'target') AS wins, SUM(outcome = 'stop') AS losses
-     FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ? AND outcome IN ('target','stop')`,
+    `SELECT h.action, s.market, h.entry, h.exit_price FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ? AND h.outcome IS NOT NULL AND h.generated_at > ?`,
   )
-    .bind(market)
-    .first<{ n: number; wins: number; losses: number }>();
+    .bind(market, nowSec() - 365 * 86400)
+    .all<any>();
+  const st = splitStats(acc.results, ROUND_TRIP_FEE_PCT);
+  const models = await loadModels(env), gctx = await getContext(env);
   const calRow = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>();
   let calibration: any = null;
-  try { const c = calRow ? JSON.parse(calRow.data) : null; calibration = c ? { day: c.day?.[market] ?? null, hour: c.hour?.[market] ?? null, trainedAt: c.trainedAt } : null; } catch { /* lama */ }
+  try { const c = calRow ? JSON.parse(calRow.data) : null; calibration = c ? { swing: c.swing?.[market] ?? null, day: c.day?.[market] ?? null, hour: c.hour?.[market] ?? null, trainedAt: c.trainedAt } : null; } catch { /* lama */ }
   return json({
     market,
     calibration,
+    minScore: MIN_BUY_SCORE,
+    marketTest: marketTestOf(models, market as Market),
+    regime: marketRegime(market as Market, gctx),
     marketOpen: marketOpen(market as Market),
     // Level acuan untuk saham yang belum BELI (dipantau, bukan untuk masuk). Data lama tanpa acuan: perkiraan dari ATR 15 menit.
     items: rows.results.map((r: any) => {
       if (r.ref_entry == null && r.price && r.atr15) {
-        const risk = 2 * r.atr15, rr = 1.5;
+        const risk = 2 * r.atr15, rr = 2;
         const dp = r.price >= 100 ? 0 : r.price >= 1 ? 2 : 6;
         const rd = (v: number) => Math.round(v * 10 ** dp) / 10 ** dp;
         r.ref_entry = rd(r.price); r.ref_stop = rd(r.price - risk); r.ref_target = rd(r.price + rr * risk); r.ref_rough = 1;
       }
       delete r.atr15;
+      r.action = liveAction(r);
+      for (const k of ['gate', 'intraday']) try { r[k] = r[k] ? JSON.parse(r[k]) : null; } catch { r[k] = null; }
       return r;
     }),
-    accuracy: acc && acc.n ? { closed: acc.n, wins: acc.wins, losses: acc.losses, winRate: Math.round((acc.wins / acc.n) * 1000) / 10 } : null,
+    // Untung/rugi setelah biaya, 365 hari terakhir; JUAL IDX/kripto dipisah sebagai filter hindari.
+    accuracy: st.trade.n ? { closed: st.trade.n, wins: st.trade.wins, losses: st.trade.n - st.trade.wins, winRate: st.trade.winRate, pnl: st.trade.pnl } : null,
+    avoid: st.avoid,
   });
 });
 
@@ -347,7 +364,7 @@ route('GET', '/api/trend', async (req, env, ctx) => {
     env.DB.prepare(`SELECT g.symbol, s.name, g.price, g.action, g.generated_at, json_extract(g.details, '$.trend') AS trend, json_extract(g.details, '$.down') AS down FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE s.market = ? AND s.active = 1`).bind(market).all<any>(),
     env.DB.prepare("SELECT data FROM market_context WHERE key = 'short_trend'").first<{ data: string }>(),
     env.DB.prepare("SELECT data FROM market_context WHERE key = 'drop_stats'").first<{ data: string }>(),
-    env.DB.prepare("SELECT COUNT(*) AS n, SUM(h.outcome = 'target') AS wins FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ? AND h.outcome IN ('target','stop') AND h.generated_at > strftime('%s','now','-90 days')").bind(market).first<{ n: number; wins: number }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n, SUM((h.exit_price - h.entry) / h.entry * 100 > ${ROUND_TRIP_FEE_PCT[market]}) AS wins FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE s.market = ? AND h.action = 'BUY' AND h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.generated_at > strftime('%s','now','-90 days')`).bind(market).first<{ n: number; wins: number }>(),
   ]);
   const model = tm ? JSON.parse(tm.data) : null, st = ds ? JSON.parse(ds.data) : null;
   const items = rows.results.map((r) => ({ symbol: r.symbol, name: r.name, price: r.price, action: r.action, at: r.generated_at, trend: r.trend ? JSON.parse(r.trend) : null, down: r.down ? JSON.parse(r.down) : null }));
@@ -424,6 +441,7 @@ route('GET', '/api/stock/:symbol', async (_req, env, ctx, p) => {
     loadForeign(env, s.symbol),
   ]);
   if (sig) {
+    sig.action = liveAction(sig);
     sig.reasons = JSON.parse(sig.reasons);
     sig.indicators = JSON.parse(sig.indicators);
     sig.details = JSON.parse(sig.details || '{}');
@@ -454,14 +472,14 @@ route('GET', '/api/stock/:symbol/bars', async (req, env, ctx, p) => {
   const lwRow = await env.DB.prepare('SELECT stats FROM learned_weights WHERE symbol = ?').bind(s.symbol).first<{ stats: string }>();
   const regime = (() => { try { return liveRegime(JSON.parse(lwRow?.stats || '{}').daily?.currentRegime, context); } catch { return null; } })();
   const tuned = sr ? JSON.parse(sr.data)?.[interval === '15m' ? 'day' : 'hour']?.[s.market] ?? null : null;
-  const ef = interval === '15m' ? await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>() : null;
-  const marketTest = (() => { try { return ef ? JSON.parse(ef.data)?.[s.market]?.test?.standard ?? null : null; } catch { return null; } })();
-  return json({ marketTest, symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, profile: interval === '15m' ? await dayProfile(env, s.market) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
+  const marketTest = marketTestOf(await loadModels(env), s.market);
+  return json({ marketTest, symbol: s.symbol, market: s.market, interval, bars: q.bars, daily, newsSentiment: sent, extra, weights, strict: tuned, liveRecord, regime, regimeSwitch: marketRegime(s.market, context), profile: interval === '15m' ? PROFILES.swing : null, dayProfile: interval === '15m' ? await dayProfile(env, s.market) : null, strictTrainedAt: sr ? JSON.parse(sr.data).trainedAt : null });
 });
 
 // ---------- Akurasi jujur & mesin belajar ----------
 /** Laba/rugi bersih (setelah biaya) dari 1 baris signal_history yang sudah selesai. */
 function closedPnl(r: any): number | null {
+  if (isAvoid(r.market, r.action)) return null; // hindari beli = tetap tunai, tidak ada untung/rugi
   const exit = r.exit_price ?? (r.outcome === 'target' ? r.target : r.outcome === 'stop' ? r.stop_loss : null);
   if (!exit || !r.entry) return null;
   const gross = ((r.action === 'BUY' ? exit - r.entry : r.entry - exit) / r.entry) * 100;
@@ -488,13 +506,17 @@ route('GET', '/api/today', async (req, env, ctx) => {
     ).bind(market, nowSec() - 365 * 86400).all<any>(),
     getContext(env),
   ]);
-  const efRow = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'entry_filters'").first<{ data: string }>();
-  const marketTest = (() => { try { return efRow ? JSON.parse(efRow.data)?.[market]?.test?.standard ?? null : null; } catch { return null; } })();
-  const now = exchangeSlot(nowSec(), market);
+  const marketTest = marketTestOf(await loadModels(env), market);
+  const regimeNow = marketRegime(market, cx);
+  const status = marketStatus(market);
+  // Bursa tutup: jam/hari yang dipakai adalah pembukaan sesi berikutnya, bukan jam sekarang.
+  const inSession = status.phase === 'buka' || status.phase === 'istirahat';
+  const now = exchangeSlot(inSession ? nowSec() : status.nextOpenTs, market);
   const slotRows = hist.results.filter((r) => exchangeSlot(r.generated_at, market).hour === now.hour);
-  const slot = { label: `jam ${String(now.hour).padStart(2, '0')}.00 bursa`, ...agg(slotRows) };
+  const slot = { label: inSession ? `jam ${String(now.hour).padStart(2, '0')}.00 bursa` : `jam buka sesi berikutnya (${String(now.hour).padStart(2, '0')}.00)`, ...agg(slotRows) };
   const dayRows = hist.results.filter((r) => exchangeSlot(r.generated_at, market).weekday === now.weekday);
   const items = rows.results.filter((r) => r.action).map((r) => {
+    r.action = liveAction(r);
     let det: any = {}, ind: any = {}, st: any = {};
     try { det = JSON.parse(r.details || '{}'); ind = JSON.parse(r.indicators || '{}'); st = JSON.parse(r.stats || '{}'); } catch { /* data lama */ }
     const live = agg(hist.results.filter((h) => h.symbol === r.symbol));
@@ -510,14 +532,16 @@ route('GET', '/api/today', async (req, env, ctx) => {
       marketChangePct: market === 'IDX' ? cx?.ihsg?.changePct ?? null : market === 'CRYPTO' ? cx?.btc?.changePct ?? null : cx?.spx?.lastDayPct ?? null,
       live: live.n ? live : null,
       backtest: bt ? { trades: bt.trades, winRate: bt.winRate, pnl: bt.totalPnlPct } : null,
-      slot, dataAgeMin: r.generated_at ? (nowSec() - r.generated_at) / 60 : null, marketTest,
+      slot, // Saat bursa tutup data memang berasal dari sesi terakhir, jadi umur data tidak dipakai untuk menilai.
+      dataAgeMin: inSession && r.generated_at ? (nowSec() - r.generated_at) / 60 : null, marketTest,
     });
-    return { symbol: r.symbol, name: r.name, price: r.price, action: r.action, score: r.score, entry: r.entry, target: r.target, stop_loss: r.stop_loss, generated_at: r.generated_at, patterns: det.patterns?.daily ?? [], regime, ...j };
+    return { symbol: r.symbol, name: r.name, price: r.price, action: r.action, score: r.score, entry: r.entry, target: r.target, stop_loss: r.stop_loss, generated_at: r.generated_at, patterns: det.patterns?.daily ?? [], regime, gate: det.gate ?? null, hz: det.hz ?? null, arb_base: det.prevClose ?? null, intraday: det.intraday ?? null, flow: det.flow?.status ?? null, ...j };
   });
   const rank = { LAYAK: 0, PANTAU: 1, HINDARI: 2 } as const;
   items.sort((a, b) => rank[a.verdict] - rank[b.verdict] || b.points - a.points);
   return json({
-    market, marketOpen: marketOpen(market), at: nowSec(),
+    market, marketOpen: marketOpen(market), at: nowSec(), minScore: MIN_BUY_SCORE, marketTest, regime: regimeNow,
+    status: { phase: status.phase, inSession, nextSession: dateLabel(status.nextSession), nextOpenTs: status.nextOpenTs, lastSession: dateLabel(status.lastSession) },
     context: { eventRisk: cx?.eventRisk ?? null, ihsg: cx?.ihsg ?? null, spx: cx?.spx ?? null, btc: cx?.btc ?? null, usdidr: cx?.usdidr ?? null, vix: cx?.vix ?? null, macroId: cx?.macroId ?? null, macroGlobal: cx?.macroGlobal ?? null },
     slot, weekday: { label: WEEKDAYS[now.weekday], ...agg(dayRows) }, month: MONTHS[now.month - 1],
     items,
@@ -547,8 +571,12 @@ route('GET', '/api/learning', async (req, env, ctx) => {
       .all<any>(),
   ]);
   // Hasil tiap sinyal live: untung/rugi bersih setelah perkiraan biaya.
-  const closed = rows.results
-    .filter((r) => r.outcome && r.entry)
+  const doneAll = rows.results.filter((r) => r.outcome && r.entry);
+  const avoidRows = doneAll.filter((r) => isAvoid(r.market, r.action));
+  const avoidBy = new Map<string, any[]>();
+  for (const r of avoidRows) (avoidBy.get(r.symbol) ?? avoidBy.set(r.symbol, []).get(r.symbol)!).push(r);
+  const closed = doneAll
+    .filter((r) => !isAvoid(r.market, r.action))
     .map((r) => {
       const exit = r.exit_price ?? (r.outcome === 'target' ? r.target : r.outcome === 'stop' ? r.stop_loss : null);
       const gross = exit ? ((r.action === 'BUY' ? exit - r.entry : r.entry - exit) / r.entry) * 100 : null;
@@ -586,7 +614,10 @@ route('GET', '/api/learning', async (req, env, ctx) => {
   return json({
     cats: FACTOR_CATS,
     live: {
-      open: rows.results.filter((r) => !r.outcome).length,
+      periodDays: 365,
+      open: rows.results.filter((r) => !r.outcome && !isAvoid(r.market, r.action)).length,
+      // Keberhasilan Filter Hindari: JUAL IDX/kripto benar bila harga turun sesudahnya (uang tetap tunai, tanpa biaya).
+      avoid: { ...splitStats(avoidRows, ROUND_TRIP_FEE_PCT).avoid, open: rows.results.filter((r) => !r.outcome && isAvoid(r.market, r.action)).length, bySymbol: [...avoidBy].map(([k, l]) => ({ key: k, ...splitStats(l, ROUND_TRIP_FEE_PCT).avoid })).sort((a, b) => b.n - a.n) },
       all: summarize('Semua', closed),
       bySymbol: group((r) => r.symbol).sort((a, b) => b.n - a.n),
       byWeek: group((r) => week(r.generated_at)).sort((a, b) => a.key.localeCompare(b.key)),
@@ -612,12 +643,39 @@ route('GET', '/api/learning', async (req, env, ctx) => {
     online: Object.fromEntries(await loadOnline(env, sym ? [sym, marketOf(sym)] : ['IDX', 'US', 'CRYPTO', ...lw.results.map((r: any) => r.symbol)])),
     market: mk,
     testBreakdown: mk ? await (async () => { const c = await env.DB.prepare("SELECT data FROM market_context WHERE key = 'calibration'").first<{ data: string }>(); try { return c ? JSON.parse(c.data)?.breakdown?.[mk] ?? null : null; } catch { return null; } })() : null,
-    marketTest: mk ? await (async () => {
-      const ef = await env.DB.prepare("SELECT data, updated_at FROM market_context WHERE key = 'entry_filters'").first<{ data: string; updated_at: number }>();
-      try { const t = ef ? JSON.parse(ef.data)?.[mk]?.test : null; return t ? { standard: t.standard ?? null, at: ef!.updated_at } : null; } catch { return null; }
-    })() : null,
+    minScore: MIN_BUY_SCORE,
+    marketTest: mk ? await (async () => { const M = await loadModels(env), t = marketTestOf(M, mk as Market); return t ? { standard: t, at: Math.floor(Date.parse((M.plan_tests?.[mk]?.swing ? M.plan_tests : M.entry_filters)?.trainedAt ?? '') / 1000) || null } : null; })() : null,
+    regime: mk ? marketRegime(mk as Market, await getContext(env)) : null,
   });
 });
+
+/** Kecerdasan teruji per pasar dari deret latihan (dihaluskan), dipakai bersama oleh Headadmin dan Perkembangan. */
+async function testedIq(env: Env): Promise<any> {
+  const tested: any = {};
+  try {
+    const ser: any[] = (await env.DB.prepare("SELECT data FROM market_context WHERE key = 'iq_series'").first<{ data: string }>().then((r) => (r ? JSON.parse(r.data) : []))) ?? [];
+    for (const mk of ['ALL', 'IDX', 'US', 'CRYPTO']) {
+      const per: any = {};
+      for (const [unit, len] of [['jam', 13], ['hari', 10], ['minggu', 7]] as const) {
+        const bucket = new Map<string, { s: number; n: number }>();
+        for (const p of ser) {
+          const v = p[mk];
+          if (!v || v.iq == null || !v.runs) continue;
+          const d = new Date(p.at);
+          const k = unit === 'jam' ? p.at.slice(0, 13) : unit === 'hari' ? p.at.slice(0, 10) : `${d.getUTCFullYear()}-${Math.floor((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 1)) / 604800000)}`;
+          const b = bucket.get(k) ?? { s: 0, n: 0 };
+          b.s += v.iq * v.runs; b.n += v.runs; bucket.set(k, b);
+        }
+        const rows = [...bucket.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([, b]) => ({ iq: Math.round((b.s / b.n) * 10) / 10, runs: b.n }));
+        const sm = smoothSeries(rows);
+        per[unit] = { now: sm[0] ?? null, prev: sm[1] ?? null, delta: sm[0] != null && sm[1] != null ? Math.round((sm[0] - sm[1]) * 10) / 10 : null, raw: rows[0]?.iq ?? null, points: rows.length };
+        void len;
+      }
+      tested[mk] = per;
+    }
+  } catch { /* belum ada deret */ }
+  return tested;
+}
 
 // Perkembangan algoritma (khusus headadmin): setiap perubahan parameter + linimasa + profil per saham/koin.
 route('GET', '/api/admin/evolution', async (req, env, ctx) => {
@@ -630,7 +688,7 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     const [c, l, o] = await Promise.all([
       env.DB.prepare(`SELECT strftime('${fmt}', at) AS k, kind, COUNT(*) AS n FROM algo_changes ${scopeSql ? scopeSql + ' AND' : 'WHERE'} at >= datetime('now', ?) GROUP BY k, kind`).bind(...sb, since).all<any>(),
       env.DB.prepare(`SELECT strftime('${fmt}', r.trained_at) AS k, COUNT(*) AS n, SUM(r.accepted) AS acc, AVG(CASE WHEN r.accepted = 1 THEN r.new_win ELSE r.base_win END) AS iq FROM learning_runs r ${mk ? 'JOIN symbols s ON s.symbol = r.symbol AND s.market = ?' : ''} WHERE r.trained_at >= datetime('now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
-      env.DB.prepare(`SELECT strftime('${fmt}', h.closed_at, 'unixepoch') AS k, COUNT(*) AS n, SUM(CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END) AS up FROM signal_history h ${mk ? 'JOIN symbols s ON s.symbol = h.symbol AND s.market = ?' : ''} WHERE h.outcome IS NOT NULL AND h.closed_at >= strftime('%s', 'now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
+      env.DB.prepare(`SELECT strftime('${fmt}', h.closed_at, 'unixepoch') AS k, COUNT(*) AS n, SUM(CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END) AS up FROM signal_history h JOIN symbols s ON s.symbol = h.symbol ${mk ? 'AND s.market = ?' : ''} WHERE ${TRADE_SQL} AND h.outcome IS NOT NULL AND h.closed_at >= strftime('%s', 'now', ?) GROUP BY k`).bind(...(mk ? [mk] : []), since).all<any>(),
     ]);
     const map = new Map<string, any>();
     const get = (k: string) => map.get(k) ?? (map.set(k, { k, changes: 0, live: 0, runs: 0, accepted: 0, outcomes: 0, right: 0, iq: null }), map.get(k));
@@ -650,10 +708,10 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     bucket('%Y-W%W', '-84 days', 12),
     bucket('%Y-%m', '-365 days', 12),
     env.DB.prepare(`SELECT l.symbol, s.name, s.market, l.weights, l.accepted, l.stats, l.trained_at FROM learned_weights l JOIN symbols s ON s.symbol = l.symbol WHERE s.active = 1 ${mk ? 'AND s.market = ?' : ''}`).bind(...(mk ? [mk] : [])).all<any>(),
-    env.DB.prepare('SELECT scope, adj, n, wins, pnl, last, updated_at FROM online_weights').all<any>(),
+    env.DB.prepare("SELECT SUBSTR(scope, 4) AS scope, adj, n, wins, pnl, last, updated_at FROM online_weights WHERE scope LIKE 'v2:%'").all<any>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM symbols WHERE active = 1 ${mk ? 'AND market = ?' : ''}`).bind(...(mk ? [mk] : [])).first<{ n: number }>(),
     env.DB.prepare(`SELECT COUNT(*) AS n, MAX(g.generated_at) AS last FROM signals g JOIN symbols s ON s.symbol = g.symbol WHERE g.generated_at > ? ${mk ? 'AND s.market = ?' : ''}`).bind(nowSec() - 3600, ...(mk ? [mk] : [])).first<{ n: number; last: number }>(),
-    env.DB.prepare(`SELECT h.symbol, CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END AS ok FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.closed_at > ? ${mk ? 'AND s.market = ?' : ''} ORDER BY h.closed_at`).bind(nowSec() - 365 * 86400, ...(mk ? [mk] : [])).all<{ symbol: string; ok: number }>(),
+    env.DB.prepare(`SELECT h.symbol, CASE WHEN (h.action='BUY' AND h.exit_price > h.entry) OR (h.action='SELL' AND h.exit_price < h.entry) THEN 1 ELSE 0 END AS ok FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE ${TRADE_SQL} AND h.outcome IS NOT NULL AND h.exit_price IS NOT NULL AND h.generated_at > ? ${mk ? 'AND s.market = ?' : ''} ORDER BY h.generated_at`).bind(nowSec() - 365 * 86400, ...(mk ? [mk] : [])).all<{ symbol: string; ok: number }>(),
     env.DB.prepare(`SELECT symbol, iq, rn FROM (SELECT symbol, CASE WHEN accepted = 1 THEN new_win ELSE base_win END AS iq, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY id DESC) AS rn FROM learning_runs) WHERE rn <= 6`).all<{ symbol: string; iq: number | null; rn: number }>(),
     env.DB.prepare("SELECT data FROM market_context WHERE key = 'symbol_methods'").first<{ data: string }>(),
     env.DB.prepare(`SELECT symbol, COUNT(*) AS n, SUM(outcome IS NOT NULL) AS done, SUM(outcome IS NOT NULL AND exit_price > entry) AS up FROM shadow_signals ${mk ? 'WHERE market = ?' : ''} GROUP BY symbol`).bind(...(mk ? [mk] : [])).all<any>().catch(() => ({ results: [] as any[] })),
@@ -706,7 +764,8 @@ route('GET', '/api/admin/evolution', async (req, env, ctx) => {
     market: mk || 'SEMUA',
     now: { analysesLastHour: lastSig?.n ?? 0, lastAnalysis: lastSig?.last ?? null, symbols: syms?.n ?? 0, specialized: profiles.filter((p) => p.accepted || p.live?.n).length },
     marketOnline: mk ? online.get(mk) ?? null : null,
-    iq: { live: liveTrend(outs.results.map((o) => o.ok)) },
+    // Angka yang sama persis dengan Headadmin: rumus, rentang (365 hari), dan sumbernya satu.
+    iq: { live: liveTrend(outs.results.map((o) => o.ok)), n: outs.results.length, tested: (await testedIq(env))[mk || 'ALL'] ?? null, periodDays: 365 },
     timeline: { minute, hour, day, week, month },
     ...(await (async () => {
       // Grafik kecerdasan (deret per latihan) + perpustakaan strategi + trading harian/mingguan/bulanan.
@@ -738,7 +797,7 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
     env.DB.prepare("SELECT key, data FROM market_context WHERE key IN ('risk_params','strict_rules','entry_filters')").all<{ key: string; data: string }>(),
   ]);
   // Arah benar = harga bergerak searah analisa (sebelum biaya); untung = setelah biaya.
-  const rows = hist.results.map((r) => {
+  const rows = hist.results.filter((r) => !isAvoid(r.market, r.action)).map((r) => {
     const exit = r.exit_price ?? (r.outcome === 'target' ? r.target : r.outcome === 'stop' ? r.stop_loss : null);
     const move = exit && r.entry ? ((r.action === 'BUY' ? exit - r.entry : r.entry - exit) / r.entry) * 100 : null;
     return { ...r, move, pnl: move === null ? null : move - ROUND_TRIP_FEE_PCT[r.market as Market] };
@@ -759,35 +818,12 @@ route('GET', '/api/admin/intelligence', async (_req, env, ctx) => {
     if (!byDay.has(d)) byDay.set(d, []);
     byDay.get(d)!.push(r);
   }
-  // Kecerdasan algoritma yang sudah diuji (mesin latihan tiap jam): % menang di data uji baru memakai algoritma aktif tiap aset,
-  // dihaluskan (rata-rata Bayes + bergerak), lalu dibandingkan dengan jam/hari/minggu sebelumnya.
-  // Kecerdasan algoritma yang sudah diuji: deret per latihan (disimpan saat sinkron), dihaluskan lalu dibandingkan jam/hari/minggu lalu.
-  const tested: any = {};
-  try {
-    const ser: any[] = (await env.DB.prepare("SELECT data FROM market_context WHERE key = 'iq_series'").first<{ data: string }>().then((r) => (r ? JSON.parse(r.data) : []))) ?? [];
-    for (const mk of ['ALL', 'IDX', 'US', 'CRYPTO']) {
-      const per: any = {};
-      for (const [unit, len] of [['jam', 13], ['hari', 10], ['minggu', 7]] as const) {
-        const bucket = new Map<string, { s: number; n: number }>();
-        for (const p of ser) {
-          const v = p[mk];
-          if (!v || v.iq == null || !v.runs) continue;
-          const d = new Date(p.at);
-          const k = unit === 'jam' ? p.at.slice(0, 13) : unit === 'hari' ? p.at.slice(0, 10) : `${d.getUTCFullYear()}-${Math.floor((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 1)) / 604800000)}`;
-          const b = bucket.get(k) ?? { s: 0, n: 0 };
-          b.s += v.iq * v.runs; b.n += v.runs; bucket.set(k, b);
-        }
-        const rows = [...bucket.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1)).map(([, b]) => ({ iq: Math.round((b.s / b.n) * 10) / 10, runs: b.n }));
-        const sm = smoothSeries(rows);
-        per[unit] = { now: sm[0] ?? null, prev: sm[1] ?? null, delta: sm[0] != null && sm[1] != null ? Math.round((sm[0] - sm[1]) * 10) / 10 : null, raw: rows[0]?.iq ?? null, points: rows.length };
-        void len;
-      }
-      tested[mk] = per;
-    }
-  } catch { /* belum ada deret */ }
-  const openRows = open.results.filter((r) => r.price && r.entry).map((r) => ({ move: ((r.action === 'BUY' ? r.price - r.entry : r.entry - r.price) / r.entry) * 100 }));
+  const tested = await testedIq(env);
+  const openRows = open.results.filter((r) => r.price && r.entry && !isAvoid(r.market, r.action)).map((r) => ({ move: ((r.action === 'BUY' ? r.price - r.entry : r.entry - r.price) / r.entry) * 100 }));
   const ctxd: any = Object.fromEntries(mc.results.map((x) => [x.key, JSON.parse(x.data)]));
   return json({
+    periodDays: 365,
+    avoid: Object.fromEntries(['IDX', 'CRYPTO'].map((m) => [m, splitStats(hist.results.filter((r) => r.market === m), ROUND_TRIP_FEE_PCT).avoid])),
     live: sum(rows),
     last20: sum(rows.slice(-20)),
     trend: smoothTrend(rows.map((r) => (r.move > 0 ? 1 : 0)), 10),
@@ -843,6 +879,10 @@ route('GET', '/api/stock/:symbol/live', async (_req, env, ctx, p) => {
     getContext(env),
   ]);
   const signal = analyze(q.bars, daily, s.market, sent, PROFILES.hour, contextScore(s.market, context));
+  // Peluang ±1 jam memakai gerbang yang sama dengan rencana utama.
+  const wanted = signal?.action === 'BUY';
+  const blocks = wanted ? gateBuy({ market: s.market, score: signal!.score, entry: signal!.entry, stop: signal!.stopLoss, target: signal!.target, feePct: ROUND_TRIP_FEE_PCT[s.market], marketTest: marketTestOf(await loadModels(env), s.market), regime: marketRegime(s.market, context) }) : [];
+  if (signal && blocks.length) signal.action = 'HOLD';
   const last = q.bars[q.bars.length - 1];
   return json({
     symbol: s.symbol,
@@ -852,6 +892,7 @@ route('GET', '/api/stock/:symbol/live', async (_req, env, ctx, p) => {
     fetchedAt: Math.floor(Date.now() / 1000),
     marketOpen: marketOpen(s.market),
     signal,
+    gate: { wanted, blocks },
     context,
     bars: q.bars.slice(-120),
   });
@@ -1135,9 +1176,32 @@ route('GET', '/api/admin/visitors', async (req, env, ctx) => {
     q("SELECT COUNT(DISTINCT vid) AS n FROM visits WHERE at > ? AND path = '#/register'"),
     q("SELECT COUNT(*) AS n FROM users WHERE created_at > datetime(?, 'unixepoch')"),
   ]);
-  // Bersihkan data lama (>180 hari) sesekali agar database tetap kecil.
-  if (Math.random() < 0.1) await env.DB.prepare('DELETE FROM visits WHERE at < ?').bind(nowSec() - 180 * 86400).run();
   return json({ days, total: tot[0], byDay, byPath, byDevice, byOs, byBrowser, byCity, byCountry, byRef, byStock, recent, funnel: { registerPage: reg[0]?.n ?? 0, newUsers: newUsers[0]?.n ?? 0 } });
+});
+
+// ---------- Pemeliharaan data (retensi): dry-run dulu, hapus hanya setelah disetujui headadmin ----------
+route('GET', '/api/admin/retention', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  return json({ mode: await retentionMode(env), report: await lastRetention(env), policies: POLICIES.map((p) => ({ id: p.id, label: p.label, table: p.table, days: p.days })) });
+});
+/** Hitung sekarang tanpa menghapus apa pun. */
+route('POST', '/api/admin/retention/preview', async (_req, env, ctx) => {
+  requireAdmin(ctx);
+  return json({ mode: await retentionMode(env), report: await runRetention(env, 'dry-run') });
+});
+/** Setujui / matikan penghapusan terjadwal. Menyalakan butuh konfirmasi tertulis dan dry-run terbaru (maks. 24 jam). */
+route('PUT', '/api/admin/retention', async (req, env, ctx) => {
+  const c = requireAdmin(ctx);
+  const b = await body<{ mode?: string; confirm?: string }>(req);
+  const mode = b.mode === 'aktif' ? 'aktif' : 'dry-run';
+  if (mode === 'aktif') {
+    if (b.confirm !== 'HAPUS DATA LAMA') throw new HttpError(400, 'Ketik HAPUS DATA LAMA untuk menyetujui');
+    const last = await lastRetention(env);
+    if (!last || nowSec() - last.at > 86400) throw new HttpError(400, 'Jalankan dry-run dulu supaya jumlah baris terdampak terlihat');
+  }
+  await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('retention_mode', ?)").bind(mode).run();
+  await audit(env, c.user.id, 'retention.mode', mode);
+  return json({ ok: true, mode });
 });
 
 route('GET', '/api/admin/stats', async (_req, env, ctx) => {
@@ -1147,9 +1211,8 @@ route('GET', '/api/admin/stats', async (_req, env, ctx) => {
     env.DB.prepare("SELECT COUNT(*) AS n FROM licenses WHERE status = 'active' AND expires_at > datetime('now')").first<{ n: number }>(),
     env.DB.prepare("SELECT COALESCE(SUM(paid_idr), 0) AS total FROM licenses WHERE created_at > datetime('now', '-30 days')").first<{ total: number }>(),
     env.DB.prepare(
-      `SELECT s.market, COUNT(*) AS n, SUM(h.outcome = 'target') AS wins FROM signal_history h JOIN symbols s ON s.symbol = h.symbol
-       WHERE h.outcome IN ('target','stop') GROUP BY s.market`,
-    ).all(),
+      `SELECT s.market, h.action, h.entry, h.exit_price FROM signal_history h JOIN symbols s ON s.symbol = h.symbol WHERE h.outcome IS NOT NULL AND h.generated_at > ?`,
+    ).bind(nowSec() - 365 * 86400).all<any>(),
     env.DB.prepare('SELECT a.*, u.email FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 50').all(),
     env.DB.prepare(
       `SELECT
@@ -1159,7 +1222,7 @@ route('GET', '/api/admin/stats', async (_req, env, ctx) => {
          (SELECT COUNT(*) FROM users WHERE created_at > datetime('now', '-7 days')) AS new7d`,
     ).first(),
   ]);
-  return json({ users: users.results, activeLicenses: lic?.n ?? 0, revenue30d: revenue?.total ?? 0, accuracy: acc.results, audit: audits.results, activity });
+  return json({ users: users.results, activeLicenses: lic?.n ?? 0, revenue30d: revenue?.total ?? 0, accuracy: ['IDX', 'US', 'CRYPTO'].map((m) => { const x = splitStats(acc.results.filter((r) => r.market === m), ROUND_TRIP_FEE_PCT); return { market: m, ...x.trade, avoid: x.avoid }; }).filter((x) => x.n || x.avoid.n), audit: audits.results, activity });
 });
 
 // ---------- Aplikasi Android (versi & unduhan, dipakai APK & halaman promo HomeTech) ----------

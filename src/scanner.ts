@@ -39,6 +39,8 @@ export interface ScanItem {
 }
 
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
+/** Harga: 2 desimal, tetapi aset murah tetap 4 angka penting ($0,04836 tidak menjadi $0,05). */
+const roundPx = (v: number) => (Math.abs(v) >= 10 ? round(v) : v === 0 ? 0 : Number(v.toPrecision(4)));
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
 /** @param isToday false bila data dari sesi sebelumnya (bursa libur / belum buka) — kata "hari ini" diganti. */
@@ -80,7 +82,7 @@ export function scoreSeries(
   }
   if (extra.signal && extra.signal.action !== 'HOLD') {
     score += clamp(extra.signal.score / 50, -1, 1);
-    reasons.push(`Sinyal JTRADING ${extra.signal.action} (skor ${extra.signal.score})`);
+    reasons.push(`Sinyal JTRADING ${extra.signal.action === 'BUY' ? 'BELI' : 'JUAL/HINDARI'} (skor ${extra.signal.score})`);
   }
   return {
     price,
@@ -91,11 +93,15 @@ export function scoreSeries(
     dayLow: lo,
     rangePos: round(rangePos),
     score: round(score),
-    upTo: round(price * (1 + move1h / 100)),
-    downTo: round(price * (1 - move1h / 100)),
+    upTo: roundPx(price * (1 + move1h / 100)),
+    downTo: roundPx(price * (1 - move1h / 100)),
     reasons,
   };
 }
+
+/** Berpotensi naik: skor cukup, momentum 30 menit benar-benar positif, dan ada alasan yang mendukung. */
+export const isUpCandidate = (x: Pick<ScanItem, 'score' | 'mom30' | 'reasons'>) => x.score >= 0.5 && x.mom30 > 0 && x.reasons.length > 0;
+export const isDownCandidate = (x: Pick<ScanItem, 'score' | 'mom30' | 'reasons'>) => x.score <= -0.5 && x.mom30 < 0 && x.reasons.length > 0;
 
 const cache = new Map<Market, { at: number; data: unknown }>();
 
@@ -150,8 +156,8 @@ export async function runScanner(env: Env, market: Market) {
     if (!r) continue;
     items.push({ symbol: sp.symbol, name: t?.name ?? null, tracked: !!t, foreignPct5: foreign.get(sp.symbol) ?? null, signal: sig, ...r });
   }
-  const up = items.filter((x) => x.score >= 0.5).sort((a, b) => b.score - a.score).slice(0, 12);
-  const down = items.filter((x) => x.score <= -0.5).sort((a, b) => a.score - b.score).slice(0, 12);
+  const up = items.filter(isUpCandidate).sort((a, b) => b.score - a.score).slice(0, 12);
+  const down = items.filter(isDownCandidate).sort((a, b) => a.score - b.score).slice(0, 12);
   const volatile = [...items].sort((a, b) => b.move1h - a.move1h).slice(0, 8);
   const data = {
     market,

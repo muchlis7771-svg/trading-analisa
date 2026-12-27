@@ -1,4 +1,4 @@
-// Mesin sinyal untuk horizon 5 jam - 1 hari.
+// Mesin sinyal. Horizon utama: swing 1-5 hari bursa; intraday (5 jam - 1 hari) dan ±1 jam sebagai sekunder.
 // Semua indikator dihitung sekali untuk seluruh seri (kausal: nilai di indeks i
 // hanya memakai data <= i), lalu skor bisa dievaluasi di indeks mana pun.
 // Ini membuat analisa live dan backtest memakai logika yang sama persis,
@@ -10,6 +10,7 @@ import type { FlowResult } from './flow.ts';
 import { detectPatterns, patternScore } from './patterns.ts';
 import type { Pattern } from './patterns.ts';
 import type { Bar } from './indicators.ts';
+import { costShare, indexTrendAt, isAvoid, MAX_COST_SHARE, MAX_STOP_ATR, netTargetDistance, regimeSwitch, SWING_BUFFER_ATR, swingHigh, swingLow } from './orders.ts';
 
 export type Market = 'IDX' | 'US' | 'CRYPTO';
 export const marketOf = (sym: string): Market => (sym.endsWith('.JK') ? 'IDX' : sym.endsWith('-USD') ? 'CRYPTO' : 'US');
@@ -43,11 +44,12 @@ export const BARS_PER_DAY: Record<Market, number> = { IDX: 24, US: 26, CRYPTO: 9
 
 /**
  * Profil horizon trading.
- * - day : bar 15 menit, horizon 5 jam - 1 hari
+ * - swing: bar 15 menit, horizon 1-5 hari bursa, stop lebih lebar dari intraday (default)
+ * - day : bar 15 menit, horizon 5 jam - 1 hari (sekunder)
  * - hour: bar 5 menit, horizon ±1 jam (target & stop lebih rapat)
  */
 export interface Profile {
-  id: 'day' | 'hour';
+  id: 'swing' | 'day' | 'hour';
   interval: '15m' | '5m';
   riskAtr: number;
   dailyAtrFrac: number;
@@ -56,17 +58,19 @@ export interface Profile {
   threshold: number;
   /** Minimal % faktor yang searah; di bawah ini sinyal menjadi TUNGGU. */
   minAgreement: number;
-  /** Target = risiko x rasio ini (default 1,5). */
+  /** Untung bersih minimal = rasio ini x rugi bersih, keduanya setelah biaya. */
+  netRR: number;
+  /** Target kotor minimal = risiko x rasio ini (hasil setelan mesin, bila ada). */
   rewardRisk?: number;
   /** Cara keluar hasil setelan mesin (lihat backtest opts.exitMode). */
   exitMode?: 'fixed' | 'partial' | 'trail';
 }
-export const PROFILES: Record<'day' | 'hour', Profile> = {
-  day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, maxHold: BARS_PER_DAY, threshold: 35, minAgreement: 65 },
-  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, maxHold: { IDX: 12, US: 12, CRYPTO: 12 }, threshold: 50, minAgreement: 65 },
+export const PROFILES: Record<'swing' | 'day' | 'hour', Profile> = {
+  swing: { id: 'swing', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.6, netRR: 2, maxHold: { IDX: 5 * BARS_PER_DAY.IDX, US: 5 * BARS_PER_DAY.US, CRYPTO: 5 * BARS_PER_DAY.CRYPTO }, threshold: 35, minAgreement: 65 },
+  day: { id: 'day', interval: '15m', riskAtr: 2, dailyAtrFrac: 0.4, netRR: 2, maxHold: BARS_PER_DAY, threshold: 35, minAgreement: 65 },
+  hour: { id: 'hour', interval: '5m', riskAtr: 1.5, dailyAtrFrac: 0, netRR: 2, maxHold: { IDX: 12, US: 12, CRYPTO: 12 }, threshold: 50, minAgreement: 65 },
 };
 
-const REWARD_RISK = 1.5;
 /** Perkiraan biaya beli+jual (%) termasuk pajak; IDX ±0,35-0,45% di kebanyakan sekuritas. */
 /** Kripto: perkiraan biaya taker beli+jual di exchange lokal (±0,3%). */
 export const ROUND_TRIP_FEE_PCT: Record<Market, number> = { IDX: 0.4, US: 0.05, CRYPTO: 0.3 };
@@ -186,8 +190,10 @@ export function buildSeries(intraday: Bar[], daily: Bar[], market: Market): Seri
 }
 
 const ok = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v);
-const fmtN = (v: number) => (Math.round(v * 100) / 100).toLocaleString('en-US');
+const fmtN = (v: number) => (Math.abs(v) < 10 ? Number(v.toPrecision(5)) : Math.round(v * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 10 });
 const r2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+/** Harga: 2 desimal, tetapi aset murah (mis. $0,04836) tetap 5 angka penting. */
+const rPx = (v: number) => (!Number.isFinite(v) ? null : v !== 0 && Math.abs(v) < 10 ? Number(v.toPrecision(5)) : r2(v));
 
 /**
  * Evaluasi sinyal di bar ke-i.
@@ -449,30 +455,40 @@ export function evaluateAt(
   if (abs >= 60 && agreement >= 0.75 && conflicts.length <= 1) confidence = 'tinggi';
   else if (abs >= 45 && agreement >= 0.65) confidence = 'sedang';
 
-  // Rencana trading: risiko = maks(k x ATR intraday, f x ATR harian), minimal 2 tick
+  // Rencana trading: risiko = maks(k x ATR, jarak ke swing low terdekat + penyangga), minimal 2 tick.
   const dAtr = di >= 0 ? d.atr14[di] : NaN;
   const minRisk = s.market === 'IDX' ? 2 * idxTick(price) : s.market === 'CRYPTO' ? price * 0.002 : 0.02;
-  const risk = Math.max(profile.riskAtr * a, ok(dAtr) ? profile.dailyAtrFrac * dAtr : 0, minRisk);
-  // Filter biaya: jika potensi untung ke target kurang dari 2x biaya transaksi, tidak layak.
-  const rewardPct = ((risk * (profile.rewardRisk ?? REWARD_RISK)) / price) * 100;
-  if (action !== 'HOLD' && rewardPct < 2 * ROUND_TRIP_FEE_PCT[s.market]) {
-    factors.push({ text: `Potensi untung ${rewardPct.toFixed(2)}% terlalu kecil dibanding biaya transaksi ±${ROUND_TRIP_FEE_PCT[s.market]}%, jadi tunggu`, pts: 0 });
-    action = 'HOLD';
-  }
+  const base = Math.max(profile.riskAtr * a, ok(dAtr) ? profile.dailyAtrFrac * dAtr : 0, minRisk);
+  const feePct = ROUND_TRIP_FEE_PCT[s.market];
+  const plan = (long: boolean) => {
+    const sw = long ? swingLow(s.bars, i, price) : swingHigh(s.bars, i, price);
+    const toSwing = sw === null ? 0 : Math.abs(price - sw) + SWING_BUFFER_ATR * a;
+    const e = roundPrice(price, s.market, long ? 'down' : 'up');
+    const st = roundPrice(long ? price - Math.max(base, toSwing) : price + Math.max(base, toSwing), s.market, long ? 'down' : 'up');
+    // Jarak dihitung ulang dari harga yang sudah dibulatkan ke fraksi, supaya rasio bersihnya tetap terpenuhi.
+    const risk = Math.abs(e - st);
+    const dist = Math.max(netTargetDistance(e, risk, feePct, profile.netRR), risk * (profile.rewardRisk ?? 0));
+    return { entry: e, stopLoss: st, target: roundPrice(long ? e + dist : e - dist, s.market, long ? 'up' : 'down'), far: Math.max(base, toSwing) > MAX_STOP_ATR * (base / profile.riskAtr) };
+  };
+  const pl = plan(true);
+  const ref = { entry: pl.entry, target: pl.target, stopLoss: pl.stopLoss };
   let entry: number | null = null;
   let target: number | null = null;
   let stopLoss: number | null = null;
-  if (action === 'BUY') {
-    entry = roundPrice(price, s.market, 'down');
-    stopLoss = roundPrice(price - risk, s.market, 'down');
-    target = roundPrice(price + risk * (profile.rewardRisk ?? REWARD_RISK), s.market, 'down');
-  } else if (action === 'SELL') {
-    entry = roundPrice(price, s.market, 'up');
-    stopLoss = roundPrice(price + risk, s.market, 'up');
-    target = roundPrice(price - risk * (profile.rewardRisk ?? REWARD_RISK), s.market, 'up');
+  if (action !== 'HOLD') {
+    const p = action === 'BUY' ? pl : plan(false);
+    if (!isAvoid(s.market, action)) {
+      const share = costShare(p.entry, p.target, feePct);
+      if (share > MAX_COST_SHARE) {
+        factors.push({ text: `Ditolak: biaya ±${feePct}% memakan ${Math.round(share * 100)}% dari target ${(((Math.abs(p.target - p.entry)) / p.entry) * 100).toFixed(2)}% (batas ${MAX_COST_SHARE * 100}%)`, pts: 0 });
+        action = 'HOLD';
+      } else if (p.far) {
+        factors.push({ text: `Harga sudah terlalu jauh dari support terdekat (stop lebih dari ${MAX_STOP_ATR}x ATR), tunggu harga mendekat`, pts: 0 });
+        action = 'HOLD';
+      }
+    }
+    if (action !== 'HOLD') ({ entry, target, stopLoss } = p);
   }
-
-  const ref = { entry: roundPrice(price, s.market, 'down'), stopLoss: roundPrice(price - risk, s.market, 'down'), target: roundPrice(price + risk * (profile.rewardRisk ?? REWARD_RISK), s.market, 'down') };
   const markOf = (pts: number) => (pts === 0 ? 'ℹ️' : action === 'HOLD' ? (pts > 0 ? '▲' : '▼') : pts * dir > 0 ? '✅' : '⚠️');
   const reasonsOut = factors.map((f) => `${markOf(f.pts)} ${f.text}`);
 
@@ -489,22 +505,22 @@ export function evaluateAt(
     ref,
     reasons: reasonsOut,
     indicators: {
-      ema9: r2(s.ema9[i]),
-      ema21: r2(s.ema21[i]),
+      ema9: rPx(s.ema9[i]),
+      ema21: rPx(s.ema21[i]),
       rsi: r2(r),
-      macdHist: r2(h),
-      vwap: r2(vw),
-      atr: r2(a),
-      dailyEma20: r2(dE20),
-      dailyEma50: r2(dE50),
+      macdHist: rPx(h),
+      vwap: rPx(vw),
+      atr: rPx(a),
+      dailyEma20: rPx(dE20),
+      dailyEma50: rPx(dE50),
       dailyRsi: r2(dRsi),
       news: r2(newsSentiment),
       adx: r2(ax),
       stochK: r2(k),
       cmf: flow?.cmf ?? null,
       mfi: flow?.mfi ?? null,
-      res20: r2(h20),
-      sup20: r2(l20),
+      res20: rPx(h20),
+      sup20: rPx(l20),
     },
     patterns: { daily: dPats.map((p) => p.name), intraday: iPats.map((p) => p.name) },
     flow,
@@ -547,6 +563,9 @@ export interface BacktestResult {
   maxDrawdownPct: number;
   /** Jumlah transaksi yang kena target penuh. */
   targets?: number;
+  /** Jumlah yang kena stop dan yang kedaluwarsa (batas waktu habis). */
+  stops?: number;
+  expired?: number;
   recent: Trade[];
 }
 
@@ -584,6 +603,10 @@ export function backtest(
     log?: { score: number; agree: number; pnl: number; target: boolean; ts: number }[];
     /** Filter masuk tambahan (tren indeks, jam sesi, di atas harga buka). */
     filters?: EntryFilters | null;
+    /** Skor minimal BELI (gerbang live memakai MIN_BUY_SCORE). */
+    minScore?: number;
+    /** Tahan BELI saat indeks downtrend berat (saklar rezim, tanpa VIX). Butuh `index`. */
+    regime?: boolean;
     /** Data harian indeks (IHSG / S&P 500) untuk filter tren indeks. */
     index?: Bar[] | null;
   } = {},
@@ -591,6 +614,7 @@ export function backtest(
   const s = opts.series ?? buildSeries(intraday, daily, market);
   const maxHold = profile.maxHold[market];
   const idxEma = opts.index ? ema(opts.index.map((b) => b.close), 20) : undefined;
+  const idxPre = opts.regime && opts.index ? { e20: ema(opts.index.map((b) => b.close), 20), e50: ema(opts.index.map((b) => b.close), 50) } : null;
   const trades: Trade[] = [];
   let i = 30;
   while (i < intraday.length - 1) {
@@ -598,6 +622,8 @@ export function backtest(
     if (opts.toTs && intraday[i].ts >= opts.toTs) break;
     const sig = evaluateAt(s, i, 0, profile, undefined, opts.weights);
     let allowed = sig && (sig.action === 'BUY' || (sig.action === 'SELL' && market === 'US'));
+    if (allowed && opts.minScore && Math.abs(sig!.score) < opts.minScore) allowed = false;
+    if (allowed && idxPre && sig!.action === 'BUY' && regimeSwitch(market, indexTrendAt(opts.index!, market, intraday[i].ts, idxPre), null).mode === 'WAIT') allowed = false;
     if (allowed && opts.strict) {
       const dv = avgDailyValue(intraday.slice(Math.max(0, i - BARS_PER_DAY[market] * 10), i + 1), BARS_PER_DAY[market]);
       allowed = strictPass(strictChecks(sig!, market, dv, {}, opts.strict));
@@ -637,7 +663,8 @@ export function backtest(
       const b = intraday[j];
       // Konservatif: jika stop dan target tersentuh di bar yang sama, anggap stop.
       if (long ? b.low <= stop : b.high >= stop) {
-        exit = stop;
+        // Harga bisa membuka langsung di bawah stop (gap antar hari): dijual di harga buka, bukan di harga stop.
+        exit = long ? Math.min(stop, b.open) : Math.max(stop, b.open);
         outcome = 'stop';
         break;
       }
@@ -688,6 +715,8 @@ export function backtest(
     totalPnlPct: round(total),
     maxDrawdownPct: round(mdd),
     targets: trades.filter((t) => t.outcome === 'target').length,
+    stops: trades.filter((t) => t.outcome === 'stop').length,
+    expired: trades.filter((t) => t.outcome === 'expired').length,
     recent: trades.slice(-20).reverse(),
   };
 }

@@ -1,5 +1,5 @@
 // Arsip bar 5 menit harian di D1: dijalankan otomatis setelah bursa tutup, tanpa perlu membuka aplikasi.
-// 1 baris per saham per hari (teks padat ±3 KB) -> 70 saham x 250 hari ≈ 50 MB/tahun. Disimpan maks. 4 tahun.
+// 1 baris per saham per hari (teks padat ±3 KB) -> 70 saham x 250 hari ≈ 50 MB/tahun. Retensi: lihat retention.ts (butuh persetujuan headadmin).
 import { exchangeOffset, marketStatus } from './analysis/calendar.ts';
 import type { Bar } from './analysis/indicators.ts';
 import type { Market } from './analysis/signal.ts';
@@ -7,7 +7,6 @@ import { fetchChart } from './data/yahoo.ts';
 import type { Env } from './lib/http.ts';
 
 export const ARCHIVE_PER_RUN = 3;
-const KEEP_DAYS = 4 * 365;
 
 const dayOf = (market: Market, ts: number) => new Date((ts + exchangeOffset(market, ts) * 3600) * 1000).toISOString().slice(0, 10);
 
@@ -68,10 +67,6 @@ export async function archiveIntraday(env: Env, nowTs = Math.floor(Date.now() / 
     } catch (e) {
       error = 'arsip: ' + String(e).slice(0, 150);
     }
-  }
-  if (due.length) {
-    const cut = new Date((nowTs - KEEP_DAYS * 86400) * 1000).toISOString().slice(0, 10);
-    await env.DB.prepare('DELETE FROM intraday_archive WHERE day < ?').bind(cut).run();
   }
   return { fetches, stored, error };
 }

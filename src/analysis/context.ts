@@ -14,6 +14,7 @@ export interface MarketContext {
   ihsgUp?: boolean | null; // IHSG di atas EMA20 harian
   spxUp?: boolean | null; // S&P 500 di atas EMA20 harian
   btc?: { price: number; changePct: number; up: boolean | null } | null; // Bitcoin harian
+  trend?: Partial<Record<Market, { close: number; ema20: number; ema50: number; state: 'naik' | 'turun' | 'campuran' }>> | null; // indeks acuan vs EMA20/EMA50
   macroCrypto?: number; // sentimen berita kripto -1..1
 }
 

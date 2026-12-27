@@ -93,3 +93,29 @@ a.btn.ghost-link { background: var(--panel2); color: var(--text); }
 .stat.click { cursor: pointer; }
 .stat.sel { outline: 2px solid var(--accent, #3b82f6); }
 @media (prefers-reduced-motion: reduce) { .tick-up, .tick-down, .blink-up, .blink-down { animation: none !important; } }
+
+/* Menu berkelompok: tetap satu-dua baris di HP, isi kelompok muncul saat diketuk. */
+.navg { position: relative; }
+.navg > summary { list-style: none; padding: 6px 10px; border-radius: 8px; color: var(--muted); cursor: pointer; }
+.navg > summary::-webkit-details-marker { display: none; }
+.navg > summary::after { content: ' ▾'; font-size: 11px; }
+.navg > summary.active, .navg > summary:hover, .navg[open] > summary { background: var(--panel2); color: var(--text); }
+.navm { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; min-width: 170px; display: grid; gap: 2px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.navm a, .navm button { display: block; padding: 10px 12px; text-align: left; }
+@media (max-width: 860px) { nav { width: 100%; } .navm { position: fixed; left: 12px; right: 12px; top: auto; margin-top: 6px; } }
+
+nav > .navg:last-child .navm { left: auto; right: 0; }
+@media (max-width: 860px) { nav > .navg:last-child .navm { left: 12px; right: 12px; } }
+.grid > * { min-width: 0; }
+
+/* Kartu order & kalkulator posisi */
+.gplan { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.card.order { margin: 0; background: var(--bg); border-color: rgba(34,197,94,.4); min-width: 0; }
+.card.order h3 { font-size: 15px; margin: 12px 0 0; }
+.ohead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; } .ohead > b { font-size: 18px; }
+.plan > div { min-width: 0; overflow-wrap: anywhere; }
+.plan.size { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 8px; } .plan.size b { font-size: 16px; }
+.waitbox { border-color: rgba(234,179,8,.6); background: rgba(234,179,8,.08); }
+@media (max-width: 860px) { .gplan { grid-template-columns: minmax(0, 1fr); } .tabs { flex-wrap: wrap; } }
+@media (max-width: 430px) { main { padding: 12px 10px; } .card { padding: 12px; } .plan { gap: 6px; } .plan div { padding: 8px 4px; } .plan b { font-size: 15px; } }

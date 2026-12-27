@@ -1,6 +1,7 @@
 // Mode Ketat: hanya izinkan BELI saat semua syarat yang secara historis paling sering menang terpenuhi.
 // Selain itu jawabannya TUNGGU. Tujuannya mengurangi kekalahan, bukan menjamin menang (100% tidak mungkin).
 import type { Bar } from './indicators.ts';
+import { MAX_COST_SHARE, MIN_BUY_SCORE } from './orders.ts';
 import { ROUND_TRIP_FEE_PCT, type Market, type Signal } from './signal.ts';
 
 export interface StrictRules {
@@ -15,13 +16,13 @@ export interface StrictRules {
 }
 
 export const STRICT: StrictRules = {
-  minScore: 55,
+  minScore: MIN_BUY_SCORE,
   minAgreement: 75,
   maxConflicts: 1,
   needDailyUptrend: true,
   noDistribution: true,
   maxRsi: 70,
-  minRewardFee: 3,
+  minRewardFee: 1 / MAX_COST_SHARE, // biaya maksimal 20% dari target
   minDailyValue: { IDX: 5e9, US: 5e7, CRYPTO: 5e7 }, // Rp 5 miliar / US$ 50 juta per hari
 };
 
@@ -89,8 +90,8 @@ export const strictPass = (checks: StrictCheck[]) => checks.every((c) => c.ok);
 
 /** Ukuran posisi: risiko per transaksi = riskPct dari modal. IDX dibulatkan ke lot (100 lembar). */
 export function positionSize(capital: number, entry: number, stop: number, market: Market, riskPct = 1) {
-  const perShare = entry - stop;
-  if (!(capital > 0) || !(perShare > 0)) return null;
+  if (!(capital > 0) || !(entry > stop)) return null;
+  const perShare = entry - stop + (entry * ROUND_TRIP_FEE_PCT[market]) / 100; // rugi per lembar termasuk biaya beli+jual
   const riskMoney = (capital * riskPct) / 100;
   // Kripto bisa dibeli pecahan (mis. 0,0012 BTC).
   const fl = (x: number) => (market === 'CRYPTO' ? Math.floor(x * 1e6) / 1e6 : Math.floor(x));

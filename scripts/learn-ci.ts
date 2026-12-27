@@ -216,20 +216,37 @@ try {
     console.log(`SETEL FILTER ${m}: ${accepted ? 'DIPAKAI' : 'tetap standar'} ${JSON.stringify(best)} | uji data baru: standar ${JSON.stringify(stdTest)} -> ${JSON.stringify(bestTest)}`);
   }
 } catch (e) { console.error('filter', String(e)); }
+// Uji aturan order yang dipakai live (stop ATR/swing low, target bersih >= 2x setelah biaya): swing 1–5 hari (utama) & intraday,
+// di 40% data terakhir, data tertunda. Hasil inilah yang menentukan gerbang BELI per pasar di Worker.
+const planTests: any = {};
+for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
+  planTests[m] = {};
+  for (const h of ['swing', 'day'] as const) {
+    let t = 0, w = 0, p = 0, ex = 0;
+    for (const it of pool.day[m]) {
+      if (it.bars.length < 200) continue;
+      const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
+      const r = backtest(it.bars, it.daily, m, PROFILES[h], undefined, { weights: it.weights, delayBars: 1, fillBars: 2, fromTs: cut });
+      t += r.trades; w += r.wins; p += r.totalPnlPct; ex += r.expired ?? 0;
+    }
+    planTests[m][h] = { trades: t, winRate: t ? Math.round((w / t) * 1000) / 10 : 0, exp: t ? Math.round((p / t) * 1000) / 1000 : null, expired: t ? Math.round((ex / t) * 1000) / 10 : 0 };
+    console.log(`UJI ATURAN ORDER ${m} ${h}: ${JSON.stringify(planTests[m][h])}`);
+  }
+}
 // Kalibrasi peluang per pasar & horizon: % sinyal BELI per kelompok skor yang untung setelah biaya (uji 40% terakhir).
 const calibration: any = {};
 try {
   const rp = riskParams?.accepted ? { dailyAtrFrac: riskParams.dailyAtrFrac, rewardRisk: riskParams.rewardRisk, exitMode: riskParams.exitMode } : { dailyAtrFrac: 0.4, rewardRisk: 1.5, exitMode: 'fixed' };
-  for (const h of ['day', 'hour'] as const) {
+  for (const h of ['swing', 'day', 'hour'] as const) {
     calibration[h] = {};
     for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
       const train: any[] = [], test: any[] = [];
-      for (const it of pool[h][m]) {
+      for (const it of pool[h === 'hour' ? 'hour' : 'day'][m]) {
         if (it.bars.length < 100) continue;
         const cut = it.bars[Math.floor(it.bars.length * 0.6)].ts;
         const log: any[] = [];
-        backtest(it.bars, it.daily, m, { ...(h === 'day' ? PROFILES.day : PROFILES.hour), dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk }, undefined,
-          { weights: it.weights, delayBars: h === 'day' ? 1 : 3, fillBars: h === 'day' ? 2 : 6, exitMode: rp.exitMode as any, log });
+        backtest(it.bars, it.daily, m, h === 'swing' ? PROFILES.swing : { ...PROFILES[h], dailyAtrFrac: rp.dailyAtrFrac, rewardRisk: rp.rewardRisk }, undefined,
+          { weights: it.weights, delayBars: h === 'hour' ? 3 : 1, fillBars: h === 'hour' ? 6 : 2, exitMode: h === 'swing' ? 'fixed' : (rp.exitMode as any), log });
         for (const x of log) (x.ts < cut ? train : test).push(x);
       }
       if (train.length + test.length < 40) continue;
@@ -319,7 +336,7 @@ for (const m of ['IDX', 'US', 'CRYPTO'] as const) {
     for (const [h, v] of Object.entries<any>(r.h)) console.log(`SETEL SWING ${m} ${h}: uji ${v.test.calls} panggilan, tepat ${v.test.acc}% (patokan selalu-naik ${v.test.base}%), cakupan ${v.test.coverage}%, rata naik ${v.test.avgNaik}% | dipercaya: ${Object.entries<any>(v.keys).filter(([, k]) => k.trusted).map(([k, x]) => `${k}=${x.call} ${x.testAcc}%`).join(', ') || '-'}`);
   } catch (e) { console.error('swing', m, String(e)); }
 }
-writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), swing, shortTrend, downside, ml, results, strictRules, riskParams, entryFilters, calibration, methods, targets, symbolMethods }));
+writeFileSync(out, JSON.stringify({ trainedAt: new Date().toISOString(), swing, shortTrend, downside, ml, results, strictRules, riskParams, entryFilters, planTests, calibration, methods, targets, symbolMethods }));
 for (const h of ['day', 'hour'] as const) {
   const f = (t: number[]) => `${t[0]} transaksi, menang ${t[0] ? Math.round((t[1] / t[0]) * 1000) / 10 : 0}%, total ${Math.round(t[2] * 10) / 10}%`;
   console.log(`RINGKASAN ${h === 'day' ? '5 jam-1 hari' : '±1 jam'}: biasa ${f(tally[h].n)} | KETAT ${f(tally[h].k)} | biasa+tunda15 ${f(tally[h].nd)} | KETAT+tunda15 ${f(tally[h].kd)}`);

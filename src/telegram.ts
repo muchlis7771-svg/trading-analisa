@@ -1,4 +1,6 @@
 // Notifikasi Telegram untuk headadmin: bot dibuat sendiri lewat @BotFather, token disimpan di D1 (tidak pernah dikirim balik ke browser).
+import { ROUND_TRIP_FEE_PCT } from './analysis/signal.ts';
+import { displaySymbol, MIN_BUY_SCORE } from './analysis/orders.ts';
 import { HttpError, nowSec } from './lib/http.ts';
 import type { Env } from './lib/http.ts';
 
@@ -84,9 +86,9 @@ export function cryptoAlertText(a: CryptoAlert, site: string) {
   const mt = a.marketTest && a.marketTest.trades >= 30
     ? `Uji 30 hari pasar kripto (dengan biaya): menang ${a.marketTest.winRate}% dari ${a.marketTest.trades} transaksi, rata-rata ${a.marketTest.exp >= 0 ? '+' : ''}${pc(a.marketTest.exp)}%/transaksi.${a.marketTest.exp <= 0 ? ' ⚠️ Masih rugi rata-rata: pakai modal kecil.' : ''}`
     : 'Uji pasar kripto belum cukup data.';
-  const lv = a.live && a.live.n ? `Rekam jejak live ${a.symbol.replace('-USD', '')}: ${a.live.wins}/${a.live.n} untung.` : '';
+  const lv = a.live && a.live.n ? `Rekam jejak live ${displaySymbol(a.symbol).replace('-USD', '')}: ${a.live.wins}/${a.live.n} untung.` : '';
   return [
-    `🪙 <b>Peluang BELI ${a.symbol.replace('-USD', '')}</b> (JTRADING)${a.prob ? ` · peluang ${Math.round(a.prob.p)}% (uji)` : ''}`,
+    `🪙 <b>Peluang BELI ${displaySymbol(a.symbol).replace('-USD', '')}</b> (JTRADING)${a.prob ? ` · peluang ${Math.round(a.prob.p)}% (uji)` : ''}`,
     a.strictOk ? '✅ Lolos Mode Ketat' : '⚠️ <b>Bukan BELI Mode Ketat</b> (ada syarat yang belum lolos / uji pasar masih rugi): modal kecil saja.',
     a.prob ? `Peluang untung setelah biaya: <b>${Math.round(a.prob.p)}%</b> dari ${a.prob.n} sinyal serupa di uji (rata-rata ${a.prob.exp >= 0 ? '+' : ''}${pc(a.prob.exp)}%/transaksi).` : '',
     `Harga: $${f(a.price)}${idr(a.price)}`,
@@ -101,7 +103,7 @@ export function cryptoAlertText(a: CryptoAlert, site: string) {
     ...a.reasons.slice(0, 4).map((r) => '• ' + r.replace(/[<>&]/g, '')),
     '',
     mt, lv,
-    `Saran: risiko maks. 1–2% modal. Contoh modal Rp 10 jt, risiko 1% = Rp 100 rb → beli ±${rp(Math.min(10e6, 1e5 / (risk / 100)))} (pasang stop-loss langsung). Order berlaku ±30 menit; batalkan bila harga sudah lari jauh di atas entry.`,
+    `Saran: risiko maks. 1–2% modal. Contoh modal $1.000, risiko 1% = $10, beli ±$${f(Math.min(1000, 10 / ((risk + ROUND_TRIP_FEE_PCT.CRYPTO) / 100)))} (pasang stop-loss langsung). Order berlaku ±30 menit; batalkan bila harga sudah lari jauh di atas entry. Posisi ditutup paling lambat 5 hari bila target dan stop belum kena.`,
     '',
     `Detail: ${site}/#/stock/${encodeURIComponent(a.symbol)}`,
     '<i>Bukan rekomendasi investasi dan tidak menjamin untung.</i>',
@@ -112,7 +114,7 @@ export function cryptoAlertText(a: CryptoAlert, site: string) {
 // Maks. 1 pesan per koin tiap 3 jam supaya tidak banjir.
 export async function maybeAlertCrypto(env: Env, a: CryptoAlert, dailyUp: boolean) {
   if (!(a.entry > a.stop && a.target > a.entry)) return false;
-  const core = a.score >= 55 && a.agreement >= 75 && dailyUp && !(a.rsi != null && a.rsi > 70);
+  const core = a.score >= MIN_BUY_SCORE && a.agreement >= 75 && dailyUp && !(a.rsi != null && a.rsi > 70);
   const good = !!a.prob && a.prob.p >= 50;
   if (!core && !good) return false;
   a.strictOk = core && !!a.marketTest && a.marketTest.trades >= 100 && a.marketTest.exp > 0;

@@ -7,6 +7,8 @@ const fmt = (n, d) => (n === null || n === undefined || Number.isNaN(n) ? '–' 
 /** Kurs USD/IDR terakhir (untuk menampilkan harga kripto dalam rupiah). */
 const usdIdr = () => (typeof lastCtx !== 'undefined' && lastCtx && lastCtx.usdidr && lastCtx.usdidr.price) || 16500;
 const idrOf = (usd) => (usd ? '≈ Rp ' + Math.round(usd * usdIdr()).toLocaleString('id-ID') : '');
+/** Kode tampilan: tanpa ".JK", dan angka tambahan Yahoo pada koin dibuang (UNI7083-USD → UNI-USD). */
+const sy = (s) => JT.displaySymbol(String(s ?? '')).replace('.JK', '');
 const MARKET_TAB = { IDX: '🇮🇩 Saham Indonesia', US: '🇺🇸 Saham AS', CRYPTO: '🪙 Kripto' };
 const rupiah = (n) => 'Rp ' + fmt(n, 0);
 const timeStr = (ts) => (ts ? new Date(ts * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '–');
@@ -76,15 +78,26 @@ function renderNav() {
     nav.innerHTML = link('#/', 'Beranda') + link('#/login', 'Masuk') + link('#/register', 'Daftar');
     return;
   }
+  // Menu dikelompokkan; semua halaman lama tetap ada.
+  const group = (title, items) => {
+    const list = items.filter(Boolean);
+    if (!list.length) return '';
+    const on = list.some(([href]) => h.startsWith(href));
+    return `<details class="navg"><summary class="${on ? 'active' : ''}">${title}</summary><div class="navm">${list.map(([href, text]) => link(href, text)).join('')}</div></details>`;
+  };
+  const sig = has('signals_idx') || has('signals_global') || has('signals_crypto');
   nav.innerHTML =
     link('#/', 'Dashboard') +
-    (has('signals_idx') || has('signals_global') || has('signals_crypto') ? link('#/scanner', 'Pemindai') + link('#/cuan', 'Cuan 2–5%') + link('#/tren', 'Tren pendek') + link('#/swing', 'Harian–Bulanan') : '') +
-    link('#/akurasi', 'Akurasi') +
-    link('#/panduan', 'Panduan') +
-    (isAdmin() ? link('#/evolusi', 'Perkembangan') : '') +
+    group('Analisa', sig ? [['#/scanner', 'Pemindai'], ['#/swing', 'Harian–Bulanan'], ['#/tren', 'Tren pendek'], ['#/cuan', 'Cuan 2–5%']] : []) +
+    group('Hasil', [['#/akurasi', 'Akurasi'], isAdmin() && ['#/evolusi', 'Perkembangan']]) +
     (has('watchlist') ? link('#/watchlist', 'Watchlist') : '') +
-    (isAdmin() ? link('#/admin', 'Headadmin' + (me.inbox ? ` <span class="badge SELL">${me.inbox}</span>` : '')) : link('#/langganan', 'Langganan')) +
-    `<button id="logout">Keluar</button>`;
+    (isAdmin() ? link('#/admin', 'Headadmin' + (me.inbox ? ` <span class="badge SELL">${me.inbox}</span>` : '')) : '') +
+    `<details class="navg"><summary class="${/^#\/(panduan|langganan|kontak)/.test(h) ? 'active' : ''}">Lainnya</summary><div class="navm">${link('#/panduan', 'Panduan')}${isAdmin() ? '' : link('#/langganan', 'Langganan')}<button id="logout">Keluar</button></div></details>`;
+  const groups = [...nav.querySelectorAll('details.navg')];
+  groups.forEach((g) => {
+    g.addEventListener('toggle', () => g.open && groups.forEach((o) => o !== g && (o.open = false)));
+    g.querySelectorAll('a').forEach((x) => x.addEventListener('click', () => (g.open = false)));
+  });
   document.getElementById('logout').onclick = async () => {
     await api('/auth/logout', { method: 'POST' });
     me = null;
@@ -197,7 +210,7 @@ async function viewLanding() {
     <section class="hero">
       <h1 style="font-size:28px;margin-bottom:6px">Analisa saham IDX & AS, <span style="color:var(--accent)">dalam satu layar</span></h1>
       <p class="muted" style="margin-top:0">JTRADING memantau harga, pola candlestick, aliran dana (akumulasi/distribusi), berita, dan kondisi IHSG/Wall Street,
-      lalu memberi rencana entry, target, dan stop-loss untuk horizon 1 jam sampai 1 hari.</p>
+      lalu memberi rencana entry, target, dan stop-loss untuk horizon swing 1–5 hari bursa.</p>
       <p><a class="btn reg-cta" href="#/register">🚀 Daftar gratis</a> <a class="btn ghost-link" href="#/login">Masuk</a> <a class="btn ghost-link" href="/panduan.pdf" target="_blank" rel="noopener">📖 Panduan PDF</a></p>
     </section>
     <div class="card"><h2>🔥 Saham dengan skor beli tertinggi saat ini</h2><div id="top"><p class="muted">Memuat…</p></div>
@@ -218,8 +231,8 @@ async function viewLanding() {
     el.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>${dayCol('IDX')}</th><th>Skor</th><th>Aliran dana</th><th>Rencana</th></tr></thead><tbody>${d.items
       .map((r) => {
         const ch = pct(r.price, r.prev_close);
-        return `<tr><td><b>${esc(r.symbol.replace('.JK', ''))}</b> <span class="muted small">${r.market}</span><div class="muted small">${esc(r.name)}</div></td>
-          <td>${fmt(r.price)}</td><td class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
+        return `<tr><td><b>${esc(sy(r.symbol))}</b> <span class="muted small">${r.market}</span><div class="muted small">${esc(r.name)}</div></td>
+          <td>${fmt(r.price)}</td><td class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch, 2) + '%'}</td>
           <td><span class="badge BUY">${fmt(r.score, 0)}</span></td><td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td>
           <td><a href="#/register" class="small">🔒 Lihat entry & target</a></td></tr>`;
       })
@@ -273,7 +286,7 @@ async function loadRegStats() {
     const m = document.getElementById('rs-mon');
     if (m && d.monitored) m.textContent = d.monitored;
     const el = document.getElementById('regtop');
-    if (el && d.items.length) el.innerHTML = `<div class="card"><h2>🔥 Skor beli tertinggi saat ini</h2><div class="pill-row">${d.items.slice(0, 6).map((r) => `<span class="pill">${esc(r.symbol.replace('.JK', ''))} · skor ${fmt(r.score, 0)}</span>`).join('')}</div><p class="small muted" style="margin-bottom:0">🔒 Entry, target, stop-loss, dan alasan lengkapnya terbuka setelah daftar.</p></div>`;
+    if (el && d.items.length) el.innerHTML = `<div class="card"><h2>🔥 Skor beli tertinggi saat ini</h2><div class="pill-row">${d.items.slice(0, 6).map((r) => `<span class="pill">${esc(sy(r.symbol))} · skor ${fmt(r.score, 0)}</span>`).join('')}</div><p class="small muted" style="margin-bottom:0">🔒 Entry, target, stop-loss, dan alasan lengkapnya terbuka setelah daftar.</p></div>`;
   } catch { /* opsional */ }
 }
 
@@ -352,15 +365,16 @@ function cryptoWords(root, keepDays) {
 
 /** Peluang terkalibrasi: % sinyal BELI dengan skor serupa yang untung setelah biaya di data uji. */
 function renderChance(d) {
-  const cal = d.calibration && d.calibration.day;
+  const isSwing = !!(d.calibration && d.calibration.swing);
+  const cal = d.calibration && (d.calibration.swing || d.calibration.day);
   if (!cal) return '';
-  const hot = d.items.filter((r) => r.action === 'BUY' && r.prob != null && r.prob >= 50 && r.entry);
+  const hot = d.items.filter((r) => r.action === 'BUY' && r.prob != null && r.prob >= 50 && r.entry && todayVerdict[r.symbol] === 'LAYAK');
   const rows = cal.filter((b) => b.n + b.trainN > 0);
   const lbl = (b) => (b.min <= -1000 ? `< ${b.max}` : b.max >= 1000 ? `≥ ${b.min}` : `${b.min}–${b.max - 1}`);
   return `<div class="card"><h2>🎯 Peluang ≥50% (dari uji mesin)</h2>
-    ${hot.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Peluang</th><th>Masuk</th><th>Ambil untung</th><th>Stop-loss</th></tr></thead><tbody>${hot.map((r) => `<tr class="click" data-s="${esc(r.symbol)}"><td><b>${esc(r.symbol.replace('.JK', ''))}</b></td><td class="up"><b>${fmt(r.prob, 0)}%</b></td><td>${fmt(r.entry)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.entry)}</div>` : ''}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td></tr>`).join('')}</tbody></table></div>`
+    ${hot.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Peluang</th><th>Masuk</th><th>Ambil untung</th><th>Stop-loss</th></tr></thead><tbody>${hot.map((r) => `<tr class="click" data-s="${esc(r.symbol)}"><td><b>${esc(sy(r.symbol))}</b></td><td class="up"><b>${fmt(r.prob, 0)}%</b></td><td>${fmt(r.entry)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.entry)}</div>` : ''}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td></tr>`).join('')}</tbody></table></div>`
       : '<p class="small">⏸️ <b>Belum ada sinyal dengan peluang ≥50%</b> saat ini. Mesin terus memeriksa; bila muncul, tampil di sini (dan dikirim ke Telegram untuk kripto).</p>'}
-    <details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
+    ${isSwing ? '' : '<p class="small muted">Tabel di bawah masih dari uji <b>aturan intraday lama</b>. Uji aturan swing 1–5 hari tersedia setelah mesin latihan berjalan lagi.</p>'}<details><summary class="small">Peluang menurut skor sinyal (uji ${rows.reduce((a, b) => a + b.n, 0)} transaksi)</summary>
     <div class="table-wrap"><table><thead><tr><th>Skor</th><th>Uji</th><th>Untung</th><th>Kena target</th><th>Rata²/transaksi</th><th>Latih</th></tr></thead><tbody>${rows.map((b) => `<tr><td>${lbl(b)}</td><td>${b.n}</td><td class="${b.winRate >= 50 ? 'up' : 'down'}"><b>${fmt(b.winRate, 1)}%</b></td><td>${fmt(b.targetRate, 1)}%</td><td class="${b.exp > 0 ? 'up' : 'down'}">${sgn(b.exp)}</td><td class="muted">${b.trainN}× ${fmt(b.trainWin, 1)}%</td></tr>`).join('')}</tbody></table></div>
     <p class="small muted">Peluang = berapa % sinyal BELI dengan skor serupa yang berakhir untung setelah biaya, pada 40% data terakhir yang tidak dipakai saat latihan (dengan tunda data). Angka yang dipakai adalah yang lebih kecil antara latih & uji, minimal 20 transaksi. Dihitung ulang terus-menerus (±6–15 menit sekali). Peluang 50% berarti masih bisa rugi separuh waktu: tetap pasang stop-loss.</p></details></div>`;
 }
@@ -372,7 +386,7 @@ async function renderShadow(market) {
   let d;
   try { d = await api('/shadow?market=' + market); } catch { el.innerHTML = ''; return; }
   const T = d.total;
-  const row = (x) => `<tr><td><b>${esc(x.symbol.replace('.JK', ''))}</b></td><td>${x.n}</td><td>${x.done ? `${fmt((x.wins / x.done) * 100, 1)}%` : '–'}</td><td class="${x.pnl >= 0 ? 'up' : 'down'}">${x.done ? sgn(x.pnl) : '–'}</td></tr>`;
+  const row = (x) => `<tr><td><b>${esc(sy(x.symbol))}</b></td><td>${x.n}</td><td>${x.done ? `${fmt((x.wins / x.done) * 100, 1)}%` : '–'}</td><td class="${x.pnl >= 0 ? 'up' : 'down'}">${x.done ? sgn(x.pnl) : '–'}</td></tr>`;
   el.innerHTML = `<details class="card"><summary style="cursor:pointer"><b>👻 Sinyal yang ditahan tetap dipelajari</b> <span class="muted small">${T.n} sinyal bayangan${T.done ? ` · menang ${T.winRate}% · total ${sgn(T.pnl)}` : ''} · ketuk untuk tampilkan</span></summary>
     <p class="small muted">Saat BELI ditahan (pasar sedang rugi di uji mesin, filter masuk, atau saham diblokir), JTRADING tetap mencatatnya sebagai <b>sinyal bayangan</b> dan menilainya dengan aturan yang sama (target/stop/kedaluwarsa). Hasilnya ikut menggeser bobot faktor saham itu dan pasarnya, jadi mesin tetap belajar walau tidak menyarankan beli. Jika sinyal bayangan ternyata sering untung, artinya penahan terlalu ketat; jika sering rugi, penahan menyelamatkan modal.</p>
     ${T.done ? `<div class="grid g4"><div class="stat"><span class="muted small">Selesai dinilai</span><b>${T.done}</b></div><div class="stat"><span class="muted small">Akan menang</span><b class="${T.winRate >= 50 ? 'up' : 'down'}">${T.winRate}%</b></div><div class="stat"><span class="muted small">Total bila dibeli</span><b class="${T.pnl >= 0 ? 'up' : 'down'}">${sgn(T.pnl)}</b></div><div class="stat"><span class="muted small">Kesimpulan</span><b class="small">${T.pnl < 0 ? '🛡️ Penahan menyelamatkan modal' : '⚠️ Penahan mungkin terlalu ketat'}</b></div></div>` : '<p class="small muted">Belum ada sinyal bayangan yang selesai. Pencatatan dimulai sejak fitur ini aktif.</p>'}
@@ -385,9 +399,9 @@ function dropEventHtml(e, showSym) {
   const t = new Date(e.at * 1000).toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const after = e.after_pct == null ? '<span class="muted">sesudahnya: masih dipantau</span>' : `sesudahnya ${e.after_pct < 0 ? '<span class="down">lanjut turun ' + fmt(e.after_pct) + '%</span>' : '<span class="up">memantul ' + sgn(e.after_pct) + '</span>'}`;
   let pr = null; try { pr = e.pred ? JSON.parse(e.pred) : null; } catch { /* rusak */ }
-  const predTxt = pr ? `<div class="small" style="margin-top:2px">🔮 Perkiraan saat itu: turun lagi ${fmt(pr.q50)}% (rentang ${fmt(pr.q75)}% s/d ${fmt(pr.q25)}%), dasar ±${fmt(pr.t50, 1)} ${esc(pr.unit)} · ${e.low_pct == null ? '<span class="muted">hasil: masih dipantau</span>' : `nyata terendah <b>${fmt(e.low_pct)}%</b> ${e.low_pct >= pr.q25 && e.low_pct <= pr.q75 ? '<span class="up">✅ masuk rentang</span>' : e.low_pct < pr.q25 ? '<span class="down">❌ lebih dalam dari perkiraan</span>' : '<span class="up">❌ turunnya lebih ringan</span>'}`}</div>` : '';
+  const predTxt = pr ? `<div class="small" style="margin-top:2px">🔮 Perkiraan saat itu: turun lagi ${fmt(pr.q50, 2)}% (rentang ${fmt(pr.q75, 2)}% s/d ${fmt(pr.q25, 2)}%), dasar ±${fmt(pr.t50, 1)} ${esc(pr.unit)} · ${e.low_pct == null ? '<span class="muted">hasil: masih dipantau</span>' : `nyata terendah <b>${fmt(e.low_pct, 2)}%</b> ${e.low_pct >= pr.q25 && e.low_pct <= pr.q75 ? '<span class="up">✅ masuk rentang</span>' : e.low_pct < pr.q25 ? '<span class="down">❌ lebih dalam dari perkiraan</span>' : '<span class="up">❌ turunnya lebih ringan</span>'}`}</div>` : '';
   return `<div style="border-bottom:1px solid #1f2937;padding:8px 0">
-    <div class="small">${showSym ? `<a href="#/stock/${encodeURIComponent(e.symbol)}"><b>${esc(e.symbol)}</b></a> · ` : ''}<b class="down">${fmt(e.drop_pct)}%</b> ${e.kind === 'jam' ? 'dalam ±1 jam' : e.market === 'CRYPTO' ? 'dalam 24 jam' : 'hari ini'} · ${esc(t)} · harga ${fmt(e.price)} · ${after}</div>
+    <div class="small">${showSym ? `<a href="#/stock/${encodeURIComponent(e.symbol)}"><b>${esc(e.symbol)}</b></a> · ` : ''}<b class="down">${fmt(e.drop_pct, 2)}%</b> ${e.kind === 'jam' ? 'dalam ±1 jam' : e.market === 'CRYPTO' ? 'dalam 24 jam' : 'hari ini'} · ${esc(t)} · harga ${fmt(e.price)} · ${after}</div>
     ${predTxt}<ol class="small" style="margin:4px 0 0;padding-left:18px">${e.causes.slice(0, 5).map((c) => `<li><b>${esc(c.label)}</b> <span class="pill">${c.share}% bukti</span><br><span class="muted">${esc(c.evidence)}</span></li>`).join('')}</ol></div>`;
 }
 function dropStatsHtml(st) {
@@ -400,17 +414,17 @@ const DROP_NOTE = '<p class="small muted" style="margin-top:0">Saat harga turun 
 function downTestTxt(m, label) {
   if (!m) return '';
   const t = m.test || {};
-  return `<li><b>${label}</b>: ${m.trained} kejadian dipelajari. Biasanya turun lagi <b>${fmt(m.base.q50)}%</b> (separuh kasus antara ${fmt(m.base.q75)}% dan ${fmt(m.base.q25)}%), titik terendah ±${m.unit === 'hari' ? m.base.t50 + ' hari bursa' : fmt(m.base.t50 * 15 / 60, 1) + ' jam'} kemudian; ${fmt(m.base.rebound, 1)}% akhirnya kembali di atas harga awal. Uji di ${t.n} kejadian baru: selisih rata-rata ${fmt(t.mae)}% (patokan ${fmt(t.baseMae)}%), masuk rentang ${fmt(t.coverage, 1)}% (idealnya ±50%). ${m.accepted ? '✅ Perkiraan per keadaan dipakai.' : '⚪ Per keadaan belum lebih akurat → pakai rata-rata pasar.'}</li>`;
+  return `<li><b>${label}</b>: ${m.trained} kejadian dipelajari. Biasanya turun lagi <b>${fmt(m.base.q50, 2)}%</b> (separuh kasus antara ${fmt(m.base.q75, 2)}% dan ${fmt(m.base.q25, 2)}%), titik terendah ±${m.unit === 'hari' ? m.base.t50 + ' hari bursa' : fmt(m.base.t50 * 15 / 60, 1) + ' jam'} kemudian; ${fmt(m.base.rebound, 1)}% akhirnya kembali di atas harga awal. Uji di ${t.n} kejadian baru: selisih rata-rata ${fmt(t.mae, 2)}% (patokan ${fmt(t.baseMae, 2)}%), masuk rentang ${fmt(t.coverage, 1)}% (idealnya ±50%). ${m.accepted ? '✅ Perkiraan per keadaan dipakai.' : '⚪ Per keadaan belum lebih akurat → pakai rata-rata pasar.'}</li>`;
 }
 function downHtml(d, showSym) {
   const dn = d.down;
   if (!dn) return '';
   const now = dn.now || [];
-  const rows = now.map((f) => `<tr><td>${showSym ? `<a href="#/stock/${encodeURIComponent(f.symbol)}"><b>${esc(f.symbol)}</b></a>` : esc(f.scope === 'harian' ? 'beberapa hari' : 'dalam hari')}</td><td class="down">${fmt(f.soFar)}%</td><td class="down"><b>${fmt(f.q50)}%</b><br><span class="small muted">${fmt(f.q75)}..${fmt(f.q25)}%</span></td><td><b>${fmt(f.priceMid)}</b><br><span class="small muted">${fmt(f.priceHigh)}..${fmt(f.priceLow)}</span></td><td>±${fmt(f.t50, 1)} ${esc(f.unit)}</td><td class="small">${f.fromModel ? '🎯 keadaan' : 'rata-rata pasar'} (${f.n} kasus)</td></tr>`).join('');
+  const rows = now.map((f) => `<tr><td>${showSym ? `<a href="#/stock/${encodeURIComponent(f.symbol)}"><b>${esc(f.symbol)}</b></a>` : esc(f.scope === 'harian' ? 'beberapa hari' : 'dalam hari')}</td><td class="down">${fmt(f.soFar, 2)}%</td><td class="down"><b>${fmt(f.q50, 2)}%</b><br><span class="small muted">${fmt(f.q75)}..${fmt(f.q25, 2)}%</span></td><td><b>${fmt(f.priceMid)}</b><br><span class="small muted">${fmt(f.priceHigh)}..${fmt(f.priceLow)}</span></td><td>±${fmt(f.t50, 1)} ${esc(f.unit)}</td><td class="small">${f.fromModel ? '🎯 keadaan' : 'rata-rata pasar'} (${f.n} kasus)</td></tr>`).join('');
   const lv = dn.live;
   return `<h3 style="margin-bottom:4px">🔮 Tren turun: sampai berapa & sampai kapan?</h3>
     ${now.length ? `<div style="overflow-x:auto"><table><thead><tr><th>${showSym ? 'Aset' : 'Jenis'}</th><th>Sudah turun</th><th>Perkiraan turun lagi</th><th>Perkiraan dasar (harga)</th><th>Dasar dalam</th><th>Dasar perkiraan</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="small muted">Tidak ada yang sedang dalam tren turun tajam saat ini.</p>'}
-    <ul class="small" style="padding-left:18px">${downTestTxt(dn.model?.harian, 'Turun beberapa hari (hingga 20 hari bursa)')}${downTestTxt(dn.model?.intraday, 'Turun dalam hari (hingga 1 hari bursa)')}${lv && lv.n ? `<li><b>Hasil live</b>: ${lv.n} perkiraan sudah selesai dipantau, ${fmt(lv.inBand, 1)}% titik terendahnya masuk rentang, ${fmt(lv.deeper, 1)}% lebih dalam dari perkiraan, selisih rata-rata ${fmt(lv.mae)}%.</li>` : '<li class="muted">Hasil live: belum ada perkiraan yang selesai dipantau.</li>'}</ul>
+    <ul class="small" style="padding-left:18px">${downTestTxt(dn.model?.harian, 'Turun beberapa hari (hingga 20 hari bursa)')}${downTestTxt(dn.model?.intraday, 'Turun dalam hari (hingga 1 hari bursa)')}${lv && lv.n ? `<li><b>Hasil live</b>: ${lv.n} perkiraan sudah selesai dipantau, ${fmt(lv.inBand, 1)}% titik terendahnya masuk rentang, ${fmt(lv.deeper, 1)}% lebih dalam dari perkiraan, selisih rata-rata ${fmt(lv.mae, 2)}%.</li>` : '<li class="muted">Hasil live: belum ada perkiraan yang selesai dipantau.</li>'}</ul>
     <p class="small muted">Perkiraan ini dipelajari dari riwayat dan diuji di data yang belum pernah dilihat mesin; <b>bukan kepastian</b>. Harga bisa turun lebih dalam (lihat "lebih dalam dari perkiraan"). Mesin melatihnya ulang terus-menerus.</p>`;
 }
 async function renderDrops(el, q, showSym, openDefault) {
@@ -559,8 +573,9 @@ async function viewEvolution() {
     const lastCh = d.changes[0];
     const olderIq = (i) => { for (let j = i + 1; j < tl.length; j++) if (tl[j].iq != null) return tl[j].iq; return null; };
     const olderLive = (i) => { for (let j = i + 1; j < tl.length; j++) if (tl[j].outcomes) return pct(tl[j].right, tl[j].outcomes); return null; };
-    const iqNow = tl.find((r) => r.iq != null), iqIdx = tl.indexOf(iqNow);
-    const iqDelta = iqNow && olderIq(iqIdx) != null ? Math.round((iqNow.iq - olderIq(iqIdx)) * 10) / 10 : null;
+    // Rumus & rentang yang sama dengan Headadmin (dihitung sekali di server).
+    const tq = d.iq?.tested ?? {};
+    const iqT = tq.jam?.now ?? tq.hari?.now ?? null, iqDelta = tq.jam?.delta ?? null;
     const tlRows = tl.length ? tl.map((r, i) => `<tr><td>${esc(evoKey(r.k, evoTl))}</td>
         <td>${r.iq != null ? `<b>${fmt(r.iq, 1)}%</b> ${olderIq(i) != null ? dChip(`tl|${evoMarket}|${evoTl}|${r.k}`, Math.round((r.iq - olderIq(i)) * 10) / 10) : ''}` : '–'}</td>
         <td data-k="evo|${evoTl}|${r.k}|c" data-v="${r.changes}">${r.changes}${r.live ? ` <span class="muted small">(${r.live} live)</span>` : ''}</td>
@@ -569,11 +584,11 @@ async function viewEvolution() {
       : `<tr><td colspan="5" class="muted">Belum ada catatan di rentang ini. Pencatatan perubahan dimulai sejak fitur ini aktif; latihan berikutnya berjalan terus-menerus (±6–15 menit sekali).</td></tr>`;
     const tot = tl.reduce((a, r) => ({ o: a.o + r.outcomes, r: a.r + r.right, c: a.c + r.changes }), { o: 0, r: 0, c: 0 });
     const prof = d.profiles.slice(0, 60).map((p) => `<details class="card" style="margin:6px 0;padding:8px 12px" data-open="a|${esc(p.symbol)}">
-        <summary style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;cursor:pointer"><b>${esc(p.symbol)} <span class="muted small">${esc(p.name ?? '')}</span></b>
+        <summary style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;cursor:pointer"><b>${esc(sy(p.symbol))} <span class="muted small">${esc(p.name ?? '')}</span></b>
         <span class="small">${p.iq?.test != null ? `uji ${fmt(p.iq.test, 1)}%` : ''} ${dChip('ps0|' + p.symbol, p.iq?.sinceLast ?? null)} ${p.iq?.live?.delta != null ? `· live ${dChip('pl|' + p.symbol, p.iq.live.delta)}` : ''}</span></summary>
         <div class="small" style="margin:6px 0"><span class="pill ${p.accepted ? 'BUY' : ''}">${p.accepted ? 'Algoritma khusus' : p.live?.n >= 3 ? 'Standar + belajar live' : 'Standar'}</span> <a href="#/stock/${encodeURIComponent(p.symbol)}">buka analisa ›</a></div>
         <p class="small" style="margin:6px 0">Kecerdasan uji: ${p.iq?.test != null ? `<b>${fmt(p.iq.test, 1)}%</b> menang` : '–'}; dibanding algoritma standar ${dChip('pg2|' + p.symbol, p.iq?.gain ?? null)}; dibanding 3 latihan sebelumnya ${dChip('ps|' + p.symbol, p.iq?.sinceLast ?? null)}.${p.iq?.live?.delta != null ? ` Live (dihaluskan): ${fmt(p.iq.live.now, 1)}% vs ${fmt(p.iq.live.prev, 1)}% sebelum ${p.iq.live.window} sinyal terakhir ${dChip('pl2|' + p.symbol, p.iq.live.delta)} (nyata ${fmt(p.iq.live.raw, 1)}% dari ${p.iq.live.n}).` : ''}</p>
-        ${p.special ? `<p class="small" style="margin:6px 0">🧬 <b>Sifat:</b> ${esc(p.special.character.label)} <span class="muted">(volatilitas harian ${fmt(p.special.character.dailyVol)}%, ${p.special.character.trendShare}% waktu di atas EMA50, autokorelasi ${p.special.character.autocorr})</span>. ${esc(p.special.character.note)}<br>🔑 <b>Algoritma khusus:</b> ${p.special.accepted ? `<span class="up">DIPAKAI</span> ${esc(p.special.best.name)} · stop ${p.special.best.k}×ATR · target ${p.special.best.rr}×risiko · uji ${p.special.best.test.trades}x menang ${p.special.best.test.winRate}% (${sgn(p.special.best.test.exp)}/transaksi)` : `<span class="muted">belum ada (${p.special.tried} kombinasi dicoba${p.special.best ? `; terbaik di latihan: ${esc(p.special.best.name)}, uji ${p.special.best.test.trades}x ${sgn(p.special.best.test.exp)}/transaksi` : ''}: ${esc(p.special.why)})</span>`}</p>` : ''}
+        ${p.special ? `<p class="small" style="margin:6px 0">🧬 <b>Sifat:</b> ${esc(p.special.character.label)} <span class="muted">(volatilitas harian ${fmt(p.special.character.dailyVol, 2)}%, ${p.special.character.trendShare}% waktu di atas EMA50, autokorelasi ${p.special.character.autocorr})</span>. ${esc(p.special.character.note)}<br>🔑 <b>Algoritma khusus:</b> ${p.special.accepted ? `<span class="up">DIPAKAI</span> ${esc(p.special.best.name)} · stop ${p.special.best.k}×ATR · target ${p.special.best.rr}×risiko · uji ${p.special.best.test.trades}x menang ${p.special.best.test.winRate}% (${sgn(p.special.best.test.exp)}/transaksi)` : `<span class="muted">belum ada (${p.special.tried} kombinasi dicoba${p.special.best ? `; terbaik di latihan: ${esc(p.special.best.name)}, uji ${p.special.best.test.trades}x ${sgn(p.special.best.test.exp)}/transaksi` : ''}: ${esc(p.special.why)})</span>`}</p>` : ''}
         ${p.shadow ? `<p class="small muted" style="margin:6px 0">👻 Sinyal bayangan (BELI ditahan, tetap dipelajari): ${p.shadow.n}, selesai ${p.shadow.done ?? 0}${p.shadow.done ? `, harga naik setelahnya ${fmt(((p.shadow.up ?? 0) / p.shadow.done) * 100, 0)}%` : ''}</p>` : ''}
         <p class="small" style="margin:6px 0">${evoExplain(p)}</p>
         <p class="small muted" style="margin:0">${p.test?.base ? `Uji data baru: standar ${p.test.base.trades}x menang ${fmt(p.test.base.winRate, 1)}% (${sgn(p.test.base.totalPnlPct)}) → belajar ${p.test.learned?.trades ?? 0}x menang ${fmt(p.test.learned?.winRate, 1)}% (${sgn(p.test.learned?.totalPnlPct)})` : 'Belum ada uji'}${p.live ? ` · Live: ${p.live.n} hasil, menang <b data-k="evo|live|${esc(p.symbol)}" data-v="${p.live.n ? Math.round((p.live.wins / p.live.n) * 100) : ''}">${p.live.n ? Math.round((p.live.wins / p.live.n) * 100) : 0}%</b>, total ${sgn(p.live.pnl)}` : ''} · dilatih ${esc(timeStr(Date.parse(p.trainedAt.replace(' ', 'T') + 'Z') / 1000))}</p>
@@ -616,8 +631,8 @@ async function viewEvolution() {
       ${iqChartHtml(d)}${stratHtml(d)}
       <div class="card" style="border:1px solid var(--accent, #3b82f6)"><h2 style="margin-top:0">🧠 Perubahan kecerdasan mesin</h2>
       <div class="grid g4">
-        <div class="stat"><span class="muted small">Kecerdasan mesin (uji, ${EVO_TL[evoTl].toLowerCase()} terakhir)</span><b data-k="evo|iq|${evoMarket}" data-v="${iqNow?.iq ?? ''}">${iqNow ? fmt(iqNow.iq, 1) + '%' : '–'}</b><span class="small">${dChip('iqd|' + evoMarket + '|' + evoTl, iqDelta)} <span class="muted">vs ${EVO_TL[evoTl].toLowerCase()} sebelumnya</span></span></div>
-        <div class="stat"><span class="muted small">Kecerdasan live (arah benar)</span><b data-k="evo|lv|${evoMarket}" data-v="${L.now ?? ''}">${L.now != null ? fmt(L.now, 1) + '%' : '–'}</b><span class="small">${dChip('lvd|' + evoMarket, L.delta)} <span class="muted">${L.prev != null ? `vs sebelum ${L.window} sinyal terakhir · nyata ${fmt(L.raw, 1)}%` : 'butuh ≥2 sinyal selesai'}</span></span></div>
+        <div class="stat"><span class="muted small">Kecerdasan algoritma (uji data baru)</span><b data-k="evo|iq|${evoMarket}" data-v="${iqT ?? ''}">${iqT != null ? fmt(iqT, 1) + '%' : '–'}</b><span class="small">${dChip('iqd|' + evoMarket, iqDelta)} <span class="muted">vs jam latihan sebelumnya · angka sama dengan Headadmin</span></span></div>
+        <div class="stat"><span class="muted small">Kecerdasan live (arah benar, ${d.iq?.periodDays ?? 365} hari, ${d.iq?.n ?? 0} sinyal)</span><b data-k="evo|lv|${evoMarket}" data-v="${L.now ?? ''}">${L.now != null ? fmt(L.now, 1) + '%' : '–'}</b><span class="small">${dChip('lvd|' + evoMarket, L.delta)} <span class="muted">${L.prev != null ? `vs sebelum ${L.window} sinyal terakhir · nyata ${fmt(L.raw, 1)}%` : 'butuh ≥2 sinyal selesai'}</span></span></div>
         <div class="stat"><span class="muted small">Aset makin pintar sejak latihan lalu</span><b class="up" data-k="evo|upn|${evoMarket}" data-v="${upN}">${upN} ▲</b><span class="small muted">menurun: <span class="down">${dnN} ▼</span> · stabil: ${stN}${keptN ? ` · 🛡️ juara dipertahankan: ${keptN}` : ''}</span><br><span class="small muted">Turun di sini = data pasar baru lebih sulit, bukan mesin lupa. Algoritma aktif hanya diganti bila penantang terbukti lebih baik.</span></div>
         <div class="stat"><span class="muted small">Aset dengan algoritma sendiri</span><b data-k="evo|sp" data-v="${d.now.specialized}">${d.now.specialized} / ${d.now.symbols}</b><span class="small muted">bobot khusus atau belajar live</span></div>
       </div><p class="small muted" style="margin:6px 0 0">Kecerdasan mesin = % transaksi menang di data uji baru, memakai algoritma yang sedang aktif tiap aset. ▲ hijau = naik, ▼ merah = turun (dalam poin persen). Semua angka dihaluskan (rata-rata bergerak + rata-rata Bayes) agar 1–2 hasil tidak membuatnya naik/turun tajam; tetap jujur, tidak dipaksa naik. 50% live = setara lempar koin.</p></div>
@@ -683,7 +698,7 @@ async function viewSwing() {
     box.innerHTML = `<div class="card"><h2 style="margin-top:0">🎯 Ketepatan analisa</h2><div class="grid g3">${tiles}</div>
       <p class="small muted">Dihitung dari grafik harian (tren EMA20/EMA50, momentum 20 hari, RSI), dipelajari dari riwayat bertahun-tahun dan diuji di 40% data terakhir yang belum dilihat mesin. Arah NAIK/TURUN hanya ditampilkan bila keadaan itu tepat &gt;52% di uji <b>dan</b> lebih tepat dari patokan "selalu bilang naik"; selain itu "netral". Setiap hari analisanya dicatat, lalu dinilai live saat jangka waktunya habis (besok, minggu depan, bulan depan). Fitur ini terpisah: tidak mengubah sinyal BELI/TUNGGU live.</p></div>
       <div class="card"><div style="overflow-x:auto"><table><thead><tr><th>Aset</th><th>Harga</th>${SW_H.map(([, l]) => `<th>${l.split(' ')[0]}</th>`).join('')}</tr></thead><tbody>
-      ${items.map((x) => `<tr><td><a href="#/stock/${encodeURIComponent(x.symbol)}"><b>${esc(x.symbol)}</b></a><div class="muted small">${esc(x.name || '')}</div></td><td data-k="sw|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>${SW_H.map(([k]) => cell(x.swing[k])).join('')}</tr>`).join('') || '<tr><td colspan="5" class="muted">Belum ada data. Muncul setelah latihan mesin berikutnya (±6–15 menit) dan analisa berikutnya.</td></tr>'}
+      ${items.map((x) => `<tr><td><a href="#/stock/${encodeURIComponent(x.symbol)}"><b>${esc(sy(x.symbol))}</b></a><div class="muted small">${esc(x.name || '')}</div></td><td data-k="sw|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>${SW_H.map(([k]) => cell(x.swing[k])).join('')}</tr>`).join('') || '<tr><td colspan="5" class="muted">Belum ada data. Muncul setelah latihan mesin berikutnya (±6–15 menit) dan analisa berikutnya.</td></tr>'}
       </tbody></table></div>
       <p class="small warn">Jujur: ketepatan di atas 50% belum tentu untung setelah biaya, dan pasar bisa berubah. Ini alat bantu keputusan, bukan jaminan penghasilan.</p></div>`;
     applyFlash(box);
@@ -715,12 +730,12 @@ async function viewTrend() {
     const ord = { naik: 0, turun: 1, datar: 2 };
     const items = r.items.filter((x) => x.trend).sort((a, b) => ord[a.trend.dir] - ord[b.trend.dir] || ((b.trend.h?.['4']?.cont ?? 0) - (a.trend.h?.['4']?.cont ?? 0)));
     const hCell = (h) => !h ? '<td class="muted">–</td>' : `<td><b class="${h.trusted ? (h.cont > 50 ? 'up' : 'down') : ''}">${fmt(h.cont, 1)}%</b><div class="small muted">uji ${fmt(h.testCont, 1)}% · rata ${sgn(h.avg)}</div>${h.trusted ? '<div class="small up">✅ teruji</div>' : '<div class="small muted">belum teruji</div>'}</td>`;
-    const act = (x) => x.trend.dir === 'turun' ? `<span style="color:#f59e0b">hindari beli / pertimbangkan jual</span>${x.down ? `<div class="small">perkiraan dasar ${fmt(x.down.priceMid)} (${fmt(x.down.q50)}%) ±${fmt(x.down.t50, 1)} ${esc(x.down.unit)}</div>` : ''}` : x.trend.dir === 'naik' ? (x.action === 'BUY' ? '<span class="up">ada sinyal BELI</span>' : '<span class="muted">naik, tapi belum sinyal BELI</span>') : '<span class="muted">tunggu arah jelas</span>';
+    const act = (x) => x.trend.dir === 'turun' ? `<span style="color:#f59e0b">hindari beli / pertimbangkan jual</span>${x.down ? `<div class="small">perkiraan dasar ${fmt(x.down.priceMid)} (${fmt(x.down.q50, 2)}%) ±${fmt(x.down.t50, 1)} ${esc(x.down.unit)}</div>` : ''}` : x.trend.dir === 'naik' ? (x.action === 'BUY' ? '<span class="up">ada sinyal BELI</span>' : '<span class="muted">naik, tapi belum sinyal BELI</span>') : '<span class="muted">tunggu arah jelas</span>';
     const cmp = m ? ['4', '12'].map((h) => `<tr><td>±${h === '4' ? '1' : '3'} jam</td><td>${trCmp('▲ naik', m.compare[h]?.naik)}</td><td>${trCmp('▼ turun', m.compare[h]?.turun)}</td></tr>`).join('') : '';
     const lvRow = (d) => d && d.n ? `${d.n}x · ±1 jam <b>${fmt(d.c1, 1)}%</b> · ±3 jam <b>${fmt(d.c3, 1)}%</b> lanjut` : '<span class="muted">belum ada yang selesai dinilai</span>';
     box.innerHTML = `<div class="card"><p class="small" style="margin-top:0">Tren pendek dari grafik 15 menit (EMA9 vs EMA21 + arahnya). "% lanjut" = seberapa sering tren seperti ini berlanjut ±1 jam / ±3 jam ke depan menurut riwayat. "Teruji" = tepat &gt;52% di data latih <b>dan</b> data uji baru. ${trMarket === 'IDX' ? 'Saham IDX biasa tidak bisa jual kosong (short) untuk ritel, jadi tren TURUN dipakai sebagai tanda <b>hindari beli atau pertimbangkan jual</b> bila sudah punya.' : 'Tren TURUN dipakai sebagai tanda <b>hindari beli atau pertimbangkan jual</b>. JTRADING tidak menyarankan jual kosong (short): risikonya bisa lebih besar dari modal.'}</p>
       <div style="overflow-x:auto"><table><thead><tr><th>Aset</th><th>Harga</th><th>Tren</th><th>±1 jam</th><th>±3 jam</th><th>Arti</th></tr></thead><tbody>
-      ${items.map((x) => `<tr><td><a href="#/stock/${encodeURIComponent(x.symbol)}"><b>${esc(x.symbol)}</b></a><div class="muted small">${esc(x.name || '')}</div></td>
+      ${items.map((x) => `<tr><td><a href="#/stock/${encodeURIComponent(x.symbol)}"><b>${esc(sy(x.symbol))}</b></a><div class="muted small">${esc(x.name || '')}</div></td>
         <td data-k="tr|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>
         <td data-k="tr|${esc(x.symbol)}|d" data-v="${x.trend.dir}">${TR_ICON[x.trend.dir]}<div class="small muted">${esc(x.trend.strength)}</div></td>${x.trend.dir === 'datar' ? '<td class="muted">–</td><td class="muted">–</td>' : hCell(x.trend.h?.['4']) + hCell(x.trend.h?.['12'])}<td class="small">${act(x)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Belum ada data.</td></tr>'}
       </tbody></table></div></div>
@@ -765,7 +780,7 @@ async function viewCuan() {
       <p class="small ${good.length ? 'up' : 'warn'}" style="margin:0">${good.length ? `✅ ${good.length} ${isC ? 'koin' : 'saham'} punya peluang di atas batas impas untuk kondisi sekarang.` : '⏸️ Saat ini belum ada yang peluangnya di atas batas impas. Tidak membeli juga keputusan yang baik.'}</p>
       <p class="small muted" style="margin-bottom:0">Dilatih ulang terus-menerus (±6–15 menit sekali) oleh mesin belajar (terakhir ${esc(timeStr(r.trainedAt ? Date.parse(r.trainedAt) / 1000 : null))}); kondisi sekarang diperbarui tiap ±${isC ? '4' : '5–15'} menit. Ini peluang dari riwayat, bukan jaminan.</p></div>
       ${items.length ? `<div class="card"><div class="table-wrap"><table><thead><tr><th>${isC ? 'Koin' : 'Saham'}</th><th>Harga sekarang</th><th>+2% (stop −1%)</th><th>+3% (stop −1,5%)</th><th>+5% (stop −2,5%)</th></tr></thead><tbody>${items
-        .map((x) => `<tr class="click" data-s="${esc(x.symbol)}"><td><b>${esc(x.symbol.replace('.JK', ''))}</b><div class="muted small">${esc(STATE_TEXT[x.state] || 'kondisi belum terbaca')}</div></td>
+        .map((x) => `<tr class="click" data-s="${esc(x.symbol)}"><td><b>${esc(sy(x.symbol))}</b><div class="muted small">${esc(STATE_TEXT[x.state] || 'kondisi belum terbaca')}</div></td>
           <td data-k="cuan|${esc(x.symbol)}|p" data-v="${x.price}">${fmt(x.price)}${isC ? `<div class="muted small">${idrOf(x.price)}</div>` : ''}<div class="muted small">${esc(timeStr(x.at))}</div></td>
           ${x.chances.map((c) => cell(c, x.symbol)).join('')}</tr>`).join('')}</tbody></table></div>
         <p class="small muted">Contoh baca: "+2% 45% · impas ≥46,7%" artinya dari kejadian serupa, 45% sempat naik 2% sebelum turun 1%; karena di bawah batas impas, rata-rata masih rugi setelah biaya. Masuk di harga sekarang, pasang jual (target) dan stop seperti di tabel. Hanya peluang dari data masa lalu.</p></div>`
@@ -785,37 +800,61 @@ let todayVerdict = {};
 function levelCells(r) {
   if (r.action === 'BUY' || r.action === 'SELL') {
     const v = todayVerdict[r.symbol];
-    const warn = r.action === 'BUY' && v && v !== 'LAYAK' ? `<div class="small warn" style="padding:0 4px">⚠️ belum layak (${v === 'PANTAU' ? 'pantau' : 'hindari'}), tunggu</div>` : '';
-    return `<td>${fmt(r.entry)}${warn}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>`;
+    if (r.action === 'BUY' && v !== 'LAYAK') return `<td class="muted">${fmt(r.entry)}<div class="small" style="color:#f59e0b">⛔ jangan masuk dulu</div><div class="small">belum layak menurut semua parameter</div></td><td class="muted">${fmt(r.target)}</td><td class="muted">${fmt(r.stop_loss)}</td>`;
+    if (JT.isAvoid(r.market, r.action)) return '<td class="muted">–<div class="small">hindari beli, uang tetap tunai</div></td><td>–</td><td>–</td>';
+    return `<td>${fmt(r.entry)}</td><td class="up">${fmt(r.target)}</td><td class="down">${fmt(r.stop_loss)}</td>`;
   }
   if (r.ref_entry == null) return '<td>–</td><td>–</td><td>–</td>';
   return `<td class="muted">${fmt(r.ref_entry)}<div class="small" style="color:#f59e0b">⛔ jangan masuk dulu</div><div class="small">acuan${r.ref_rough ? ' kasar' : ''}, belum sinyal BELI</div></td><td class="muted">${fmt(r.ref_target)}</td><td class="muted">${fmt(r.ref_stop)}</td>`;
 }
+/** Lencana sinyal di daftar: BELI hijau hanya bila juga LAYAK, supaya sama dengan kartu Rencana beli. */
+const shownAction = (r) => (r.action === 'BUY' && todayVerdict[r.symbol] !== 'LAYAK' ? 'HOLD' : r.action);
+function actBadge(r) {
+  if (!r.action) return '<span class="muted small">belum ada data</span>';
+  if (r.action === 'BUY' && shownAction(r) === 'HOLD') return '<span class="badge HOLD">PANTAU</span>';
+  const held = r.action === 'HOLD' && r.gate && r.gate.wanted && r.gate.blocks.length;
+  return `<span class="badge ${r.action}">${labelAction(r.action, r.market)}</span>${held ? '<div class="small muted">ditahan</div>' : ''}`;
+}
+/** Satu kalimat status Mode Ketat, dipakai sama persis di Dashboard dan Akurasi. */
+function strictStatus(market, test, regime) {
+  const name = { IDX: 'saham Indonesia', US: 'saham AS', CRYPTO: 'kripto' }[market];
+  const why = [];
+  if (regime && regime.mode === 'WAIT') why.push(...regime.why);
+  if (test && test.trades >= 100 && test.exp !== null && test.exp <= 0) why.push(`uji ${test.trades} transaksi${test.rule ? ' (' + test.rule + ')' : ''} rata-rata ${sgn(test.exp)} setelah biaya`);
+  return why.length
+    ? { hold: true, html: `🛡️ <b>Mode Ketat MENAHAN BELI di ${name}</b>: ${esc(why.join('; '))}.` }
+    : { hold: false, html: `🛡️ <b>Mode Ketat AKTIF di ${name}</b>: BELI boleh tampil hanya bila lolos semua syarat (skor minimal ${JT.MIN_BUY_SCORE}).` };
+}
+function regimeBanner(d) {
+  const r = d.regime;
+  if (!r || r.mode !== 'WAIT') return '';
+  return `<div class="card waitbox"><b>⏸️ MODE WAIT / CASH</b><p class="small" style="margin:4px 0 0">${esc(r.why.join('; '))}. Semua BELI ditahan otomatis. Simpan uang tunai sampai kondisi pasar membaik.</p></div>`;
+}
 function sigTableHtml(d) {
   const acc = d.accuracy
-    ? `Akurasi sinyal yang sudah selesai: <b>${d.accuracy.winRate}%</b> kena target (${d.accuracy.wins} dari ${d.accuracy.closed}).`
+    ? `Sinyal ${d.market === 'US' ? 'live' : 'BELI live'} yang sudah selesai: <b>${fmt(d.accuracy.winRate, 2)}%</b> untung setelah biaya (${d.accuracy.wins} dari ${d.accuracy.closed}), total ${sgn(d.accuracy.pnl)}.`
     : 'Akurasi sinyal akan tampil setelah ada sinyal yang selesai (kena target atau stop).';
+  const avoid = d.avoid && d.avoid.n ? ` Filter hindari: ${fmt(d.avoid.rate, 2)}% tepat dari ${d.avoid.n} (tidak dihitung sebagai untung/rugi).` : '';
   const counts = { BUY: 0, SELL: 0, HOLD: 0 };
-  d.items.forEach((r) => r.action && counts[r.action]++);
+  d.items.forEach((r) => r.action && counts[shownAction(r)]++);
   return `<div class="grid g4" style="margin-bottom:16px">
       <div class="stat click ${sigFilter === 'BUY' ? 'sel' : ''}" data-sf="BUY"><span class="muted small">Beli ›</span><b class="up">${counts.BUY}</b></div>
       <div class="stat click ${sigFilter === 'SELL' ? 'sel' : ''}" data-sf="SELL"><span class="muted small">Jual / hindari ›</span><b class="down">${counts.SELL}</b></div>
       <div class="stat click ${sigFilter === 'HOLD' ? 'sel' : ''}" data-sf="HOLD"><span class="muted small">Tunggu ›</span><b>${counts.HOLD}</b></div>
       <div class="stat click ${sigFilter === 'ALL' ? 'sel' : ''}" data-sf="ALL"><span class="muted small">Saham dipantau ›</span><b>${d.items.length}</b></div>
     </div>
-    ${marketBanner(d.market)}
     ${renderChance(d)}
-    <div class="card"><p class="muted small" style="margin-top:0">${acc} Data harga tertunda ±10–15 menit.</p>
+    <div class="card"><p class="muted small" style="margin-top:0">${acc}${avoid} ${d.market === 'CRYPTO' ? 'Harga hampir real-time.' : 'Data harga tertunda ±10–15 menit.'}</p>
     <div class="table-wrap"><table>
       <thead><tr><th>Saham</th><th>Harga</th><th>${dayCol(d.market)}</th><th>Sinyal</th><th>Skor</th>${d.calibration ? '<th>Peluang (uji)</th>' : ''}<th>Aliran dana</th><th>Entry</th><th>Target</th><th>Stop-loss</th><th>Update</th></tr></thead>
       <tbody>${d.items
         .map((r) => {
           const ch = pct(r.price, r.prev_close);
-          return `<tr class="click" data-s="${esc(r.symbol)}" data-act="${r.action || ''}" ${sigFilter !== 'ALL' && r.action !== sigFilter ? 'style="display:none"' : ''}>
-            <td><b>${esc(r.symbol.replace('.JK', ''))}</b><div class="muted small">${esc(r.name)}</div></td>
+          return `<tr class="click" data-s="${esc(r.symbol)}" data-act="${shownAction(r) || ''}" ${sigFilter !== 'ALL' && shownAction(r) !== sigFilter ? 'style="display:none"' : ''}>
+            <td><b>${esc(sy(r.symbol))}</b><div class="muted small">${esc(r.name)}</div></td>
             <td data-k="${esc(r.symbol)}|p" data-v="${r.price ?? ''}">${fmt(r.price)}${r.market === 'CRYPTO' ? `<div class="muted small">${idrOf(r.price)}</div>` : ''}</td>
-            <td data-k="${esc(r.symbol)}|c" data-v="${ch ?? ''}" class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</td>
-            <td>${r.action ? `<span class="badge ${r.action}">${labelAction(r.action, r.market)}</span>` : '<span class="muted small">belum ada data</span>'}</td>
+            <td data-k="${esc(r.symbol)}|c" data-v="${ch ?? ''}" class="${ch > 0 ? 'up' : ch < 0 ? 'down' : ''}">${ch === null ? '–' : (ch > 0 ? '+' : '') + fmt(ch, 2) + '%'}</td>
+            <td>${actBadge(r)}</td>
             <td data-k="${esc(r.symbol)}|s" data-v="${r.score ?? ''}">${fmt(r.score, 0)}</td>${d.calibration ? `<td data-k="${esc(r.symbol)}|o" data-v="${r.prob ?? ''}">${r.prob != null ? `<b class="${r.prob >= 50 ? 'up' : 'down'}">${fmt(r.prob, 0)}%</b><div class="muted small">${r.prob_n} uji</div>` : '<span class="muted small">–</span>'}</td>` : ''}<td class="small ${flowClass(r.flow)}">${esc(r.flow || '–')}</td>${levelCells(r)}
             <td class="muted small">${timeStr(r.generated_at)}</td></tr>`;
         })
@@ -849,10 +888,12 @@ async function viewDashboard() {
     <div class="tabs">${markets.map((m) => `<button class="${m === currentMarket ? '' : 'ghost'}" data-m="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
     <div id="sig"><p class="muted">Memuat sinyal…</p></div>`;
   $app.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => ((currentMarket = b.dataset.m), localStorage.setItem('jt_m_dash', currentMarket), window.scrollTo(0, 0), viewDashboard())));
-  const [d, cx] = await Promise.all([api('/signals?market=' + currentMarket), api('/context').catch(() => null)]);
+  const [d, cx] = await Promise.all([api('/signals?market=' + currentMarket), api('/context').catch(() => null), loadToday(currentMarket).catch(() => null)]);
   document.getElementById('sig').innerHTML = `
-    <div id="today"></div>
+    ${marketBanner(d.market)}
+    ${regimeBanner(d)}
     <div id="plan"></div>
+    <div id="today"></div>
     <div id="drops"></div>
     ${(lastCtx = cx && cx.context, '')}${contextStrip(cx)}
     <div id="sigtbl">${sigTableHtml(d)}</div>`;
@@ -882,6 +923,9 @@ async function viewDashboard() {
     box.innerHTML = sigTableHtml(nd);
     bindRows();
     applyFlash(box);
+    // Rencana beli digambar ulang hanya bila daftar BELI berubah dan panel modal tidak sedang diisi.
+    const rk = document.getElementById('riskpanel');
+    if (planKey(nd) !== planShown && !(rk && rk.open)) renderBuyPlan(nd);
   }, mk === 'CRYPTO' ? 30000 : 60000);
   renderToday(d.market);
   renderBuyPlan(d);
@@ -916,7 +960,7 @@ async function autoLearn(force) {
     let ok = 0, better = 0;
     for (let k = 0; k < due.length; k++) {
       const sym = due[k].symbol;
-      toast(`🧠 Mesin belajar: melatih ${sym.replace('.JK', '')} (${k + 1}/${due.length})…`);
+      toast(`🧠 Mesin belajar: melatih ${sy(sym)} (${k + 1}/${due.length})…`);
       try {
         const raw = await getBars(sym, '15m');
         const r = JT.learnWeights(raw.bars, raw.daily, raw.market, JT.PROFILES.day);
@@ -942,7 +986,7 @@ function winCell(g) {
   return `<b class="${g.winRate >= 50 ? 'up' : 'down'}">${g.winRate ?? '–'}%</b> <span class="small muted">(${g.n})</span>`;
 }
 function liveRow(g) {
-  return `<tr><td>${esc(g.key.replace('.JK', ''))}</td><td>${g.n}</td><td class="up">${g.target}</td><td class="down">${g.stop}</td><td class="muted">${g.expired}</td>
+  return `<tr><td>${esc(sy(g.key))}</td><td>${g.n}</td><td class="up">${g.target}</td><td class="down">${g.stop}</td><td class="muted">${g.expired}</td>
     <td>${winCell(g)}</td><td class="${g.totalPnl >= 0 ? 'up' : 'down'}">${sgn(g.totalPnl)}</td></tr>`;
 }
 const LIVE_HEAD = '<thead><tr><th></th><th>Sinyal</th><th>Kena target</th><th>Kena stop</th><th>Kedaluwarsa</th><th>Menang</th><th>Total hasil</th></tr></thead>';
@@ -972,7 +1016,7 @@ async function renderLearnCard(d) {
       if (r.runs.length > 1)
         html += `<details><summary class="small">Riwayat pelatihan (${r.runs.length})</summary><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Standar</th><th>Belajar</th><th>Dipakai</th></tr></thead><tbody>${r.runs
           .slice(0, 20)
-          .map((x) => `<tr><td class="small">${esc(ago(x.trained_at))}</td><td>${fmt(x.base_win)}% · ${sgn(x.base_pnl)}</td><td>${fmt(x.new_win)}% · ${sgn(x.new_pnl)}</td><td>${x.accepted ? '✅' : '–'}</td></tr>`)
+          .map((x) => `<tr><td class="small">${esc(ago(x.trained_at))}</td><td>${fmt(x.base_win, 2)}% · ${sgn(x.base_pnl)}</td><td>${fmt(x.new_win, 2)}% · ${sgn(x.new_pnl)}</td><td>${x.accepted ? '✅' : '–'}</td></tr>`)
           .join('')}</tbody></table></div></details>`;
     }
     html += renderOnline(r.online || {}, d.symbol, d.market);
@@ -998,17 +1042,17 @@ function renderOnline(on, symbol, market) {
   };
   return `<h3 style="margin-top:14px">⚡ Belajar langsung dari sinyal live</h3>
     <p class="small muted" style="margin:0">Setiap sinyal yang selesai (kena target, kena stop, atau kedaluwarsa) langsung mengubah bobot faktor saat itu juga, tanpa menunggu pelatihan harian. Faktor yang benar naik ±4%, yang salah turun ±4% (batas ×0,5–×1,5).</p>
-    <ul class="reasons small">${symbol ? row(on[symbol], symbol.replace('.JK', ''), 3) : ''}${row(on[market], MARKET_NAME[market] || market, 10)}${!symbol && market !== 'CRYPTO' ? row(on[market === 'IDX' ? 'US' : 'IDX'], market === 'IDX' ? 'Seluruh saham AS' : 'Seluruh saham IDX', 10) : ''}</ul>`;
+    <ul class="reasons small">${symbol ? row(on[symbol], sy(symbol), 3) : ''}${row(on[market], MARKET_NAME[market] || market, 10)}${!symbol && market !== 'CRYPTO' ? row(on[market === 'IDX' ? 'US' : 'IDX'], market === 'IDX' ? 'Seluruh saham AS' : 'Seluruh saham IDX', 10) : ''}</ul>`;
 }
 
 const REGIME_TEXT = { krisis: '🔴 Krisis / panik', volatil: '🟠 Bergejolak', turun: '🟡 Tren turun', normal: '🟢 Normal' };
 function renderLongHistory(d) {
   const t = d.test || {};
-  const pct = (v) => (v === null || v === undefined ? '–' : fmt(v) + '%');
+  const pct = (v) => (v === null || v === undefined ? '–' : fmt(v, 2) + '%');
   let h = `<h3 style="margin-top:14px">📚 Pelajaran ${fmt(d.years)} tahun (sejak ${esc(d.from)}, ${d.days} hari bursa)</h3>
     <p class="small">Kondisi pasar terakhir menurut pelatihan: <b>${REGIME_TEXT[d.currentRegime] || esc(d.currentRegime)}</b>. Uji arah harian pada ${t.calls ?? '–'} hari sejak ${esc(t.from || '–')}: bobot standar benar ${pct(t.baseAcc)} → bobot per kondisi pasar ${pct(t.newAcc)}.
     <b class="${d.accepted ? 'up' : 'muted'}">${d.accepted ? 'Bobot per kondisi pasar DIPAKAI untuk faktor harian saham ini.' : 'Tidak lebih baik, jadi tidak dipakai (jujur: riwayat panjang belum tentu menambah akurasi).'}</b></p>`;
-  const row = (r) => `<tr><td>${esc(r.label)}</td><td>${r.days}</td><td class="${r.avgRetPct > 0 ? 'up' : r.avgRetPct < 0 ? 'down' : ''}">${sgn(r.avgRetPct)}</td><td>${r.upPct}%</td><td>${fmt(r.volPct)}%</td><td>${pct(r.signalAcc)}</td></tr>`;
+  const row = (r) => `<tr><td>${esc(r.label)}</td><td>${r.days}</td><td class="${r.avgRetPct > 0 ? 'up' : r.avgRetPct < 0 ? 'down' : ''}">${sgn(r.avgRetPct)}</td><td>${r.upPct}%</td><td>${fmt(r.volPct, 2)}%</td><td>${pct(r.signalAcc)}</td></tr>`;
   const head = '<thead><tr><th>Kondisi</th><th>Hari</th><th>Rata²/hari</th><th>Hari naik</th><th>Gejolak</th><th>Sinyal benar</th></tr></thead>';
   if (d.regimes && d.regimes.length) h += `<div class="table-wrap"><table>${head}<tbody>${d.regimes.map(row).join('')}</tbody></table></div>`;
   if (d.kinds && d.kinds.length) h += `<p class="small" style="margin-top:8px"><b>Saat ada peristiwa</b> (pemilu Indonesia & AS, krisis, perang, demo besar, keputusan bunga):</p><div class="table-wrap"><table>${head.replace('Kondisi', 'Peristiwa')}<tbody>${d.kinds.map(row).join('')}</tbody></table></div>`;
@@ -1016,7 +1060,7 @@ function renderLongHistory(d) {
     h += `<details><summary class="small">Dampak tiap peristiwa (${d.events.length})</summary><div class="table-wrap"><table><thead><tr><th>Peristiwa</th><th>Mulai</th><th>Perubahan</th><th>Turun terdalam</th></tr></thead><tbody>${d.events
       .slice()
       .reverse()
-      .map((e) => `<tr><td class="small">${esc(e.name)}</td><td class="small">${esc(e.start)}</td><td class="${e.changePct >= 0 ? 'up' : 'down'}">${sgn(e.changePct)}</td><td class="down">${fmt(e.maxDrawdownPct)}%</td></tr>`)
+      .map((e) => `<tr><td class="small">${esc(e.name)}</td><td class="small">${esc(e.start)}</td><td class="${e.changePct >= 0 ? 'up' : 'down'}">${sgn(e.changePct)}</td><td class="down">${fmt(e.maxDrawdownPct, 2)}%</td></tr>`)
       .join('')}</tbody></table></div></details>`;
   h += '<p class="muted small">Kalender peristiwa (krisis, pemilu, perang, demo besar) disusun manual; peristiwa baru dideteksi dari kata kunci berita. Data harian gratis dari Yahoo, panjangnya beda tiap saham.</p>';
   return h;
@@ -1034,22 +1078,33 @@ function renderWinLoss(r, today) {
     const live = bySym.get(l.symbol);
     const o = on[l.symbol];
     const bt = l.stats && l.stats.strict && l.stats.strict.day && (l.stats.strict.day.normalDelayed || l.stats.strict.day.normal);
-    const n = o ? o.n : 0, wr = n ? Math.round((o.wins / n) * 100) : null;
+    const n = live ? live.n : 0, wr = n ? live.winRate : null, pnl = n ? live.totalPnl : null;
     const worst = o ? Object.entries(o.adj || {}).filter(([, v]) => v < 0.97).sort((a, b) => a[1] - b[1]).slice(0, 2).map(([k]) => JT.FACTOR_CATS[k] || k) : [];
-    const status = n < 5 ? '<span class="muted">⏳ data live belum cukup</span>' : o.pnl < 0 && wr < 40 ? '<span class="down">⛔ diblokir Mode Ketat</span>' : o.pnl > 0 ? '<span class="up">✅ dipercaya</span>' : '<span>⚠️ diawasi</span>';
-    return { sym: l.symbol, n, wr, pnl: o ? o.pnl : null, bt, worst, status, td: tmap.get(l.symbol), sort: n ? o.pnl : -999 + (bt ? bt.totalPnlPct : 0) };
+    const status = n < 5 ? '<span class="muted">⏳ data live belum cukup</span>' : pnl < 0 && wr < 40 ? '<span class="down">⛔ diblokir Mode Ketat</span>' : pnl > 0 ? '<span class="up">✅ dipercaya</span>' : '<span>⚠️ diawasi</span>';
+    return { sym: l.symbol, n, wr, pnl, bt, worst, status, td: tmap.get(l.symbol), sort: n ? pnl : -999 + (bt ? bt.totalPnlPct : 0) };
   }).sort((a, b) => b.sort - a.sort);
   if (!rows.length) return '';
   return `<div class="card"><h2>🎯 Saham berhasil vs gagal <span class="pill">live</span></h2>
-    <p class="small muted" style="margin-top:0">Setiap sinyal live yang selesai langsung dihitung: berhasil (untung setelah biaya) atau gagal. Saham yang terus gagal otomatis diblokir di Mode Ketat; faktor yang sering salah di saham itu bobotnya dikurangi. <b>Rekam jejak</b> = hasil masa lalu; <b>Hari ini</b> = penilaian mesin saat ini (sama dengan kartu "Layak trading hari ini" di Dashboard). Saham bisa dipercaya dari rekam jejak tapi belum layak hari ini bila sinyal saat ini belum kuat. Diperbarui otomatis tiap menit.</p>
+    <p class="small muted" style="margin-top:0">${r.live.periodDays ?? 365} hari terakhir, angka sama dengan tabel "Per saham" di bawah. Setiap sinyal live yang selesai langsung dihitung: berhasil (untung setelah biaya) atau gagal. JUAL/HINDARI ${accMarket === 'US' ? '' : 'tidak masuk di sini, lihat Keberhasilan Filter Hindari'}. Saham yang terus gagal otomatis diblokir di Mode Ketat; faktor yang sering salah di saham itu bobotnya dikurangi. <b>Rekam jejak</b> = hasil masa lalu; <b>Hari ini</b> = penilaian mesin saat ini (sama dengan kartu "Layak trading hari ini" di Dashboard). Saham bisa dipercaya dari rekam jejak tapi belum layak hari ini bila sinyal saat ini belum kuat. Diperbarui otomatis tiap menit.</p>
     <div class="table-wrap"><table><thead><tr><th>Saham</th><th>Sinyal live</th><th>Berhasil</th><th>Gagal</th><th>Total live</th><th>Uji 60 hari (tertunda)</th><th>Sering salah</th><th>Rekam jejak</th><th>Hari ini (live)</th></tr></thead><tbody>${rows
-      .map((x) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(x.sym)}'"><td><b>${esc(x.sym.replace('.JK', ''))}</b></td><td>${x.n}</td>
-        <td class="up">${x.wr === null ? '–' : x.wr + '%'}</td><td class="down">${x.wr === null ? '–' : 100 - x.wr + '%'}</td>
+      .map((x) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(x.sym)}'"><td><b>${esc(sy(x.sym))}</b></td><td>${x.n}</td>
+        <td class="up">${x.wr === null ? '–' : fmt(x.wr, 2) + '%'}</td><td class="down">${x.wr === null ? '–' : fmt(100 - x.wr, 2) + '%'}</td>
         <td class="${x.pnl > 0 ? 'up' : x.pnl < 0 ? 'down' : ''}">${x.pnl === null ? '–' : sgn(x.pnl)}</td>
-        <td>${x.bt ? `${x.bt.trades}x, berhasil ${fmt(x.bt.winRate)}%, <span class="${x.bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(x.bt.totalPnlPct)}</span>` : '–'}</td>
+        <td>${x.bt ? `${x.bt.trades}x, berhasil ${fmt(x.bt.winRate, 2)}%, <span class="${x.bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(x.bt.totalPnlPct)}</span>` : '–'}</td>
         <td class="small">${x.worst.length ? esc(x.worst.join(', ')) : '–'}</td><td class="small">${x.status}</td>
         <td class="small">${x.td ? `<b class="${VERDICT[x.td.verdict][1]}" data-k="wl|${esc(x.sym)}|score" data-v="${x.td.points ?? ''}">${VERDICT[x.td.verdict][0]} ${VERDICT[x.td.verdict][2]}</b>${x.td.points != null ? ` <span class="muted">nilai ${x.td.points}</span>` : ''}<br><span class="muted">${esc(todayReason(x.td))}</span>` : '<span class="muted">–</span>'}</td></tr>`)
       .join('')}</tbody></table></div></div>`;
+}
+
+/** Keberhasilan Filter Hindari: JUAL di IDX & kripto spot bukan posisi short, jadi tidak ada untung/rugi. */
+function avoidCard(a, market) {
+  if (market === 'US' || !a) return '';
+  const row = (x) => `<tr><td><b>${esc(sy(x.key))}</b></td><td>${x.n}</td><td class="${x.rate >= 50 ? 'up' : 'down'}">${fmt(x.rate, 2)}%</td><td>${x.avgAvoided === null ? '–' : '-' + fmt(x.avgAvoided, 2) + '%'}</td><td>${x.avgMissed === null ? '–' : sgn(x.avgMissed)}</td></tr>`;
+  return `<div class="card" style="margin-top:16px"><h2>🛑 Keberhasilan Filter Hindari</h2>
+    <p class="small muted" style="margin-top:0">JUAL/HINDARI di ${market === 'IDX' ? 'saham Indonesia' : 'kripto spot'} berarti tidak membeli dan uang tetap tunai (0%, tanpa biaya). Tepat = harga memang turun setelahnya. Angka ini terpisah dari tingkat menang, total hasil, dan bobot belajar.</p>
+    ${a.n ? `<div class="grid g4"><div class="stat"><span class="muted small">Selesai dinilai</span><b>${a.n}</b></div><div class="stat"><span class="muted small">Tepat dihindari</span><b class="${a.rate >= 50 ? 'up' : 'down'}">${fmt(a.rate, 2)}%</b></div><div class="stat"><span class="muted small">Rata-rata penurunan yang terhindar</span><b>${a.avgAvoided === null ? '–' : fmt(a.avgAvoided, 2) + '%'}</b></div><div class="stat"><span class="muted small">Rata-rata kenaikan yang terlewat</span><b>${a.avgMissed === null ? '–' : fmt(a.avgMissed, 2) + '%'}</b></div></div>
+    <details><summary class="small">Per ${market === 'IDX' ? 'saham' : 'koin'} (${a.bySymbol.length})</summary><div class="table-wrap"><table><thead><tr><th>${market === 'IDX' ? 'Saham' : 'Koin'}</th><th>Dinilai</th><th>Tepat</th><th>Turun rata²</th><th>Naik rata² (terlewat)</th></tr></thead><tbody>${a.bySymbol.map(row).join('')}</tbody></table></div></details>` : '<p class="muted small">Belum ada sinyal hindari yang selesai dinilai.</p>'}
+    ${a.open ? `<p class="small muted" style="margin-bottom:0">${a.open} masih berjalan.</p>` : ''}</div>`;
 }
 
 // ===== Panduan penggunaan, dengan contoh nyata & persentase jujur =====
@@ -1066,7 +1121,7 @@ async function viewGuide() {
   const pos = bt.filter((x) => x.d.totalPnlPct > 0).length;
   const sec = (t, body) => `<div class="card"><h2>${t}</h2>${body}</div>`;
   $app.innerHTML = `<h1>📖 Panduan JTRADING</h1>
-  <p class="muted">JTRADING membantu memilih saham Indonesia (IDX), saham AS, dan kripto untuk trading jangka pendek (1–2 jam sampai 1 hari). Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
+  <p class="muted">JTRADING membantu memilih saham Indonesia (IDX), saham AS, dan kripto untuk swing pendek 1–5 hari bursa, dengan peluang ±1 jam sebagai pilihan kedua. Semua saran adalah alat bantu keputusan, bukan jaminan untung.</p>
   <p><a class="btn" href="/panduan.pdf" target="_blank" rel="noopener">📥 Unduh panduan lengkap (PDF, 16 halaman)</a> <span class="small muted">Semua tombol dijelaskan dengan gambar.</span></p>
   ${sec('🎯 Seberapa sering JTRADING benar? (angka nyata)', `
     <div class="grid g4" style="margin-bottom:8px">
@@ -1078,24 +1133,28 @@ async function viewGuide() {
     <p class="small">${all.n ? `Dari <b>${all.n}</b> sinyal live yang sudah selesai, <b>${all.winRate ?? 0}%</b> berakhir untung, total <b class="${all.totalPnl >= 0 ? 'up' : 'down'}">${sgn(all.totalPnl)}</b> setelah biaya.` : 'Belum ada sinyal live yang selesai.'} ${tTr ? `Pada uji 60 hari terakhir (${tTr} transaksi di ${bt.length} saham, dengan tunda data 15 menit dan biaya), sinyal benar <b>${fmt((tWin / tTr) * 100, 1)}%</b>.` : ''}</p>
     <p class="small warn">Jujur: peluang benar JTRADING saat ini sekitar ${tTr ? fmt((tWin / tTr) * 100, 0) : '45–50'}%, mirip lempar koin, dan hasil live awal masih rugi. Tidak ada sistem yang menang 100%. Keuntungan hanya mungkin bila rugi dipotong cepat (stop-loss) dan untung dibiarkan berjalan.</p>`)}
   ${sec('✅ Contoh analisa yang benar', `
-    ${wins.length ? `<p class="small muted">Sinyal live nyata yang berakhir untung:</p><ul class="reasons small">${wins.map((w) => `<li><b>${esc(w.symbol.replace('.JK', ''))}</b> ${esc(new Date(w.generated_at * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }))}: <span class="badge ${w.action}">${labelAction(w.action, w.market)}</span> ${fmt(w.entry)} → keluar ${fmt(w.exit_price ?? w.target)}${w.action === 'SELL' ? ' (arah turun benar)' : ''} (<span class="up">${sgn(w.pnl)}</span> setelah biaya)</li>`).join('')}</ul>` : '<p class="small">Belum ada sinyal live yang berakhir untung. Contoh di bawah berasal dari uji 60 hari (data nyata masa lalu, bukan live).</p>'}
-    ${best.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Transaksi</th><th>Benar</th><th>Hasil 60 hari</th></tr></thead><tbody>${best.map((x) => `<tr class="click" data-s="${esc(x.s)}"><td><b>${esc(x.s.replace('.JK', ''))}</b><div class="muted small">${esc(x.n || '')}</div></td><td>${x.d.trades}</td><td>${fmt(x.d.winRate, 1)}%</td><td class="up">${sgn(x.d.totalPnlPct)}</td></tr>`).join('')}</tbody></table></div><p class="small muted">Ketuk saham untuk melihat analisa lengkapnya. Hasil masa lalu tidak menjamin hasil berikutnya.</p>` : '<p class="small muted">Belum ada saham dengan hasil uji positif.</p>'}`)}
-  ${sec('🧭 Cara pakai harian (3 langkah)', `<ol class="small">
+    ${wins.length ? `<p class="small muted">Sinyal live nyata yang berakhir untung:</p><ul class="reasons small">${wins.map((w) => `<li><b>${esc(sy(w.symbol))}</b> ${esc(new Date(w.generated_at * 1000).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }))}: <span class="badge ${w.action}">${labelAction(w.action, w.market)}</span> ${fmt(w.entry)} → keluar ${fmt(w.exit_price ?? w.target)}${w.action === 'SELL' ? ' (arah turun benar)' : ''} (<span class="up">${sgn(w.pnl)}</span> setelah biaya)</li>`).join('')}</ul>` : '<p class="small">Belum ada sinyal live yang berakhir untung. Contoh di bawah berasal dari uji 60 hari (data nyata masa lalu, bukan live).</p>'}
+    ${best.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Transaksi</th><th>Benar</th><th>Hasil 60 hari</th></tr></thead><tbody>${best.map((x) => `<tr class="click" data-s="${esc(x.s)}"><td><b>${esc(sy(x.s))}</b><div class="muted small">${esc(x.n || '')}</div></td><td>${x.d.trades}</td><td>${fmt(x.d.winRate, 1)}%</td><td class="up">${sgn(x.d.totalPnlPct)}</td></tr>`).join('')}</tbody></table></div><p class="small muted">Ketuk saham untuk melihat analisa lengkapnya. Hasil masa lalu tidak menjamin hasil berikutnya.</p>` : '<p class="small muted">Belum ada saham dengan hasil uji positif.</p>'}`)}
+  ${sec('🧭 Cara pakai harian', `<ol class="small">
     <li>Buka <b>Dashboard</b>. Lihat kartu <b>📋 Layak trading hari ini</b>: ✅ Layak, 👀 Pantau, ⛔ Hindari, lengkap dengan alasan.</li>
-    <li>Atur <b>modal & risiko</b> di panel Mode Ketat (risiko 1–2% per transaksi, batas rugi harian). JTRADING menghitung jumlah lot.</li>
-    <li>Pasang order beli di harga <b>entry</b>, langsung pasang <b>stop-loss</b>. Ambil 50% untung di +1R, sisanya ke target (stop dinaikkan ke harga beli).</li></ol>`)}
+    <li>Atur <b>modal & risiko</b> di panel 💼 Modal, terpisah per pasar (IDX rupiah, saham AS dan kripto dolar). JTRADING menghitung jumlah lot, lembar, atau koin.</li>
+    <li>Ikuti <b>Aturan order</b> di kartu BELI: pasang limit di area beli, langsung pasang stop-loss, dan tutup paling lambat 5 hari bursa. Bila tidak ada kartu BELI, tunggu.</li>
+    <li>Saham di daftar <b>Pantau / tidak dieksekusi</b> punya sinyal beli tetapi ditahan. Alasannya tertulis di sebelahnya; jangan dibeli dulu.</li></ol>`)}
   ${sec('🪙 Trading Kripto (Bitcoin dll) 24 jam', `<p class="small">Pasar kripto buka 24 jam, 7 hari. JTRADING memantau BTC, ETH, SOL, BNB, XRP (Dashboard) dan 20 koin besar di Pemindai. Harga hampir real-time, dicek ulang ±tiap 4 menit, ditampilkan dalam US$ dan ≈ Rupiah.</p>
     <ol class="small">
       <li>Buka <b>Dashboard → tab 🪙 Kripto</b>. Lihat kartu <b>Layak trading</b> dan daftar koin beserta sinyal BELI / TUNGGU / JUAL.</li>
       <li>Ketuk koin untuk melihat <b>harga masuk (entry), stop-loss, dan target ambil untung</b>, peluang benar dari uji data, grafik candle, dan berita kripto & global.</li>
-      <li>Isi <b>modal (Rp)</b> di Mode Ketat: JTRADING menghitung jumlah koin yang dibeli agar rugi maksimal 1–2% modal bila kena stop-loss.</li>
+      <li>Isi <b>modal (dolar)</b> di panel 💼 Modal kripto: JTRADING menghitung jumlah koin yang dibeli agar rugi maksimal 1–2% modal bila kena stop-loss.</li>
       <li>Beli di aplikasi kripto Anda (mis. pasangan BTC/IDR) di dekat harga entry, langsung pasang stop-loss dan target.</li>
       <li>Untuk mencari koin lain: <b>Pemindai → tab Kripto</b>.</li></ol>
     <p class="small">Yang dihitung: pola candlestick 15 menit & harian, tren EMA, RSI, volume, arah Bitcoin (pemimpin pasar), selera risiko S&P 500 & VIX, berita kripto (ETF, regulasi SEC) & isu global. Mesin belajar melatih ulang terus-menerus (±6–15 menit sekali), setiap hari termasuk Sabtu–Minggu, dan angka peluang berubah mengikuti data terbaru.</p>
     <p class="small warn">Jujur: kripto sangat naik-turun. Bila uji terbaru menunjukkan strategi rugi di pasar kripto, Mode Ketat menahan semua BELI kripto (TUNGGU) sampai hasilnya membaik. Tidak ada jaminan untung.</p>`)}
   ${sec('🧩 Semua fitur', `<ul class="reasons small">
     <li><b>📋 Layak trading hari ini</b>: kesimpulan semua parameter per saham (sinyal, candlestick, tren, RSI, aliran dana, asing, kondisi pasar 20 tahun, isu berita lokal & global, uji 60 hari, rekam jejak live, hasil di jam & hari yang sama).</li>
-    <li><b>🛒 Rencana beli</b> sesi ini/berikutnya dan <b>⚡ peluang 1–2 jam</b> saat bursa live.</li>
+    <li><b>🛒 Rencana beli</b> sesi ini/berikutnya (swing 1–5 hari bursa) dengan stop-loss dari ATR dan swing low, target minimal 2× risiko bersih setelah biaya, dan kalkulator posisi. <b>⚡ Peluang 1–2 jam</b> adalah pilihan kedua dengan saringan yang sama.</li>
+    <li><b>⏸️ Mode WAIT / CASH</b>: aktif otomatis bila IHSG, S&P 500, atau Bitcoin turun berat (di bawah EMA20, dan EMA20 di bawah EMA50) atau VIX 30 ke atas. Semua BELI ditahan.</li>
+    <li><b>🛑 JUAL/HINDARI</b> di saham Indonesia dan kripto spot berarti jangan beli dulu, bukan posisi short. Hasilnya dicatat terpisah sebagai Keberhasilan Filter Hindari.</li>
+    <li><b>🔒 Peringatan ARB</b>: muncul bila stop-loss dekat batas auto reject bawah harian BEI.</li>
     <li><b>🛡️ Mode Ketat</b>: BELI hanya bila semua syarat lolos; ukuran posisi 1–2% risiko, stop-loss wajib, batas rugi harian, tahan saran bila data terlambat >20 menit.</li>
     <li><b>⏱️ Aturan tunda data</b>: data gratis tertunda ±10–15 menit, jadi saran ditujukan 20–30 menit ke depan, order limit berlaku 30 menit dan batal bila harga sudah lari.</li>
     <li><b>📈 Detail saham</b>: grafik, sinyal & skor, faktor ✅/⚠️, pola candlestick, proyeksi 1/2/5 jam, skenario untung/rugi per jam, perkiraan besok, uji 60 hari, berita saham.</li>
@@ -1136,20 +1195,22 @@ async function viewAccuracy() {
   $app.innerHTML = `<h1>📈 Akurasi & mesin belajar</h1>
     <div class="tabs">${['IDX', 'US', 'CRYPTO'].map((m) => `<button class="${m === accMarket ? '' : 'ghost'}" data-am="${m}">${MARKET_TAB[m]}</button>`).join('')}</div>
     ${isC ? `<div class="card"><h2>🪙 Mesin belajar kripto</h2><p class="small" style="margin-top:0">Kripto buka 24 jam, 7 hari, jadi mesinnya belajar <b>terus-menerus tanpa henti (±6–15 menit sekali)</b> (termasuk Sabtu–Minggu), dan setiap sinyal kripto yang selesai langsung menggeser bobot faktornya. Angka di halaman ini hanya untuk kripto, terpisah dari saham.</p></div>` : ''}
-    ${mt ? `<div class="card"><h2>🧪 Uji pasar ${accMarket === 'IDX' ? 'saham Indonesia' : accMarket === 'US' ? 'saham AS' : 'kripto'} (data terbaru, setelah biaya)</h2>
+    ${mt ? `<div class="card"><h2>🧪 Uji pasar ${accMarket === 'IDX' ? 'saham Indonesia' : accMarket === 'US' ? 'saham AS' : 'kripto'} (setelah biaya)</h2>
       <div class="grid g4"><div class="stat"><span class="muted small">Transaksi uji</span><b>${mt.trades}</b></div>
       <div class="stat"><span class="muted small">Menang</span><b class="${mt.winRate >= 50 ? 'up' : 'down'}">${fmt(mt.winRate, 1)}%</b></div>
       <div class="stat"><span class="muted small">Rata-rata/transaksi</span><b class="${mt.exp > 0 ? 'up' : 'down'}">${sgn(mt.exp)}</b></div>
-      <div class="stat"><span class="muted small">Total</span><b class="${mt.pnl > 0 ? 'up' : 'down'}">${sgn(mt.pnl)}</b></div></div>
-      <p class="small muted">Diuji mesin pada 40% data terakhir yang tidak dipakai saat latihan, dengan tunda data dan biaya. Dilatih ulang terus-menerus (±6–15 menit sekali); terakhir ${esc(timeStr(r.marketTest.at))}. ${mt.exp <= 0 && mt.trades >= 100 ? '<span class="warn">Rata-rata masih rugi, jadi Mode Ketat menahan BELI di pasar ini sampai hasil uji membaik.</span>' : ''}</p></div>` : ''}
+      <div class="stat"><span class="muted small">Total</span><b class="${mt.exp > 0 ? 'up' : 'down'}">${sgn(mt.pnl ?? mt.exp * mt.trades)}</b></div></div>
+      <p class="small muted">Diuji mesin pada 40% data terakhir yang tidak dipakai saat latihan, dengan tunda data dan biaya. Dilatih ulang terus-menerus (±6–15 menit sekali); terakhir ${esc(timeStr(r.marketTest.at))}. ${mt.rule === 'aturan intraday lama' ? 'Uji ini masih memakai <b>aturan intraday lama</b>; uji aturan swing 1–5 hari muncul setelah mesin latihan berjalan lagi.' : ''}</p></div>` : ''}
+    <div class="card ${strictStatus(accMarket, mt, r.regime).hold ? 'waitbox' : ''}"><p class="small" style="margin:0">${strictStatus(accMarket, mt, r.regime).html}</p></div>
     <p class="warn small">Halaman ini menampilkan hasil apa adanya, termasuk saat rugi. Tidak ada sistem yang menang 100%. "Menang" = sinyal ditutup untung setelah biaya (kena target, atau kedaluwarsa dalam posisi untung).</p>
     <div class="grid g4">
       <div class="stat"><span class="muted small">Sinyal live selesai</span><b>${L.all.n}</b></div>
-      <div class="stat"><span class="muted small">Tingkat menang live</span><b class="${L.all.winRate >= 50 ? 'up' : 'down'}">${L.all.winRate ?? '–'}%</b></div>
+      <div class="stat"><span class="muted small">Tingkat menang live</span><b class="${L.all.winRate >= 50 ? 'up' : 'down'}">${L.all.winRate == null ? '–' : fmt(L.all.winRate, 2) + '%'}</b></div>
       <div class="stat"><span class="muted small">Total hasil (setelah biaya)</span><b class="${L.all.totalPnl >= 0 ? 'up' : 'down'}">${sgn(L.all.totalPnl)}</b></div>
       <div class="stat"><span class="muted small">Masih berjalan</span><b>${L.open}</b></div>
     </div>
     <div id="winloss">${renderWinLoss(r)}</div>
+    ${avoidCard(L.avoid, accMarket)}
     <div id="shadowbox"></div>
     <div class="card">${renderOnline(r.online || {}, null, accMarket)}</div>
     ${L.all.n < 30 ? `<p class="small muted">Baru ${L.all.n} sinyal selesai. Butuh minimal ±30–50 sinyal sebelum angka menang bisa dipercaya; sampai saat itu, anggap angka ini masih sangat kasar.</p>` : ''}
@@ -1184,12 +1245,12 @@ async function viewAccuracy() {
         .map((t) => `<tr><td>${esc(t.day)}</td><td>${t.n}</td><td>${fmt(t.baseWin, 1)}% · <span class="${t.base >= 0 ? 'up' : 'down'}">${sgn(t.base)}</span></td><td>${fmt(t.newWin, 1)}% · <span class="${t.learned >= 0 ? 'up' : 'down'}">${sgn(t.learned)}</span></td><td>${t.acc}/${t.n}</td></tr>`)
         .join('')}</tbody></table></div>` : '<p class="muted">Belum ada pelatihan. Mesin belajar berjalan otomatis terus-menerus di server.</p>'}
       ${r.learning.length ? `<details><summary class="small">Bobot per saham (${r.learning.length})</summary><div class="table-wrap"><table><thead><tr><th>Saham</th><th>Dilatih</th><th>Uji: standar → belajar</th><th>Dipakai</th></tr></thead><tbody>${r.learning
-        .map((l) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(l.symbol)}'"><td><b>${esc(l.symbol.replace('.JK', ''))}</b></td><td class="small">${esc(ago(l.trained_at))}</td>
-          <td class="small">${l.stats.test && l.stats.test.base ? `${fmt(l.stats.test.base.winRate)}% · ${sgn(l.stats.test.base.totalPnlPct)} → ${fmt(l.stats.test.learned.winRate)}% · ${sgn(l.stats.test.learned.totalPnlPct)}` : '–'}</td><td>${l.accepted ? '✅' : '–'}</td></tr>`)
+        .map((l) => `<tr class="click" onclick="location.hash='#/stock/${encodeURIComponent(l.symbol)}'"><td><b>${esc(sy(l.symbol))}</b></td><td class="small">${esc(ago(l.trained_at))}</td>
+          <td class="small">${l.stats.test && l.stats.test.base ? `${fmt(l.stats.test.base.winRate, 2)}% · ${sgn(l.stats.test.base.totalPnlPct)} → ${fmt(l.stats.test.learned.winRate, 2)}% · ${sgn(l.stats.test.learned.totalPnlPct)}` : '–'}</td><td>${l.accepted ? '✅' : '–'}</td></tr>`)
         .join('')}</tbody></table></div></details>` : ''}
       <p class="muted small">"Rata-rata" = rata-rata hasil uji semua saham yang dilatih hari itu (bukan hasil live). Hasil live ada di tabel atas.</p></div>
     <div class="card"><h2>Sinyal live terakhir yang selesai</h2>${L.recent.length ? `<div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Saham</th><th>Sinyal</th><th>Entry</th><th>Keluar</th><th>Hasil</th></tr></thead><tbody>${L.recent
-      .map((x) => `<tr><td class="small">${timeStr(x.generated_at)}</td><td>${esc(x.symbol.replace('.JK', ''))}</td><td><span class="badge ${x.action}">${labelAction(x.action, x.market)}</span></td><td>${fmt(x.entry)}</td><td>${fmt(x.exit_price)} <span class="small muted">${esc(outcomeLabel(x.outcome))}</span></td><td class="${x.pnl > 0 ? 'up' : 'down'}">${x.pnl === null ? '–' : sgn(x.pnl)}</td></tr>`)
+      .map((x) => `<tr><td class="small">${timeStr(x.generated_at)}</td><td>${esc(sy(x.symbol))}</td><td><span class="badge ${x.action}">${labelAction(x.action, x.market)}</span></td><td>${fmt(x.entry)}</td><td>${fmt(x.exit_price)} <span class="small muted">${esc(outcomeLabel(x.outcome))}</span></td><td class="${x.pnl > 0 ? 'up' : 'down'}">${x.pnl === null ? '–' : sgn(x.pnl)}</td></tr>`)
       .join('')}</tbody></table></div>` : '<p class="muted">Belum ada.</p>'}</div>`;
   $app.querySelectorAll('[data-am]').forEach((b) => (b.onclick = () => ((accMarket = b.dataset.am), localStorage.setItem('jt_m_acc', accMarket), viewAccuracy())));
   renderShadow(accMarket);
@@ -1237,58 +1298,88 @@ function timingLine(market, prof) {
 // ---------- Mode Ketat & manajemen risiko (disimpan di HP ini) ----------
 let lastCtx = null;
 const todayKey = () => new Date().toLocaleDateString('sv');
-function riskCfg() {
-  const c = JSON.parse(localStorage.getItem('jt_risk') || '{}');
-  if (c.lossDate !== todayKey()) { c.lossToday = 0; c.lossDate = todayKey(); }
-  return { strict: c.strict !== false, capital: c.capital || 0, riskPct: c.riskPct || 1, limitPct: c.limitPct || 3, lossToday: c.lossToday || 0, lossDate: c.lossDate };
+// Modal & risiko disimpan per pasar dengan mata uangnya sendiri: IDX rupiah, saham AS & kripto dolar.
+const CUR = { IDX: 'IDR', US: 'USD', CRYPTO: 'USD' };
+const CAPITAL_DEFAULT = { IDX: 10000000, US: 1000, CRYPTO: 1000 };
+function riskStore() {
+  let c = {};
+  try { c = JSON.parse(localStorage.getItem('jt_risk') || '{}') || {}; } catch { /* data rusak: mulai baru */ }
+  if (!c.markets) {
+    // Format lama: satu angka modal (rupiah) untuk semua pasar. Hanya berlaku untuk IDX.
+    c = { strict: c.strict !== false, markets: c.capital ? { IDX: { capital: c.capital, riskPct: c.riskPct, limitPct: c.limitPct, lossToday: c.lossToday, lossDate: c.lossDate } } : {} };
+  }
+  return c;
 }
-const saveRisk = (c) => localStorage.setItem('jt_risk', JSON.stringify(c));
-const lossLimitHit = (c = riskCfg()) => c.capital > 0 && c.lossToday >= (c.capital * c.limitPct) / 100;
-const rp = (v, m) => (m === 'US' ? 'US$ ' : 'Rp ') + Math.round(v).toLocaleString('id-ID'); // kripto: modal dalam rupiah
+function riskCfg(market) {
+  const c = riskStore(), m = c.markets[market] || {};
+  const today = m.lossDate === todayKey();
+  return { strict: c.strict !== false, isDefault: !m.capital, capital: m.capital || CAPITAL_DEFAULT[market], riskPct: m.riskPct || 1, limitPct: m.limitPct || 3, lossToday: (today && m.lossToday) || 0 };
+}
+function saveRisk(market, v) {
+  const c = riskStore();
+  c.strict = v.strict;
+  c.markets[market] = { capital: v.capital, riskPct: v.riskPct, limitPct: v.limitPct, lossToday: v.lossToday, lossDate: todayKey() };
+  localStorage.setItem('jt_risk', JSON.stringify(c));
+}
+const lossLimitHit = (market) => { const c = riskCfg(market); return c.lossToday > 0 && c.lossToday >= (c.capital * c.limitPct) / 100; };
+/** Uang dalam mata uang pasar: IDX "Rp10.000.000", AS & kripto "$1.000,00". */
+const money = (v, market) => (CUR[market] === 'USD' ? '$' + Number(v).toLocaleString('id-ID', { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 }) : 'Rp' + Math.round(v).toLocaleString('id-ID'));
 
-function riskPanel(market) {
-  const c = riskCfg();
-  return `<details class="card" id="riskpanel" style="padding:10px 12px" ${c.capital ? '' : 'open'}><summary><b>🛡️ Mode Ketat ${c.strict ? '<span class="up">AKTIF</span>' : '<span class="muted">mati</span>'}</b> · modal ${c.capital ? rp(c.capital, market) : 'belum diisi'} · risiko ${c.riskPct}%/transaksi</summary>
-    <p class="small">Mode Ketat hanya menampilkan BELI bila <b>semua</b> syarat terpenuhi: skor kuat, faktor kompak, tren harian naik, tidak ada jual besar, belum terlalu panas, untung jauh di atas biaya, cukup likuid, tidak ada isu besar, dan sinyal ini terbukti untung di saham itu 60 hari terakhir. Selain itu: <b>TUNGGU</b>.</p>
+function riskPanel(market, status) {
+  const c = riskCfg(market);
+  const usd = CUR[market] === 'USD';
+  return `<details class="card" id="riskpanel" style="padding:10px 12px"><summary><b>💼 Modal ${esc({ IDX: 'saham Indonesia', US: 'saham AS', CRYPTO: 'kripto' }[market])}: ${money(c.capital, market)}</b>${c.isDefault ? ' <span class="muted small">(contoh bawaan, ketuk untuk mengubah)</span>' : ''} · risiko ${fmt(c.riskPct, 2)}%/transaksi</summary>
+    <p class="small">Modal, risiko, dan batas rugi disimpan terpisah untuk tiap pasar, dalam mata uang pasar itu. Jumlah ${market === 'IDX' ? 'lot' : market === 'US' ? 'lembar' : 'koin'} di kartu order dihitung dari angka ini.</p>
+    <p class="small">${status.hold || c.strict ? '' : '<b>Pemeriksaan tambahan di perangkat ini dimatikan.</b> '}Mode Ketat dari server selalu berlaku. Pemeriksaan tambahan memeriksa lagi kekompakan faktor, tren harian, likuiditas, isu besar, dan hasil uji 60 hari di saham itu.</p>
     <div class="grid g2">
-      <label class="small">Mode Ketat<br><select id="rk_strict"><option value="1" ${c.strict ? 'selected' : ''}>Aktif (disarankan)</option><option value="0" ${c.strict ? '' : 'selected'}>Mati</option></select></label>
-      <label class="small">Modal trading (${market === 'US' ? 'US$' : 'Rp'})<br><input id="rk_cap" type="number" inputmode="numeric" min="0" value="${c.capital || ''}" placeholder="mis. 10000000"></label>
+      <label class="small">Pemeriksaan tambahan<br><select id="rk_strict"><option value="1" ${c.strict ? 'selected' : ''}>Aktif (disarankan)</option><option value="0" ${c.strict ? '' : 'selected'}>Mati</option></select></label>
+      <label class="small">Modal trading (${usd ? 'dolar AS, $' : 'rupiah, Rp'})<br><input id="rk_cap" type="number" inputmode="decimal" step="any" min="0" value="${c.capital}" placeholder="mis. ${CAPITAL_DEFAULT[market]}"></label>
       <label class="small">Risiko per transaksi (% modal)<br><select id="rk_risk">${[0.5, 1, 1.5, 2].map((v) => `<option ${v === c.riskPct ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label class="small">Batas rugi harian (% modal)<br><select id="rk_limit">${[1, 2, 3, 5].map((v) => `<option ${v === c.limitPct ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-      <label class="small">Rugi yang sudah terjadi hari ini<br><input id="rk_loss" type="number" inputmode="numeric" min="0" value="${c.lossToday || ''}" placeholder="0"></label>
+      <label class="small">Rugi yang sudah terjadi hari ini (${usd ? '$' : 'Rp'})<br><input id="rk_loss" type="number" inputmode="decimal" step="any" min="0" value="${c.lossToday || ''}" placeholder="0"></label>
     </div>
     <button id="rk_save" style="margin-top:8px">Simpan</button>
-    ${lossLimitHit(c) ? `<p class="down"><b>⛔ Batas rugi harian tercapai (${rp(c.lossToday, market)}). Berhenti trading hari ini.</b> Semua saran beli disembunyikan sampai besok.</p>` : ''}
+    ${lossLimitHit(market) ? `<p class="down"><b>⛔ Batas rugi harian tercapai (${money(c.lossToday, market)}). Berhenti trading hari ini.</b> Semua saran beli disembunyikan sampai besok.</p>` : ''}
   </details>`;
 }
-function bindRiskPanel(onChange) {
+function bindRiskPanel(market, onChange) {
   const b = document.getElementById('rk_save');
   if (!b) return;
   b.onclick = () => {
     const v = (id) => document.getElementById(id).value;
-    saveRisk({ strict: v('rk_strict') === '1', capital: Number(v('rk_cap')) || 0, riskPct: Number(v('rk_risk')), limitPct: Number(v('rk_limit')), lossToday: Number(v('rk_loss')) || 0, lossDate: todayKey() });
+    saveRisk(market, { strict: v('rk_strict') === '1', capital: Number(v('rk_cap')) || 0, riskPct: Number(v('rk_risk')), limitPct: Number(v('rk_limit')), lossToday: Number(v('rk_loss')) || 0 });
     onChange();
   };
 }
 
-/** Ukuran posisi aman dari modal & risiko per transaksi. */
-function sizeLine(entry, stop, market) {
-  const c = riskCfg();
-  if (!c.capital) return '<li class="muted">Isi modal di panel 🛡️ Mode Ketat untuk melihat jumlah lot yang aman.</li>';
-  if (market === 'CRYPTO') {
-    // Modal diisi dalam rupiah; harga kripto dalam US$ -> dikonversi dengan kurs terakhir.
-    const k = usdIdr();
-    const q = JT.positionSize(c.capital / k, entry, stop, market, c.riskPct);
-    if (!q || !q.shares) return `<li class="down">Modal terlalu kecil untuk risiko ${c.riskPct}%. Lewati.</li>`;
-    return `<li>Ukuran aman: <b>${fmt(q.shares, 6)} koin</b> (${rp(q.cost * k, market)}). Bila kena stop, rugi ±${rp(q.maxLoss * k, market)} = ${c.riskPct}% modal. <b>Stop-loss wajib dipasang.</b></li>`;
-  }
+/** Kalkulator posisi: jumlah lot/lembar/koin, uang yang dibutuhkan, dan rugi maksimal (termasuk biaya) dalam mata uang pasar. */
+function sizeBox(entry, stop, target, market) {
+  const c = riskCfg(market);
   const p = JT.positionSize(c.capital, entry, stop, market, c.riskPct);
-  if (!p || !p.shares) return `<li class="down">Modal terlalu kecil untuk saham ini dengan risiko ${c.riskPct}% (1 lot sudah melebihi batas rugi). Lewati.</li>`;
-  return `<li>Ukuran aman: <b>${p.lots !== null ? p.lots + ' lot' : p.shares + ' saham'}</b> (${rp(p.cost, market)}). Bila kena stop, rugi ±${rp(p.maxLoss, market)} = ${c.riskPct}% modal. <b>Stop-loss wajib dipasang.</b></li>`;
+  if (!p || !p.shares)
+    return `<p class="small down" style="margin:8px 0 0">Modal ${money(c.capital, market)} dengan risiko ${fmt(c.riskPct, 2)}% belum cukup untuk ${market === 'IDX' ? '1 lot (100 lembar)' : market === 'US' ? '1 lembar' : 'jumlah minimal koin ini'}. Lewati transaksi ini.</p>`;
+  const qty = market === 'IDX' ? `${fmt(p.lots, 0)} lot` : market === 'US' ? `${fmt(p.shares, 0)} lembar` : `${fmt(p.shares, 6)} koin`;
+  const fee = JT.ROUND_TRIP_FEE_PCT[market];
+  const win = p.shares * (target - entry) - (p.cost * fee) / 100;
+  const cell = (l, v, cls = '', sub = '') => `<div><span class="muted small">${l}</span><b class="${cls}">${v}</b>${sub ? `<span class="small muted">${sub}</span>` : ''}</div>`;
+  return `<div class="plan size">${cell('Jumlah beli', qty, '', market === 'IDX' ? fmt(p.shares, 0) + ' lembar' : '')}${cell('Uang dipakai', money(p.cost, market), '', fmt((p.cost / c.capital) * 100, 2) + '% modal')}${cell('Rugi maks. bila kena stop', money(p.maxLoss, market), 'down', fmt((p.maxLoss / c.capital) * 100, 2) + '% modal')}${cell('Untung bila kena target', money(win, market), 'up', 'setelah biaya')}</div>
+    <p class="small muted" style="margin:4px 0 0">Dihitung dari modal ${money(c.capital, market)}${c.isDefault ? ' (contoh bawaan)' : ''}, risiko ${fmt(c.riskPct, 2)}%, dan biaya beli-jual ${fmt(fee, 2)}%.${market === 'CRYPTO' ? ' Uang dipakai ' + idrOf(p.cost) + '.' : ''}</p>`;
+}
+/** Peringatan ARB untuk saham IDX: stop di dekat batas auto reject bawah bisa tidak terisi. */
+function arbLine(prevClose, stop, market) {
+  if (market !== 'IDX' || !prevClose) return '';
+  const a = JT.arbRisk(prevClose, stop, JT.idxTick, JT.exchangeLocal('IDX', Math.floor(Date.now() / 1000)).ymd);
+  return a.level === 'aman' ? `<p class="small muted" style="margin:6px 0 0">${esc(a.text)}</p>` : `<p class="warn small" style="margin:8px 0 0">🔒 <b>Risiko terkunci ARB.</b> ${esc(a.text)}</p>`;
+}
+/** Batas waktu pegang: 5 hari bursa (kripto 5 hari kalender) setelah order terisi. */
+function holdUntil(market, fromYmd, days = 5) {
+  let d = fromYmd;
+  for (let k = 1; k < days; k++) d = JT.nextTradingDay(market, d);
+  return JT.dateLabel(d);
 }
 
 const evalCache = {};
-/** Periksa satu saham terhadap Mode Ketat (dihitung di HP dari data 60 hari). profile: 'day' (5 jam–1 hari) atau 'hour' (±1 jam). */
+/** Periksa satu saham terhadap Mode Ketat (dihitung di HP dari data 60 hari). profile: 'day' (rencana utama, swing 1–5 hari) atau 'hour' (±1 jam, sekunder). */
 async function strictEval(symbol, market, profile = 'day') {
   const k = symbol + profile;
   if (evalCache[k] && Date.now() - evalCache[k].at < (profile === 'hour' ? 90000 : 4 * 60000)) return evalCache[k].v;
@@ -1306,7 +1397,8 @@ async function strictEval(symbol, market, profile = 'day') {
   const delayMin = dataDelay(market, b.bars.length ? b.bars[b.bars.length - 1].ts : null, ivMin);
   const perDay = (market === 'IDX' ? 24 : market === 'CRYPTO' ? 96 : 26) * (profile === 'day' ? 1 : 3);
   const risk = lastCtx && lastCtx.eventRisk ? lastCtx.eventRisk.level : null;
-  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, liveRecord: b.liveRecord || null, regime: b.regime || null, marketTest: profile === 'day' ? b.marketTest || null : null, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
+  const checks = sig ? JT.strictChecks(sig, market, JT.avgDailyValue(b.bars, perDay), { eventRisk: lastCtx && lastCtx.vix && lastCtx.vix.price > 30 ? 'tinggi' : risk, backtestPnlPct: bs.totalPnlPct, backtestTrades: bs.trades, liveRecord: b.liveRecord || null, regime: b.regime || null, marketTest: b.marketTest || null, dataDelayMin: delayMin, maxDelayMin: profile === 'day' ? 20 : 15 }, rules) : [];
+  if (b.regimeSwitch && b.regimeSwitch.mode === 'WAIT') checks.push({ label: 'Pasar tidak dalam mode WAIT / CASH', ok: false, detail: b.regimeSwitch.why.join('; ') });
   const lastTs = b.bars.length ? b.bars[b.bars.length - 1].ts : null;
   const v = { sig, checks, pass: !!sig && JT.strictPass(checks), bt, bs, lastTs, market, profile: P, interval: profile === 'day' ? 15 : 5, tuned: rules !== JT.STRICT, tune: b.strict };
   evalCache[k] = { at: Date.now(), v };
@@ -1318,7 +1410,7 @@ function strictBox(ev, short) {
   const head = ev.pass
     ? '<p class="up" style="margin:6px 0 0"><b>✅ Lolos Mode Ketat</b> (semua syarat terpenuhi)</p>'
     : `<p class="muted" style="margin:6px 0 0"><b>⏸️ TUNGGU</b>: ${bad.slice(0, short ? 2 : 9).map((c) => esc(c.label.toLowerCase()) + ' (' + esc(c.detail) + ')').join('; ')}${short && bad.length > 2 ? ` +${bad.length - 2} lagi` : ''}</p>`;
-  const cmp = `<p class="small muted" style="margin:4px 0 0">Uji 60 hari dengan data tertunda 15 menit & antrian beli: biasa ${ev.bt.trades} transaksi, menang ${fmt(ev.bt.winRate)}%, ${sgn(ev.bt.totalPnlPct)} · Mode Ketat ${ev.bs.trades} transaksi, menang ${fmt(ev.bs.winRate)}%, ${sgn(ev.bs.totalPnlPct)}</p>`;
+  const cmp = `<p class="small muted" style="margin:4px 0 0">Uji 60 hari dengan data tertunda 15 menit & antrian beli: biasa ${ev.bt.trades} transaksi, menang ${fmt(ev.bt.winRate, 2)}%, ${sgn(ev.bt.totalPnlPct)} · Mode Ketat ${ev.bs.trades} transaksi, menang ${fmt(ev.bs.winRate, 2)}%, ${sgn(ev.bs.totalPnlPct)}</p>`;
   const t = ev.tune && ev.tune.test;
   const tuneLine = t ? `<p class="small muted" style="margin:2px 0 0">⚙️ ${ev.tuned ? '<b>Aturan disetel otomatis oleh mesin</b>' : 'Aturan standar (setelan otomatis belum lebih baik)'}: uji di data baru, standar ${t.standard.trades} transaksi rata² ${t.standard.exp ?? '–'}% → setelan ${t.chosen.trades} transaksi rata² ${t.chosen.exp ?? '–'}% per transaksi.</p>` : '';
   return head + freshLine(ev) + cmp + tuneLine;
@@ -1356,20 +1448,25 @@ function orderLine(market, entry, target, windowMin = 30) {
   return `<li>📝 <b>Pasang antrian beli (limit) di ${fmt(entry)} atau lebih rendah</b>, berlaku ${st.open ? 'sekarang' : 'mulai bursa buka ' + esc(devTime(from))} sampai <b>${esc(devTime(until))}</b>. <b>Batal jika harga sudah di atas ${fmt(cancel)}</b> atau antrian belum terisi sampai jam itu. Jangan beli di harga pasar (jangan kejar harga).</li>`;
 }
 
+/** Penutupan sesi sebelum sesi yang sedang/akan berjalan, dasar batas ARB. */
+function prevCloseOf(d) {
+  const st = mStatus(d.market), list = d.daily.filter((b) => !st.open || JT.exchangeLocal(d.market, b.ts).ymd < st.today);
+  return list.length ? list[list.length - 1].close : null;
+}
 async function renderStrictCard(d) {
   const el = document.getElementById('strict');
   if (!el) return;
   try {
     if (!lastCtx) lastCtx = (await api('/context').catch(() => null))?.context || null;
     const parts = [];
-    for (const [p, label] of [['day', 'Rencana 5 jam – 1 hari'], ['hour', 'Peluang ±1 jam (live)']]) {
+    for (const [p, label] of [['day', 'Rencana swing 1–5 hari bursa (utama)'], ['hour', 'Peluang ±1 jam (sekunder)']]) {
       const ev = await strictEval(d.symbol, d.market, p);
       const s = ev.sig;
       parts.push(`<h3 style="margin:12px 0 4px">${label}</h3>${strictBox(ev)}
-        ${ev.pass && s ? `<ul class="reasons small" style="margin:6px 0 0"><li>Beli ${fmt(s.entry)} · target <span class="up">${fmt(s.target)}</span> · stop <span class="down">${fmt(s.stopLoss)}</span></li>${orderLine(d.market, s.entry, s.target)}${exitLine(p === 'day' ? ev.profile : null, s.entry, s.stopLoss, d.market)}${sizeLine(s.entry, s.stopLoss, d.market)}</ul>` : ''}
+        ${ev.pass && s ? `<ul class="reasons small" style="margin:6px 0 0"><li>Beli ${fmt(s.entry)} · target <span class="up">${fmt(s.target)}</span> · stop <span class="down">${fmt(s.stopLoss)}</span></li>${orderLine(d.market, s.entry, s.target)}${exitLine(p === 'day' ? ev.profile : null, s.entry, s.stopLoss, d.market)}</ul>${sizeBox(s.entry, s.stopLoss, s.target, d.market)}${arbLine(prevCloseOf(d), s.stopLoss, d.market)}` : ''}
         <details><summary class="small">Semua syarat (${ev.checks.filter((c) => c.ok).length}/${ev.checks.length} terpenuhi)</summary><ul class="reasons small">${ev.checks.map((c) => `<li>${c.ok ? '✅' : '❌'} ${esc(c.label)}: ${esc(c.detail)}</li>`).join('')}</ul></details>`);
     }
-    el.innerHTML = `<h2>🛡️ Mode Ketat</h2>${lossLimitHit() ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini.</b></p>' : ''}${parts.join('')}
+    el.innerHTML = `<h2>🛡️ Mode Ketat</h2>${lossLimitHit(d.market) ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini.</b></p>' : ''}${parts.join('')}
       <p class="warn small">Mode Ketat mengurangi jumlah transaksi dan kerugian, tetapi tetap bisa kalah. Tidak ada cara menang 100%. Risiko per transaksi maks. 1–2% modal.</p>`;
   } catch (e) {
     el.innerHTML = `<h2>🛡️ Mode Ketat</h2><p class="muted">${esc(e.message)}</p>`;
@@ -1381,25 +1478,35 @@ let planTimer = null;
 // ===== Kesimpulan "Layak trading hari ini" =====
 const VERDICT = { LAYAK: ['✅', 'up', 'Layak'], PANTAU: ['👀', '', 'Pantau'], HINDARI: ['⛔', 'down', 'Hindari'] };
 let todayTimer = 0, todaySel = null;
+const todayCache = {};
+/** Penilaian "Layak" dipakai bersama oleh tabel, kartu Layak, dan Rencana beli (satu permintaan ke server). */
+function loadToday(market, maxAgeMs = 20000) {
+  const c = todayCache[market];
+  if (c && Date.now() - c.at < maxAgeMs) return c.p;
+  const p = api('/today?market=' + market).then((t) => { t.items.forEach((x) => (todayVerdict[x.symbol] = x.verdict)); return t; });
+  todayCache[market] = { at: Date.now(), p };
+  p.catch(() => delete todayCache[market]);
+  return p;
+}
 async function renderToday(market) {
   const el = document.getElementById('today');
   if (!el) return;
   const openSyms = new Set([...el.querySelectorAll('details[open][data-ts]')].map((d) => d.dataset.ts));
   const openPantau = !!el.querySelector('details[data-pantau][open]');
   let t;
-  try { t = await api('/today?market=' + market); } catch { el.innerHTML = ''; return; }
+  try { t = await loadToday(market); } catch { el.innerHTML = ''; return; }
   const st = mStatus(market);
   const c = t.context || {};
   const er = c.eventRisk;
   const idx = market === 'IDX' ? (c.ihsg ? `IHSG ${sgn(c.ihsg.changePct)}` : '') : market === 'CRYPTO' ? (c.btc ? `Bitcoin 24 jam ${sgn(c.btc.changePct)}${c.btc.up === false ? ' (tren turun)' : c.btc.up ? ' (tren naik)' : ''}` : '') : (c.spx ? `S&P 500 ${sgn(c.spx.lastDayPct)}` : '');
   const cnt = { LAYAK: 0, PANTAU: 0, HINDARI: 0 };
-  t.items.forEach((x) => { cnt[x.verdict]++; todayVerdict[x.symbol] = x.verdict; });
+  t.items.forEach((x) => cnt[x.verdict]++);
   const card = (x) => {
     const v = VERDICT[x.verdict];
-    return `<details class="card" style="margin:0" data-ts="${esc(x.symbol)}"><summary><b>${v[0]} ${esc(x.symbol.replace('.JK', ''))}</b> <span class="badge ${x.verdict === 'LAYAK' ? 'BUY' : x.verdict === 'HINDARI' ? 'SELL' : 'HOLD'}">${v[2]}</span> <span class="muted small">nilai <b data-k="td|${esc(x.symbol)}" data-v="${x.points}">${x.points}</b> · <span data-k="tdp|${esc(x.symbol)}" data-v="${x.price}">${fmt(x.price)}</span>${x.symbol.endsWith('-USD') ? ' (' + idrOf(x.price) + ')' : ''}</span>${todayReason(x) ? `<div class="small ${x.verdict === 'LAYAK' ? 'up' : 'muted'}">${x.verdict === 'LAYAK' ? '✔' : 'Alasan:'} ${esc(todayReason(x))}</div>` : ''}${x.patterns.length ? `<div class="small muted">🕯️ ${esc(x.patterns.join(', '))}</div>` : ''}</summary>
+    return `<details class="card" style="margin:0" data-ts="${esc(x.symbol)}"><summary><b>${v[0]} ${esc(sy(x.symbol))}</b> <span class="badge ${x.verdict === 'LAYAK' ? 'BUY' : x.verdict === 'HINDARI' ? 'SELL' : 'HOLD'}">${v[2]}</span> <span class="muted small">nilai <b data-k="td|${esc(x.symbol)}" data-v="${x.points}">${x.points}</b> · <span data-k="tdp|${esc(x.symbol)}" data-v="${x.price}">${fmt(x.price)}</span>${x.symbol.endsWith('-USD') ? ' (' + idrOf(x.price) + ')' : ''}</span>${todayReason(x) ? `<div class="small ${x.verdict === 'LAYAK' ? 'up' : 'muted'}">${x.verdict === 'LAYAK' ? '✔' : 'Alasan:'} ${esc(todayReason(x))}</div>` : ''}${x.patterns.length ? `<div class="small muted">🕯️ ${esc(x.patterns.join(', '))}</div>` : ''}</summary>
       ${x.blockers.length ? `<p class="small down" style="margin:6px 0">${x.blockers.map((b) => '⛔ ' + esc(b)).join('<br>')}</p>` : ''}
       <ul class="reasons small">${x.pros.map((p) => `<li class="up">✔ ${esc(p)}</li>`).join('')}${x.cons.map((p) => `<li class="down">✘ ${esc(p)}</li>`).join('')}</ul>
-      ${x.action === 'BUY' && x.entry ? `<p class="small" style="margin:4px 0">Entry ${fmt(x.entry)} · target <span class="up">${fmt(x.target)}</span> · stop <span class="down">${fmt(x.stop_loss)}</span></p>` : ''}
+      ${x.verdict === 'LAYAK' && x.action === 'BUY' && x.entry ? `<p class="small" style="margin:4px 0">Entry ${fmt(x.entry)} · target <span class="up">${fmt(x.target)}</span> · stop <span class="down">${fmt(x.stop_loss)}</span></p>` : ''}
       <a class="small" href="#/stock/${encodeURIComponent(x.symbol)}">Analisa lengkap →</a></details>`;
   };
   const top = t.items.filter((x) => x.verdict === 'LAYAK');
@@ -1436,92 +1543,119 @@ async function renderToday(market) {
   todayTimer = setTimeout(() => { if (document.getElementById('today') && currentMarket === market) { if (document.hidden) todayTimer = setTimeout(() => renderToday(market), 5000); else renderToday(market); } }, market === 'CRYPTO' ? 30000 : 60000);
 }
 
+/** Alasan sebuah sinyal beli tidak dijadikan kartu BELI. */
+function holdReasons(r, t) {
+  const out = (r.gate && r.gate.wanted ? r.gate.blocks : []).map((b) => b.text);
+  if (r.action === 'BUY' && t) {
+    if (t.verdict !== 'LAYAK') out.push(...(t.blockers.length ? t.blockers : t.cons.slice(0, 2)), 'belum berstatus Layak');
+  } else if (r.action === 'BUY') out.push('penilaian Layak belum tersedia');
+  return [...new Set(out)];
+}
+const planKey = (d) => d.items.filter((r) => shownAction(r) === 'BUY').map((r) => r.symbol + r.entry + r.target + r.stop_loss).join('|');
+let planShown = '';
 async function renderBuyPlan(d) {
   const el = document.getElementById('plan');
   if (!el) return;
   const seq = ++planSeq;
-  const st = mStatus(d.market);
+  planShown = planKey(d);
+  const M = d.market;
+  const st = mStatus(M);
   const target = st.open ? st.today : st.nextSession;
-  const rc = riskCfg();
-  const strictOn = rc.strict && has('backtest');
-  const stopDay = lossLimitHit(rc);
-  const cands = stopDay ? [] : d.items.filter((r) => r.action === 'BUY' && r.entry && r.target && r.stop_loss).sort((a, b) => b.score - a.score).slice(0, strictOn ? 8 : 4);
+  const today = await loadToday(M).catch(() => null);
+  if (seq !== planSeq || !document.getElementById('plan')) return;
+  const tm = new Map(((today && today.items) || []).map((x) => [x.symbol, x]));
+  const status = strictStatus(M, d.marketTest, d.regime);
+  const rc = riskCfg(M);
+  const wait = !!(d.regime && d.regime.mode === 'WAIT');
+  const strictOn = (rc.strict || wait) && has('backtest');
+  const stopDay = lossLimitHit(M);
+  const complete = (r) => r.action === 'BUY' && r.entry && r.target && r.stop_loss;
+  // Kartu BELI hanya untuk sinyal yang lolos gerbang server, skor minimal, dan berstatus Layak.
+  const pass = (r) => complete(r) && r.score >= JT.MIN_BUY_SCORE && !wait && !status.hold && !(r.gate && r.gate.blocks.length) && tm.get(r.symbol)?.verdict === 'LAYAK';
+  const cands = stopDay ? [] : d.items.filter(pass).sort((a, b) => b.score - a.score).slice(0, strictOn ? 8 : 4);
+  const watch = d.items.filter((r) => (r.action === 'BUY' || (r.gate && r.gate.wanted)) && !cands.includes(r)).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  const watchLi = (r, why) => `<li><a href="#/stock/${encodeURIComponent(r.symbol)}"><b>${esc(sy(r.symbol))}</b></a> <span class="badge HOLD">PANTAU</span> ${why.some((w) => /^skor /i.test(w)) ? "" : `skor ${fmt(r.score, 0)}: `}${esc(why.join('; ') || 'belum lolos semua syarat')}</li>`;
   const pctOf = (v, base) => sgn(((v - base) / base) * 100);
-  const fee = d.market === 'IDX' ? 0.4 : d.market === 'CRYPTO' ? 0.3 : 0.05;
-  const liveBox = st.open
-    ? '<div id="liveplan"><p class="muted small">Mencari peluang 1–2 jam…</p></div>'
-    : `<p class="small muted">⚡ Peluang 1–2 jam saat live muncul di sini otomatis begitu bursa buka (${esc(JT.dateLabel(st.nextSession))}, ${esc(devTime(st.nextOpenTs))}). Biarkan halaman ini terbuka atau buka lagi saat itu.</p>`;
-  el.innerHTML = `${riskPanel(d.market)}<div class="card" style="border:1px solid var(--accent, #3b82f6)">
-    <h2 style="margin-top:0">🛒 Rencana beli ${st.open ? 'hari ini' : esc(JT.dateLabel(target))}${strictOn ? ' <span class="pill">🛡️ Mode Ketat</span>' : ''}</h2>
-    ${stopDay ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini</b>, saran beli disembunyikan sampai sesi berikutnya.</p>' : cands.length ? `<p class="small muted" style="margin-top:0">${strictOn ? 'Hanya saham yang lolos semua syarat Mode Ketat yang ditampilkan sebagai BELI. ' : ''}Ketuk kartu untuk melihat analisa lengkap saham itu.</p><div class="grid g2" id="plancards"></div><p class="muted" id="planempty" style="display:none">⏸️ <b>TUNGGU.</b> Tidak ada saham yang lolos semua syarat Mode Ketat untuk sesi ini. Tidak membeli juga keputusan yang baik.</p><details id="planfail" style="display:none"><summary class="small">Sinyal beli yang tidak lolos Mode Ketat (<span id="planfailn">0</span>)</summary><ul class="reasons small" id="planfaillist"></ul></details>` : '<p class="muted">Belum ada saham dengan sinyal beli yang cukup kuat. Lebih aman menunggu.</p>'}
+  const fee = JT.ROUND_TRIP_FEE_PCT[M];
+  const day = M === 'CRYPTO' ? 'hari' : 'hari bursa';
+  const liveBox = status.hold
+    ? ''
+    : st.open
+      ? '<div id="liveplan"><p class="muted small">Mencari peluang 1–2 jam…</p></div>'
+      : `<p class="small muted">⚡ Peluang 1–2 jam (sekunder) muncul di sini setelah bursa buka, ${esc(devTime(st.nextOpenTs, true))}.</p>`;
+  const empty = `<p class="muted" id="planempty" ${cands.length ? 'style="display:none"' : ''}>⏸️ <b>TUNGGU.</b> Tidak ada saham yang lolos semua syarat untuk ${st.open ? 'sesi ini' : 'sesi berikutnya'}. Tidak membeli juga keputusan yang baik.</p>`;
+  el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #3b82f6)">
+    <h2 style="margin-top:0">🛒 Rencana beli ${st.open ? 'hari ini' : 'untuk ' + esc(JT.dateLabel(target))}</h2>
+    <p class="small ${status.hold ? 'warn' : ''}" style="margin:0 0 10px">${status.html}</p>
+    ${stopDay ? '<p class="down"><b>⛔ Batas rugi harian tercapai. Berhenti trading hari ini.</b> Saran beli disembunyikan sampai besok.</p>' : `${cands.length ? '<p class="muted small" id="planload">Memeriksa syarat…</p>' : ''}<div class="grid gplan" id="plancards"></div>${empty}`}
+    <details id="planwatch" ${watch.length ? '' : 'style="display:none"'}><summary class="small">👀 Pantau / tidak dieksekusi (<span id="planwatchn">${watch.length}</span>)</summary><ul class="reasons small" id="planwatchlist">${watch.map((r) => watchLi(r, holdReasons(r, tm.get(r.symbol)))).join('')}</ul></details>
     ${stopDay ? '' : liveBox}
-    <p class="warn small" style="margin-bottom:0">Tidak ada analisa yang menang 100%. Angka "uji 60 hari" di tiap kartu adalah hasil nyata sinyal ini di masa lalu (setelah biaya ±${fee}%). Pasang stop-loss, dan batasi risiko per transaksi maks. 1–2% modal.</p>
-  </div>`;
-  bindRiskPanel(() => viewDashboard());
+    <p class="warn small" style="margin:10px 0 0">Tidak ada analisa yang menang 100%. Pasang stop-loss dan batasi risiko per transaksi maks. 1–2% modal.</p>
+  </div>${riskPanel(M, status)}`;
+  bindRiskPanel(M, () => viewDashboard());
   const box = document.getElementById('plancards');
-  let shown = 0, failed = 0;
+  let shown = 0;
+  const reject = (r, why) => {
+    document.getElementById('planwatchlist').insertAdjacentHTML('beforeend', watchLi(r, why));
+    const n = document.getElementById('planwatchn');
+    n.textContent = Number(n.textContent) + 1;
+    document.getElementById('planwatch').style.display = '';
+  };
   for (const r of cands) {
     if (seq !== planSeq || !document.getElementById('plancards')) return;
-    const card = document.createElement('a');
-    card.href = '#/stock/' + encodeURIComponent(r.symbol);
-    card.className = 'card';
-    card.style.cssText = 'display:block;text-decoration:none;color:inherit;margin:0';
-    const head = `<div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:18px">${esc(r.symbol.replace('.JK', ''))}</b><span class="badge BUY">BELI · skor ${fmt(r.score, 0)}</span></div>
-      <div class="muted small">${[r.name, r.flow, r.confidence ? 'keyakinan ' + r.confidence : ''].filter(Boolean).map(esc).join(' · ')}</div>`;
-    card.innerHTML = head + '<p class="muted small">Menghitung area beli & jam terbaik…</p>';
+    let ev = null;
     if (strictOn) {
-      // Mode Ketat: periksa dulu; yang tidak lolos tidak dijadikan kartu BELI.
-      let ev = null;
-      try { ev = await strictEval(r.symbol, d.market, 'day'); } catch { ev = null; }
-      r._ev = ev;
+      // Pemeriksaan tambahan di perangkat; yang tidak lolos pindah ke Pantau, bukan kartu BELI.
+      try { ev = await strictEval(r.symbol, M, 'day'); } catch { ev = null; }
       if (seq !== planSeq || !document.getElementById('plancards')) return;
-      if (!ev || !ev.pass) {
-        failed++;
-        const bad = ev ? ev.checks.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', ') : 'data tidak lengkap';
-        document.getElementById('planfaillist').insertAdjacentHTML('beforeend', `<li><a href="#/stock/${encodeURIComponent(r.symbol)}"><b>${esc(r.symbol.replace('.JK', ''))}</b></a> skor ${fmt(r.score, 0)}: ${esc(bad)}</li>`);
-        document.getElementById('planfailn').textContent = failed;
-        document.getElementById('planfail').style.display = '';
-        continue;
-      }
-      if (shown >= 4) continue;
+      if (!ev || !ev.pass) { reject(r, ev ? ev.checks.filter((c) => !c.ok).map((c) => `${c.label.toLowerCase()} (${c.detail})`) : ['data tidak lengkap']); continue; }
+      if (shown >= 4) { reject(r, ['lolos, tetapi sudah ada 4 rencana dengan skor lebih tinggi']); continue; }
     }
     shown++;
-    box.appendChild(card);
-    let html = '';
+    const card = document.createElement('div');
+    card.className = 'card order';
+    const netGain = ((r.target - r.entry) / r.entry) * 100 - fee, netLoss = ((r.stop_loss - r.entry) / r.entry) * 100 - fee;
+    const half = JT.roundPrice(r.entry + (r.entry - r.stop_loss), M, 'up');
+    let extra = '', zone = fmt(r.entry);
     try {
-      const [b5, b15] = await Promise.all([getBars(r.symbol, '5m'), has('backtest') ? getBars(r.symbol, '15m') : Promise.resolve(null)]);
-      const nd = JT.projectNextDay(b5.daily, d.market);
-      const prof = JT.intradayProfile(b5.bars, d.market);
-      const bt = r._ev ? r._ev.bs : b15 ? JT.backtest(b15.bars, b15.daily, d.market, JT.PROFILES.day, undefined, { weights: b15.weights || undefined, delayBars: 1, fillBars: 2 }) : null;
-      const lo = nd ? JT.roundPrice(Math.max(r.entry - (r.entry - r.stop_loss) / 2, Math.min(nd.expLow, r.entry)), d.market, 'up') : r.entry;
-      const zone = lo < r.entry ? `${fmt(lo)} – ${fmt(r.entry)}` : fmt(r.entry);
-      const netGain = ((r.target - r.entry) / r.entry) * 100 - fee;
-      const netLoss = ((r.stop_loss - r.entry) / r.entry) * 100 - fee;
-      html = `<div class="plan" style="margin-top:8px"><div><span class="muted small">Area beli</span><b>${zone}</b></div>
-          <div><span class="muted small">Target</span><b class="up">${fmt(r.target)}</b><span class="small up">${pctOf(r.target, r.entry)}</span></div>
-          <div><span class="muted small">Stop-loss</span><b class="down">${fmt(r.stop_loss)}</b><span class="small down">${pctOf(r.stop_loss, r.entry)}</span></div></div>
-        <ul class="reasons small" style="margin:8px 0 0">
-          ${timingLine(d.market, prof)}
-          <li>Bila kena target: ${sgn(netGain)} bersih · bila kena stop: ${sgn(netLoss)} bersih (setelah biaya)</li>
-          ${orderLine(d.market, r.entry, r.target)}
-          ${exitLine(r._ev && r._ev.profile, r.entry, r.stop_loss, d.market)}
-          ${sizeLine(r.entry, r.stop_loss, d.market)}
-          ${nd ? `<li>Peluang ditutup naik ${esc(JT.dateLabel(target).split(',')[0])}: ${nd.probUp ?? '–'}% <span class="muted">(uji arah: benar ${nd.test.hitRate ?? '–'}% vs dasar ${nd.test.baseUpRate}%)</span></li>` : ''}
-          ${r._ev ? `<li>${freshLine(r._ev).replace(/<\/?p[^>]*>/g, '')}</li>` : ''}
-          ${bt ? `<li>Uji 60 hari (data tertunda 15 mnt, antrian beli) ${r._ev ? '<b>Mode Ketat</b>' : 'sinyal ini'} di ${esc(r.symbol.replace('.JK', ''))}: menang <b class="${bt.winRate >= 50 ? 'up' : 'down'}">${fmt(bt.winRate)}%</b> dari ${bt.trades} transaksi, hasil total <b class="${bt.totalPnlPct >= 0 ? 'up' : 'down'}">${sgn(bt.totalPnlPct)}</b></li>` : ''}
-        </ul>
-        ${bt && bt.totalPnlPct < 0 ? '<p class="small down" style="margin:6px 0 0">⚠️ Sinyal ini merugi di saham ini selama 60 hari terakhir. Pertimbangkan untuk dilewati.</p>' : ''}`;
-    } catch (e) {
-      html = `<div class="plan" style="margin-top:8px"><div><span class="muted small">Entry</span><b>${fmt(r.entry)}</b></div><div><span class="muted small">Target</span><b class="up">${fmt(r.target)}</b></div><div><span class="muted small">Stop-loss</span><b class="down">${fmt(r.stop_loss)}</b></div></div><p class="muted small">Detail tambahan gagal dihitung: ${esc(e.message)}</p>`;
-    }
-    card.innerHTML = head + html + '<p class="small" style="margin:8px 0 0;color:var(--accent,#3b82f6)">Lihat analisa lengkap →</p>';
+      const b5 = await getBars(r.symbol, '5m');
+      const nd = JT.projectNextDay(b5.daily, M);
+      const lo = nd ? JT.roundPrice(Math.max(r.entry - (r.entry - r.stop_loss) / 2, Math.min(nd.expLow, r.entry)), M, 'up') : r.entry;
+      if (lo < r.entry) zone = `${fmt(lo)} – ${fmt(r.entry)}`;
+      const bt = ev && ev.bs;
+      extra = `${timingLine(M, JT.intradayProfile(b5.bars, M))}
+        ${nd ? `<li>Peluang ditutup naik ${esc(JT.dateLabel(target).split(',')[0])}: ${nd.probUp ?? '–'}% <span class="muted">(uji arah: benar ${nd.test.hitRate ?? '–'}% vs dasar ${nd.test.baseUpRate}%)</span></li>` : ''}
+        ${bt ? `<li>Uji 60 hari di ${esc(sy(r.symbol))} (data tertunda, setelah biaya): menang ${fmt(bt.winRate, 2)}% dari ${bt.trades} transaksi, total ${sgn(bt.totalPnlPct)}</li>` : ''}
+        ${ev ? `<li>${freshLine(ev).replace(/<\/?p[^>]*>/g, '')}</li>` : ''}`;
+    } catch (e) { extra = `<li class="muted">Detail tambahan gagal dihitung: ${esc(e.message)}</li>`; }
+    if (seq !== planSeq || !document.getElementById('plancards')) return;
+    card.innerHTML = `<div class="ohead"><b>${esc(sy(r.symbol))}</b><span class="badge BUY">BELI · skor ${fmt(r.score, 0)}</span></div>
+      <div class="muted small">${[r.name, 'swing 1–5 ' + day, r.confidence ? 'keyakinan ' + r.confidence : ''].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="plan" style="margin-top:8px"><div><span class="muted small">Area beli</span><b>${zone}</b></div>
+        <div><span class="muted small">Target</span><b class="up">${fmt(r.target)}</b><span class="small up">${pctOf(r.target, r.entry)}</span></div>
+        <div><span class="muted small">Stop-loss</span><b class="down">${fmt(r.stop_loss)}</b><span class="small down">${pctOf(r.stop_loss, r.entry)}</span></div></div>
+      <p class="small" style="margin:6px 0 0">Bersih setelah biaya: <span class="up">${sgn(netGain)}</span> bila kena target, <span class="down">${sgn(netLoss)}</span> bila kena stop (rasio ${fmt(JT.netRewardRisk(r.entry, r.stop_loss, r.target, fee), 2)} : 1).</p>
+      ${sizeBox(r.entry, r.stop_loss, r.target, M)}
+      ${arbLine(r.arb_base, r.stop_loss, M)}
+      <h3>Aturan order</h3><ul class="reasons small">
+        ${orderLine(M, r.entry, r.target)}
+        <li>🛑 Pasang <b>stop-loss ${fmt(r.stop_loss)}</b> segera setelah order terisi. Jangan digeser turun dan jangan menambah posisi saat rugi.</li>
+        <li>🎯 Pasang jual di <b>${fmt(r.target)}</b>. Bila harga sudah menyentuh ${fmt(half)} (untung sebesar 1× risiko), stop boleh dinaikkan ke harga beli. Ini pengaman pilihan, belum terbukti menambah hasil.</li>
+        <li>⏳ Bila target dan stop belum kena, tutup posisi paling lambat <b>${esc(holdUntil(M, target))}</b> (5 ${day}).</li></ul>
+      <details><summary class="small">Rincian tambahan</summary><ul class="reasons small">${extra}</ul></details>
+      <p class="small" style="margin:8px 0 0"><a href="#/stock/${encodeURIComponent(r.symbol)}">Lihat analisa lengkap →</a></p>`;
+    box.appendChild(card);
   }
-  if (strictOn && box && !shown && document.getElementById('planempty')) document.getElementById('planempty').style.display = '';
+  const load = document.getElementById('planload');
+  if (load) load.remove();
+  if (!shown && document.getElementById('planempty')) document.getElementById('planempty').style.display = '';
+  if (M === 'CRYPTO') cryptoWords(el, true);
   clearTimeout(planTimer);
   if (stopDay) return;
   if (st.open) {
-    renderLivePlan(d.market);
-    planTimer = setInterval(() => (document.getElementById('liveplan') ? renderLivePlan(d.market) : clearInterval(planTimer)), 120000);
+    if (status.hold) return;
+    renderLivePlan(M);
+    planTimer = setInterval(() => (document.getElementById('liveplan') ? renderLivePlan(M) : clearInterval(planTimer)), 120000);
   } else {
     // Muat ulang otomatis 5 menit setelah bursa buka, bila dashboard masih terbuka.
     const wait = (st.nextOpenTs + 300) * 1000 - Date.now();
@@ -1534,7 +1668,7 @@ async function renderLivePlan(market) {
   if (!el) return;
   try {
     const r = await api('/scanner?market=' + market);
-    const rc = riskCfg();
+    const rc = riskCfg(market);
     if (rc.strict && has('backtest')) {
       // Mode Ketat: momentum saja tidak cukup. Periksa saham yang dipantau dengan profil ±1 jam (bar 5 menit).
       const cand = r.up.filter((x) => x.mom30 > 0 && x.tracked).slice(0, 5);
@@ -1546,19 +1680,19 @@ async function renderLivePlan(market) {
         } catch { /* lewati */ }
         if (!document.getElementById('liveplan')) return;
       }
-      el.innerHTML = `<h2>⚡ Peluang 1–2 jam (live, ${esc(devTime(r.generatedAt))}) <span class="pill">🛡️ Mode Ketat</span></h2>${
+      el.innerHTML = `<h2>⚡ Peluang 1–2 jam (sekunder, live ${esc(devTime(r.generatedAt))}) <span class="pill">🛡️ Mode Ketat</span></h2>${
         ok.length
-          ? ok.map(({ x, ev }) => `<div class="card click" style="margin:6px 0" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"><b>${esc(x.symbol.replace('.JK', ''))}</b> beli ${fmt(ev.sig.entry)} · target <span class="up">${fmt(ev.sig.target)}</span> · stop <span class="down">${fmt(ev.sig.stopLoss)}</span>${strictBox(ev, true)}<ul class="reasons small">${orderLine(market, ev.sig.entry, ev.sig.target)}${sizeLine(ev.sig.entry, ev.sig.stopLoss, market)}</ul></div>`).join('')
+          ? ok.map(({ x, ev }) => `<div class="card click" style="margin:6px 0" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"><b>${esc(sy(x.symbol))}</b> beli ${fmt(ev.sig.entry)} · target <span class="up">${fmt(ev.sig.target)}</span> · stop <span class="down">${fmt(ev.sig.stopLoss)}</span>${strictBox(ev, true)}<ul class="reasons small">${orderLine(market, ev.sig.entry, ev.sig.target)}</ul>${sizeBox(ev.sig.entry, ev.sig.stopLoss, ev.sig.target, market)}</div>`).join('')
           : `<p class="muted">⏸️ <b>TUNGGU.</b> ${cand.length ? `${cand.length} saham sedang naik, tetapi belum ada yang lolos semua syarat Mode Ketat untuk ±1 jam.` : 'Belum ada saham yang naik kuat saat ini.'} Diperiksa ulang tiap 2 menit.</p>`
-      }${no.length ? `<details><summary class="small">Naik tapi tidak lolos (${no.length})</summary><ul class="reasons small">${no.map(({ x, ev }) => `<li><b>${esc(x.symbol.replace('.JK', ''))}</b> ${sgn(x.mom30)}: ${esc(ev.checks.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', '))}</li>`).join('')}</ul></details>` : ''}`;
+      }${no.length ? `<details><summary class="small">Naik tapi tidak lolos (${no.length})</summary><ul class="reasons small">${no.map(({ x, ev }) => `<li><b>${esc(sy(x.symbol))}</b> ${sgn(x.mom30)}: ${esc(ev.checks.filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', '))}</li>`).join('')}</ul></details>` : ''}`;
       return;
     }
     const rows = r.up.filter((x) => x.mom30 > 0).slice(0, 5);
-    el.innerHTML = `<h2>⚡ Peluang 1–2 jam (live, ${esc(devTime(r.generatedAt))})</h2>${
+    el.innerHTML = `<h2>⚡ Peluang 1–2 jam (sekunder, live ${esc(devTime(r.generatedAt))})</h2>${
       rows.length
         ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>30 mnt</th><th>Target ±1 jam</th><th>Stop</th></tr></thead><tbody>${rows
             .map(
-              (x) => `<tr ${x.tracked ? `class="click" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"` : ''}><td><b>${esc(x.symbol.replace('.JK', ''))}</b>${x.tracked ? ' →' : ''}</td><td>${fmt(x.price)}</td><td class="up">${sgn(x.mom30)}</td>
+              (x) => `<tr ${x.tracked ? `class="click" onclick="location.hash='#/stock/${encodeURIComponent(x.symbol)}'"` : ''}><td><b>${esc(sy(x.symbol))}</b>${x.tracked ? ' →' : ''}</td><td>${fmt(x.price)}</td><td class="up">${sgn(x.mom30)}</td>
               <td class="up">${fmt(x.upTo)}</td><td class="down">${fmt(x.downTo)}</td></tr>`,
             )
             .join('')}</tbody></table></div>
@@ -1573,7 +1707,7 @@ async function renderLivePlan(market) {
 function contextStrip(cx) {
   const c = cx && cx.context;
   if (!c) return '';
-  const chg = (v) => (v === null || v === undefined ? '' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v > 0 ? '+' : ''}${fmt(v)}%</span>`);
+  const chg = (v) => (v === null || v === undefined ? '' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v > 0 ? '+' : ''}${fmt(v, 2)}%</span>`);
   const item = (label, val, ch) => `<span class="pill">${label}: <b>${fmt(val)}</b> ${chg(ch)}</span>`;
   return `<div class="card" style="padding:10px 12px"><div class="pill-row">
     ${c.ihsg ? item('IHSG', c.ihsg.price, c.ihsg.changePct) : ''}
@@ -1748,6 +1882,12 @@ async function viewContact() {
 // ===== Detail saham =====
 let chart = null;
 
+/** Penjelasan saat sinyal beli muncul tetapi ditahan gerbang. */
+function heldBox(dt) {
+  const g = dt && dt.gate;
+  if (!g || !g.wanted || !g.blocks.length) return '';
+  return `<p class="warn small"><b>Pantau, tidak dieksekusi.</b> Ada sinyal beli, tetapi ditahan:<br>${g.blocks.map((b) => '• ' + esc(b.text)).join('<br>')}</p>`;
+}
 async function viewStock(symbol) {
   $app.innerHTML = '<p class="muted">Memuat…</p>';
   const d = await api('/stock/' + encodeURIComponent(symbol));
@@ -1756,13 +1896,13 @@ async function viewStock(symbol) {
   const last = d.intraday.length ? d.intraday[d.intraday.length - 1] : null;
   const prevClose = d.daily.length > 1 ? d.daily[d.daily.length - 2].close : null;
   const ch = last ? pct(last.close, prevClose) : null;
-  const rr = s && s.entry && s.target && s.stop_loss ? Math.abs(s.target - s.entry) / Math.abs(s.entry - s.stop_loss) : null;
+  const rr = s && s.entry && s.target && s.stop_loss ? JT.netRewardRisk(s.entry, s.stop_loss, s.target, JT.ROUND_TRIP_FEE_PCT[d.market]) : null;
   $app.innerHTML = `
     <p><a href="#/">← Dashboard</a></p>
     ${marketBanner(d.market)}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-      <div><h1 style="margin-bottom:0">${esc(d.symbol.replace('.JK', ''))} <span class="muted" style="font-size:15px">${esc(d.name)} · ${d.market}</span></h1>
-      <div style="font-size:22px">${fmt(last && last.close)}${d.market === 'CRYPTO' ? ` <span class="muted small">${idrOf(last && last.close)}</span>` : ''} <span class="${ch > 0 ? 'up' : 'down'}" style="font-size:15px">${ch === null ? '' : (ch > 0 ? '+' : '') + fmt(ch) + '%'}</span> <span class="muted small">${esc(dayCol(d.market).toLowerCase())}</span></div></div>
+      <div><h1 style="margin-bottom:0">${esc(sy(d.symbol))} <span class="muted" style="font-size:15px">${esc(d.name)} · ${d.market}</span></h1>
+      <div style="font-size:22px">${fmt(last && last.close)}${d.market === 'CRYPTO' ? ` <span class="muted small">${idrOf(last && last.close)}</span>` : ''} <span class="${ch > 0 ? 'up' : 'down'}" style="font-size:15px">${ch === null ? '' : (ch > 0 ? '+' : '') + fmt(ch, 2) + '%'}</span> <span class="muted small">${esc(dayCol(d.market).toLowerCase())}</span></div></div>
       ${has('watchlist') ? `<button class="ghost" id="watch">${inWatch ? '★ Di watchlist' : '☆ Tambah ke watchlist'}</button>` : ''}
     </div>
     <div class="grid g2" style="margin-top:12px">
@@ -1777,12 +1917,12 @@ async function viewStock(symbol) {
             ? `<h2>Sinyal: <span class="badge ${s.action}">${labelAction(s.action, d.market)}</span></h2>
           <p class="muted small" style="margin-top:0">Skor ${s.score} (−100 s/d 100) · keyakinan ${esc(s.confidence)} · ${timeStr(s.generated_at)}</p>
           ${
-            s.entry
+            s.entry && s.action !== 'HOLD' && !JT.isAvoid(d.market, s.action)
               ? `<div class="plan"><div><span class="muted small">Entry</span><b>${fmt(s.entry)}</b></div>
                  <div><span class="muted small">Target</span><b class="up">${fmt(s.target)}</b></div>
                  <div><span class="muted small">Stop-loss</span><b class="down">${fmt(s.stop_loss)}</b></div></div>
-                 <p class="small muted">Rasio untung:rugi ${fmt(rr, 1)} : 1 · horizon 5 jam – 1 hari bursa.</p>`
-              : '<p class="muted">Belum ada setup yang cukup kuat. Sebaiknya tunggu.</p>'
+                 <p class="small muted">Rasio untung:rugi bersih ${fmt(rr, 2)} : 1 setelah biaya · ${s.details && s.details.hz === 'swing' ? 'swing 1–5 ' + (d.market === 'CRYPTO' ? 'hari' : 'hari bursa') : 'aturan lama, 5 jam – 1 hari bursa'}.</p>${arbLine(prevCloseOf(d), s.stop_loss, d.market)}`
+              : JT.isAvoid(d.market, s.action) ? '<p>Hindari beli dulu. Uang tetap tunai, tidak ada posisi yang dibuka.</p>' : heldBox(s.details) || '<p class="muted">Belum ada setup yang cukup kuat. Sebaiknya tunggu.</p>'
           }
           ${s.action === 'SELL' && d.market === 'CRYPTO' ? '<p class="warn">Untuk kripto spot, sinyal ini berarti jual jika Anda memegang koin ini, atau hindari beli dulu.</p>' : ''}${s.action === 'SELL' && d.market === 'IDX' ? '<p class="warn">Untuk IDX, sinyal ini berarti jual jika Anda memegang saham ini, atau hindari beli. Short selling tidak tersedia untuk investor ritel.</p>' : ''}
           ${!d.marketOpen ? `<p class="warn small">Bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}: sinyal ini dari sesi ${esc(JT.dateLabel(mStatus(d.market).lastSession))}. Cek ulang saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))} sebelum order.</p>` : ''}
@@ -1796,7 +1936,7 @@ async function viewStock(symbol) {
         <p class="warn" style="margin-top:14px">Bukan jaminan profit. Pasang stop-loss dan batasi risiko per transaksi (misalnya maks. 1–2% modal).</p>
       </div>
     </div>
-    <div class="card" id="live"><h2>⚡ Mode per jam (hampir live)</h2><p class="muted">Memuat harga terbaru…</p></div>
+    <div class="card" id="live"><h2>⚡ Mode per jam (sekunder)</h2><p class="muted">Memuat harga terbaru…</p></div>
     <div class="card" id="proj"><h2>🔮 Prediksi detail: untung vs rugi per jam</h2><p class="muted">Menghitung dari data 60 hari…</p></div>
     <div class="grid g2">
       <div class="card" id="nextday"><h2>📅 Perkiraan sesi berikutnya</h2><p class="muted">Menghitung dari riwayat harian…</p></div>
@@ -1829,7 +1969,7 @@ async function viewStock(symbol) {
               .join('')}</tbody></table></div>`
           : '<p class="muted">Belum ada riwayat.</p>'
       }
-      ${has('backtest') ? '<p><button id="bt" class="ghost" data-mode="day">Uji akurasi harian (60 hari)</button> <button id="bth" class="ghost" data-mode="hour">Uji akurasi per jam (60 hari)</button></p><div id="btres"></div>' : ''}</div>
+      ${has('backtest') ? '<p><button id="bt" class="ghost" data-mode="day">Uji aturan swing (60 hari)</button> <button id="bth" class="ghost" data-mode="hour">Uji akurasi per jam (60 hari)</button></p><div id="btres"></div>' : ''}</div>
     </div>`;
 
   drawChart(d, '15m');
@@ -1866,13 +2006,13 @@ async function viewStock(symbol) {
       try {
         const hour = bt.dataset.mode === 'hour';
         const raw = await getBars(d.symbol, hour ? '5m' : '15m');
-        const r = { mode: bt.dataset.mode, bars: raw.bars.length, ...JT.backtest(raw.bars, raw.daily, raw.market, hour ? JT.PROFILES.hour : JT.PROFILES.day, undefined, { weights: hour ? undefined : raw.weights || undefined }) };
+        const r = { mode: bt.dataset.mode, bars: raw.bars.length, ...JT.backtest(raw.bars, raw.daily, raw.market, hour ? JT.PROFILES.hour : raw.profile || JT.PROFILES.swing, undefined, { weights: hour ? undefined : raw.weights || undefined }) };
         document.getElementById('btres').innerHTML = `
           <div class="grid g4"><div class="stat"><span class="muted small">Transaksi</span><b>${r.trades}</b></div>
-          <div class="stat"><span class="muted small">Win rate</span><b class="${r.winRate >= 50 ? 'up' : 'down'}">${fmt(r.winRate)}%</b></div>
-          <div class="stat"><span class="muted small">Total hasil</span><b class="${r.totalPnlPct >= 0 ? 'up' : 'down'}">${fmt(r.totalPnlPct)}%</b></div>
-          <div class="stat"><span class="muted small">Drawdown maks</span><b class="down">${fmt(r.maxDrawdownPct)}%</b></div></div>
-          <p class="muted small">Mode ${r.mode === 'hour' ? 'per jam (bar 5 menit, maks. tahan 1 jam)' : 'harian (bar 15 menit, maks. tahan 1 hari)'}: simulasi pada ${r.bars} bar (±60 hari), sudah dipotong biaya transaksi perkiraan. Hasil masa lalu tidak menjamin hasil ke depan.
+          <div class="stat"><span class="muted small">Win rate</span><b class="${r.winRate >= 50 ? 'up' : 'down'}">${fmt(r.winRate, 2)}%</b></div>
+          <div class="stat"><span class="muted small">Total hasil</span><b class="${r.totalPnlPct >= 0 ? 'up' : 'down'}">${fmt(r.totalPnlPct, 2)}%</b></div>
+          <div class="stat"><span class="muted small">Drawdown maks</span><b class="down">${fmt(r.maxDrawdownPct, 2)}%</b></div></div>
+          <p class="muted small">Mode ${r.mode === 'hour' ? 'per jam (bar 5 menit, maks. tahan 1 jam)' : 'swing (bar 15 menit, maks. tahan 5 hari)'}: simulasi pada ${r.bars} bar (±60 hari), sudah dipotong biaya transaksi perkiraan. Hasil masa lalu tidak menjamin hasil ke depan.
           ${r.totalPnlPct < 0 ? '<b>Strategi ini merugi pada saham ini dalam periode uji. Pertimbangkan untuk tidak mengikuti sinyalnya.</b>' : ''}</p>`;
       } catch (e) {
         toast(e.message, true);
@@ -1900,9 +2040,9 @@ async function renderStrategies(market) {
       const verdict = t.n < 30 ? '<span class="muted">sampel uji masih sedikit</span>' : t.better ? '<span class="up">✅ lebih baik dari rata-rata pasar</span>' : '<span class="down">⚠️ tidak lebih baik dari rata-rata pasar</span>';
       return `<details class="card" style="margin:8px 0"><summary><b>${x.icon} ${esc(x.name)}</b> · ${x.matches.length} saham cocok hari ini · ${verdict}</summary>
         <p class="small">${esc(x.desc)}</p>
-        <p class="small">Uji ${d.series.length} saham, ±2 tahun: ${t.n} kali muncul. Naik ${JT.HOLD_DAYS} hari bursa kemudian (setelah biaya): <b>${t.winRate === null ? '–' : fmt(t.winRate) + '%'}</b>, rata² <b class="${t.avgRetPct > 0 ? 'up' : 'down'}">${t.avgRetPct === null ? '–' : sgn(t.avgRetPct)}</b>. Dasar (semua hari): ${t.baseWinRate === null ? '–' : fmt(t.baseWinRate) + '%'}, rata² ${t.baseAvgPct === null ? '–' : sgn(t.baseAvgPct)}.</p>
+        <p class="small">Uji ${d.series.length} saham, ±2 tahun: ${t.n} kali muncul. Naik ${JT.HOLD_DAYS} hari bursa kemudian (setelah biaya): <b>${t.winRate === null ? '–' : fmt(t.winRate, 2) + '%'}</b>, rata² <b class="${t.avgRetPct > 0 ? 'up' : 'down'}">${t.avgRetPct === null ? '–' : sgn(t.avgRetPct)}</b>. Dasar (semua hari): ${t.baseWinRate === null ? '–' : fmt(t.baseWinRate, 2) + '%'}, rata² ${t.baseAvgPct === null ? '–' : sgn(t.baseAvgPct)}.</p>
         ${x.matches.length ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>20 hari</th><th>RSI</th></tr></thead><tbody>${x.matches
-          .map((m) => `<tr ${tracked.has(m.symbol) ? `class="click" onclick="location.hash='#/stock/${encodeURIComponent(m.symbol)}'"` : ''}><td><b>${esc(m.symbol.replace('.JK', ''))}</b>${tracked.has(m.symbol) ? ' →' : ''}</td><td>${fmt(m.price)}</td><td class="${m.chg20 >= 0 ? 'up' : 'down'}">${sgn(m.chg20)}</td><td>${m.rsi}</td></tr>`)
+          .map((m) => `<tr ${tracked.has(m.symbol) ? `class="click" onclick="location.hash='#/stock/${encodeURIComponent(m.symbol)}'"` : ''}><td><b>${esc(sy(m.symbol))}</b>${tracked.has(m.symbol) ? ' →' : ''}</td><td>${fmt(m.price)}</td><td class="${m.chg20 >= 0 ? 'up' : 'down'}">${sgn(m.chg20)}</td><td>${m.rsi}</td></tr>`)
           .join('')}</tbody></table></div>` : '<p class="muted small">Tidak ada saham yang cocok di penutupan terakhir.</p>'}
       </details>`;
     };
@@ -1931,13 +2071,13 @@ async function viewScanner() {
     rows.length
       ? `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>${colDay}</th><th>${col30}</th><th>Gerak wajar 1 jam</th><th>Alasan</th></tr></thead><tbody>${rows
           .map(
-            (r) => `<tr><td><b>${r.tracked ? `<a href="#/stock/${encodeURIComponent(r.symbol)}">${esc(r.symbol.replace('.JK', ''))}</a>` : esc(r.symbol.replace('.JK', ''))}</b>${r.name ? `<div class="small muted">${esc(r.name)}</div>` : ''}</td>
+            (r) => `<tr><td><b>${r.tracked ? `<a href="#/stock/${encodeURIComponent(r.symbol)}">${esc(sy(r.symbol))}</a>` : esc(sy(r.symbol))}</b>${r.name ? `<div class="small muted">${esc(r.name)}</div>` : ''}</td>
             <td>${fmt(r.price)}</td><td class="${r.changePct > 0 ? 'up' : r.changePct < 0 ? 'down' : ''}">${sgn(r.changePct)}</td><td class="${r.mom30 > 0 ? 'up' : r.mom30 < 0 ? 'down' : ''}">${sgn(r.mom30)}</td>
-            <td class="small">${kind === 'down' ? `<span class="down">${fmt(r.downTo)}</span> ← ` : ''}±${fmt(r.move1h)}%${kind !== 'down' ? ` → <span class="up">${fmt(r.upTo)}</span>` : ''}</td>
+            <td class="small">${kind === 'down' ? `<span class="down">${fmt(r.downTo)}</span> ← ` : ''}±${fmt(r.move1h, 2)}%${kind !== 'down' ? ` → <span class="up">${fmt(r.upTo)}</span>` : ''}</td>
             <td class="small">${r.reasons.map(esc).join('<br>') || '–'}</td></tr>`,
           )
           .join('')}</tbody></table></div>`
-      : '<p class="muted">Tidak ada saham yang bergerak kuat ke arah ini sekarang.</p>';
+      : '<p class="muted">Tidak ada yang bergerak kuat ke arah ini dengan alasan yang jelas.</p>';
   const ft = (rows, buy) =>
     `<div class="table-wrap"><table><thead><tr><th>Saham</th><th>Harga</th><th>Net asing</th></tr></thead><tbody>${rows
       .map((r) => `<tr><td><b>${esc(r.code)}</b></td><td>${fmt(r.close)} <span class="small ${r.close > r.prev ? 'up' : r.close < r.prev ? 'down' : ''}">${r.prev ? sgn(((r.close - r.prev) / r.prev) * 100) : ''}</span></td><td class="${buy ? 'up' : 'down'}">${esc(rupiahShort(r.netValue))}</td></tr>`)
@@ -1978,7 +2118,7 @@ function startLive(d) {
       const r = await api('/stock/' + encodeURIComponent(d.symbol) + '/live');
       const s = r.signal;
       const ageMin = r.priceTime ? Math.max(0, Math.round((r.fetchedAt - r.priceTime) / 60)) : null;
-      el.innerHTML = `<h2>⚡ Mode per jam (hampir live)</h2>
+      el.innerHTML = `<h2>⚡ Mode per jam (sekunder)</h2>
         <div style="display:flex;gap:16px;align-items:baseline;flex-wrap:wrap">
           <div style="font-size:24px"><b>${fmt(r.price)}</b>${r.symbol && r.symbol.endsWith('-USD') ? ` <span class="muted small">${idrOf(r.price)}</span>` : ''}</div>
           <div class="muted small">${
@@ -1993,12 +2133,12 @@ function startLive(d) {
           ${r.marketOpen ? '' : '<p class="warn small">Bursa tutup: sinyal 1 jam ini belum bisa dipakai sekarang. Tunggu bursa buka dan biarkan halaman ini memperbarui otomatis.</p>'}
           ${agreementBox(s)}
           ${
-            s.entry
+            s.entry && s.action !== 'HOLD' && !JT.isAvoid(d.market, s.action)
               ? `<div class="plan"><div><span class="muted small">Entry</span><b>${fmt(s.entry)}</b></div>
                  <div><span class="muted small">Target</span><b class="up">${fmt(s.target)}</b></div>
                  <div><span class="muted small">Stop-loss</span><b class="down">${fmt(s.stopLoss)}</b></div></div>
                  <p class="muted small">Tahan maksimal ±1 jam. Jika target/stop belum kena, evaluasi ulang.</p>`
-              : '<p class="muted">Belum ada setup 1 jam yang kuat. Tunggu.</p>'
+              : heldBox({ gate: r.gate }) || '<p class="muted">Belum ada setup 1 jam yang kuat. Tunggu.</p>'
           }
           <ul class="reasons small">${s.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`
             : '<p class="muted">Data 5 menit belum cukup untuk analisa.</p>'
@@ -2050,7 +2190,12 @@ async function getBars(symbol, interval) {
 }
 
 let projTimer = null;
-const sgn = (v) => (v > 0 ? '+' : '') + fmt(v) + '%';
+/** Persen bertanda, selalu maksimal 2 desimal (tanpa "-0"). */
+const sgn = (v) => {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '–';
+  const r = Math.round(Number(v) * 100) / 100 || 0;
+  return (r > 0 ? '+' : '') + r.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '%';
+};
 
 /** Waktu (jam HP pengguna) setelah `hours` jam perdagangan dari sekarang: melewati istirahat, malam, akhir pekan & libur bursa. */
 /** Waktu bursa yang dihitung maju dari `fromTs` (default: sekarang). Mengembalikan detik unix. */
@@ -2121,7 +2266,7 @@ function startProjection(d) {
         };
         el.innerHTML = `<h2>🔮 Prediksi detail: untung vs rugi per jam</h2>
         ${delay !== null ? `<p class="small" style="margin-top:0">⏱️ Data terakhir ${esc(devTime(lastTs))} (terlambat ±${Math.round(delay)} menit). Waktu di tabel dihitung dari data terakhir itu, jadi sebagian sudah berjalan. Untuk keputusan beli, pakai hanya perkiraan yang masih ≥20 menit ke depan.</p>` : ''}
-        <p class="small muted" style="margin-top:0">Harga acuan ${fmt(p.price)} · kondisi analisa: <b>${esc(p.bucket)}</b> (skor ${p.score}) · volatilitas ${fmt(p.sigmaPerBarPct)}% per 5 menit${d.marketOpen ? '' : ` · <b>bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}</b>: hitungan jam dimulai saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))}`}</p>
+        <p class="small muted" style="margin-top:0">Harga acuan ${fmt(p.price)} · kondisi analisa: <b>${esc(p.bucket)}</b> (skor ${p.score}) · volatilitas ${fmt(p.sigmaPerBarPct, 2)}% per 5 menit${d.marketOpen ? '' : ` · <b>bursa ${esc(PHASE_TEXT[mStatus(d.market).phase])}</b>: hitungan jam dimulai saat bursa buka ${esc(JT.dateLabel(mStatus(d.market).nextSession))}`}</p>
         <div class="table-wrap"><table><thead><tr><th>Dalam (jam bursa)</th><th>Sekitar (jam HP Anda)</th><th>Arah</th><th>Peluang naik</th><th>Skenario untung</th><th>Perkiraan tengah</th><th>Skenario rugi</th></tr></thead><tbody>${p.horizons
           .map(
             (h) => `<tr><td><b>${hl(h.hours)}</b></td><td>${timeCell(h)}</td><td class="${dirCls(h.direction)}"><b>${h.direction.toUpperCase()}</b></td>
@@ -2204,13 +2349,13 @@ function renderForeign(d) {
   }
   el.innerHTML = `<h2>🌏 Aliran dana asing & pemain besar</h2>
     <p style="font-size:20px" class="${flowClass(f.status.replace('Asing ', '').replace(/^./, (c) => c.toUpperCase()))}"><b>${esc(f.status)}</b></p>
-    <div class="pill-row"><span class="pill">Net asing hari terakhir: ${esc(rupiahShort(f.net1Value))}</span><span class="pill">5 hari: ${esc(rupiahShort(f.net5Value))} (${fmt(f.pct5)}% volume)</span>
+    <div class="pill-row"><span class="pill">Net asing hari terakhir: ${esc(rupiahShort(f.net1Value))}</span><span class="pill">5 hari: ${esc(rupiahShort(f.net5Value))} (${fmt(f.pct5, 2)}% volume)</span>
     <span class="pill">20 hari: ${esc(rupiahShort(f.net20Value))}</span><span class="pill">${f.streak > 0 ? 'Net beli ' + f.streak + ' hari beruntun' : f.streak < 0 ? 'Net jual ' + -f.streak + ' hari beruntun' : 'Tanpa beruntun'}</span>
     ${f.bigRatio ? `<span class="pill">Nilai per transaksi: ${fmt(f.bigRatio)}× normal</span>` : ''}</div>
     ${f.factors.length ? `<ul class="reasons">${f.factors.map((x) => `<li>${x.pts > 0 ? '▲' : '▼'} ${esc(x.text)}</li>`).join('')}</ul>` : ''}
     <details><summary class="small">Rincian per hari</summary><div class="table-wrap"><table><thead><tr><th>Tanggal</th><th>Harga</th><th>Net asing</th><th>% volume</th><th>Nilai/transaksi</th></tr></thead><tbody>${f.days
       .slice(0, 15)
-      .map((x) => `<tr><td>${esc(x.date)}</td><td>${fmt(x.close)} <span class="small ${x.changePct > 0 ? 'up' : x.changePct < 0 ? 'down' : ''}">${sgn(x.changePct)}</span></td><td class="${x.netValue > 0 ? 'up' : x.netValue < 0 ? 'down' : ''}">${esc(rupiahShort(x.netValue))}</td><td>${fmt(x.pctVol)}%</td><td>${x.bigRatio ? fmt(x.bigRatio) + '×' : '–'}</td></tr>`)
+      .map((x) => `<tr><td>${esc(x.date)}</td><td>${fmt(x.close)} <span class="small ${x.changePct > 0 ? 'up' : x.changePct < 0 ? 'down' : ''}">${sgn(x.changePct)}</span></td><td class="${x.netValue > 0 ? 'up' : x.netValue < 0 ? 'down' : ''}">${esc(rupiahShort(x.netValue))}</td><td>${fmt(x.pctVol, 2)}%</td><td>${x.bigRatio ? fmt(x.bigRatio) + '×' : '–'}</td></tr>`)
       .join('')}</tbody></table></div></details>
     <p class="muted small">Sumber: ringkasan saham harian BEI (total beli/jual investor asing, diperbarui setelah bursa tutup). BEI tidak membagikan data per broker atau real-time secara gratis, jadi "pemain besar" hanya diperkirakan dari nilai rata-rata per transaksi.</p>`;
 }
@@ -2372,9 +2517,9 @@ async function renderVisitors(days) {
     </div>
     <div class="grid g3" style="margin-bottom:12px">
       ${tbl('🌍 Negara', v.byCountry)}
-      ${tbl('📈 Saham paling sering dibuka', v.byStock, (k) => k.replace('.JK', ''))}
+      ${tbl('📈 Saham paling sering dibuka', v.byStock, (k) => sy(k))}
     </div>
-    <details><summary class="small">Kunjungan terbaru (${v.recent.length})</summary><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Pengunjung</th><th>Halaman</th><th>Perangkat</th><th>Lokasi</th><th>Sumber</th></tr></thead><tbody>${v.recent.map((r) => `<tr><td class="small">${esc(new Date(r.at * 1000).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }))}</td><td class="small">${r.email ? esc(r.email) : 'Tamu #' + esc(r.vid.slice(-5))}</td><td class="small">${esc(PATH_LABEL[r.path] || r.path)}${r.detail ? ' · ' + esc(r.detail.replace('.JK', '')) : ''}</td><td class="small">${esc(r.device || '')}<div class="muted">${esc(r.os || '')} · ${esc(r.browser || '')}</div></td><td class="small">${esc([r.city, r.region, r.country].filter(Boolean).join(', ') || '–')}</td><td class="small">${esc(r.ref || '–')}</td></tr>`).join('')}</tbody></table></div></details>
+    <details><summary class="small">Kunjungan terbaru (${v.recent.length})</summary><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Pengunjung</th><th>Halaman</th><th>Perangkat</th><th>Lokasi</th><th>Sumber</th></tr></thead><tbody>${v.recent.map((r) => `<tr><td class="small">${esc(new Date(r.at * 1000).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }))}</td><td class="small">${r.email ? esc(r.email) : 'Tamu #' + esc(r.vid.slice(-5))}</td><td class="small">${esc(PATH_LABEL[r.path] || r.path)}${r.detail ? ' · ' + esc(sy(r.detail)) : ''}</td><td class="small">${esc(r.device || '')}<div class="muted">${esc(r.os || '')} · ${esc(r.browser || '')}</div></td><td class="small">${esc([r.city, r.region, r.country].filter(Boolean).join(', ') || '–')}</td><td class="small">${esc(r.ref || '–')}</td></tr>`).join('')}</tbody></table></div></details>
     <p class="small muted" style="margin-bottom:0">Lokasi adalah perkiraan kota dari jaringan (bukan alamat rumah/GPS); alamat IP tidak disimpan. Bot dan pratinjau link (WhatsApp, Telegram) tidak dihitung. Tip: pakai link dengan sumber, mis. <b>…/daftar?ref=lynkid</b> atau <b>…/daftar?ref=hometech</b>, agar terlihat asal pengunjung.</p>
   </div>`;
   el.querySelectorAll('[data-vd]').forEach((b) => (b.onclick = () => renderVisitors(Number(b.dataset.vd))));
@@ -2409,7 +2554,7 @@ async function renderIntelligence() {
     <p class="small muted" style="margin-top:0">Diukur dari ketepatan analisa dibanding pergerakan harga nyata: setiap sinyal live yang selesai dicek, apakah harga benar bergerak ke arah analisa. 50% = setara lempar koin. Angka besar sudah <b>dihaluskan</b> (rata-rata Bayes: hasil nyata digabung anggapan awal 50% seberat 20 sinyal), jadi 1–2 sinyal tidak membuatnya melonjak atau anjlok tajam. Makin banyak sinyal, makin dekat ke angka nyata. Angka nyata tetap ditulis kecil di bawahnya.</p>
     <div class="grid g4">
       <div class="stat"><span class="muted small">Kecerdasan (arah benar)</span><b class="${grade[1]}" data-k="iq|all" data-v="${score ?? ''}">${score ?? '–'}%</b><span class="small ${grade[1]}">${grade[0]}</span><span class="small muted">nyata ${L.directionRaw ?? '–'}%</span></div>
-      <div class="stat"><span class="muted small">Untung setelah biaya</span><b class="${(L.profit ?? 0) >= 50 ? 'up' : 'down'}" data-k="iq|profit" data-v="${L.profit ?? ''}">${L.profit ?? '–'}%</b><span class="small muted">nyata ${L.profitRaw ?? '–'}% · ${L.n} sinyal selesai</span></div>
+      <div class="stat"><span class="muted small">Untung setelah biaya</span><b class="${(L.profit ?? 0) >= 50 ? 'up' : 'down'}" data-k="iq|profit" data-v="${L.profit ?? ''}">${L.profit ?? '–'}%</b><span class="small muted">nyata ${L.profitRaw ?? '–'}% · ${L.n} sinyal selesai, ${q.periodDays ?? 365} hari</span></div>
       <div class="stat"><span class="muted small">Perubahan kecerdasan</span><b>${dChip('iqtrend', q.trend?.delta ?? null)}</b><span class="small muted">${q.trend?.prev != null ? `sebelum ${q.trend.window} sinyal terakhir: ${q.trend.prev}%` : 'butuh lebih banyak sinyal'}</span></div>
       <div class="stat"><span class="muted small">Uji data baru (mesin)</span><b>${bt ? bt.winRate + '%' : '–'}</b><span class="small muted">${bt ? bt.trades + ' transaksi, ' + sgn(bt.pnl) : ''}</span></div>
     </div>
@@ -2454,7 +2599,7 @@ async function renderTelegram() {
     <li>Ketuk <b>Buka bot & hubungkan</b> → di Telegram ketuk <b>Mulai/Start</b> → kembali ke sini, ketuk <b>Cek koneksi</b>.</li></ol></details>`;
   el.innerHTML = `<h2>🔔 Notifikasi Telegram (kripto)</h2>
     <p class="small">Status: ${st.linked ? `<b class="up">✅ Terhubung</b> ke @${esc(st.bot)}` : st.hasToken ? `<b class="warn">Token tersimpan (@${esc(st.bot)}), chat belum terhubung</b>` : '<b>Belum diatur</b>'}</p>
-    <p class="muted small">Pesan dikirim saat muncul sinyal <b>BELI kripto</b> baru yang lolos filter inti Mode Ketat (skor ≥55, faktor searah ≥75%, tren harian naik, RSI ≤70). Isi: harga masuk, stop-loss, target, alasan, hasil uji 30 hari, contoh ukuran posisi, dan disclaimer. Maks. 1 sinyal terbuka per koin.</p>
+    <p class="muted small">Pesan dikirim saat muncul sinyal <b>BELI kripto</b> baru yang lolos filter inti Mode Ketat (skor ≥${JT.MIN_BUY_SCORE}, faktor searah ≥75%, tren harian naik, RSI ≤70). Isi: harga masuk, stop-loss, target, alasan, hasil uji 30 hari, contoh ukuran posisi, dan disclaimer. Maks. 1 sinyal terbuka per koin.</p>
     ${steps}
     <form id="tgform" class="row"><div style="flex:3"><label>Token bot dari BotFather ${st.hasToken ? '(tersimpan; isi lagi hanya untuk mengganti)' : ''}</label><input name="token" autocomplete="off" placeholder="123456789:AA..." /></div><div><button>Simpan token</button></div></form>
     <p style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2476,6 +2621,32 @@ async function renderTelegram() {
   on('tgdel', () => api('/admin/telegram', { method: 'DELETE' }).then(() => { toast('Telegram diputus'); renderTelegram(); }).catch((e) => toast(e.message, true)));
 }
 
+/** Retensi data: bawaan hanya menghitung (dry-run). Penghapusan baru aktif setelah headadmin mengetik persetujuan. */
+async function renderRetention() {
+  const el = document.getElementById('retcard');
+  if (!el) return;
+  let r;
+  try { r = await api('/admin/retention'); } catch (e) { el.innerHTML = `<h2>🧹 Pemeliharaan data lama</h2><p class="muted small">Gagal memuat: ${esc(e.message)}</p>`; return; }
+  const on = r.mode === 'aktif', rep = r.report;
+  const by = new Map(((rep && rep.rows) || []).map((x) => [x.id, x]));
+  el.innerHTML = `<h2>🧹 Pemeliharaan data lama</h2>
+    <p class="small">Status: ${on ? '<b class="down">PENGHAPUSAN AKTIF</b> (maks. 2.000 baris per tabel per hari)' : '<b class="up">DRY-RUN</b>, hanya menghitung, tidak ada data yang dihapus'}.</p>
+    <div class="table-wrap"><table><thead><tr><th>Data</th><th>Disimpan</th><th>Baris terdampak</th>${on ? '<th>Dihapus terakhir</th>' : ''}</tr></thead><tbody>${r.policies.map((p) => { const x = by.get(p.id); return `<tr><td>${esc(p.label)}<div class="muted small">${esc(p.table)}</div></td><td>${p.days ? fmt(p.days, 0) + ' hari' : 'sampai kedaluwarsa'}</td><td>${x && x.affected !== null ? fmt(x.affected, 0) : '–'}</td>${on ? `<td>${x ? fmt(x.deleted, 0) : '–'}</td>` : ''}</tr>`; }).join('')}</tbody></table></div>
+    <p class="small muted">${rep ? `Dihitung ${esc(timeStr(rep.at))}, total ${fmt(rep.total, 0)} baris terdampak.` : 'Belum pernah dihitung.'} Riwayat sinyal, akurasi, akun, lisensi, dan watchlist tidak pernah masuk daftar ini.</p>
+    <p style="display:flex;gap:8px;flex-wrap:wrap"><button id="retdry" class="ghost">Hitung sekarang (dry-run)</button>${on ? '<button id="retoff">Matikan penghapusan</button>' : ''}</p>
+    ${on ? '' : `<details><summary class="small">Setujui penghapusan otomatis</summary><p class="small">Baris di atas akan dihapus bertahap dan tidak bisa dikembalikan. Jalankan dry-run dulu, lalu ketik <b>HAPUS DATA LAMA</b>.</p>
+    <form id="retform" class="row"><div><input name="confirm" autocomplete="off" placeholder="HAPUS DATA LAMA" /></div><div><button class="danger">Aktifkan</button></div></form></details>`}`;
+  const put = (body) => api('/admin/retention', { method: 'PUT', body }).then(() => renderRetention()).catch((e) => toast(e.message, true));
+  document.getElementById('retdry').onclick = async (ev) => {
+    ev.target.disabled = true;
+    await api('/admin/retention/preview', { method: 'POST' }).then(() => toast('Selesai dihitung, tidak ada data yang dihapus')).catch((e) => toast(e.message, true));
+    renderRetention();
+  };
+  const off = document.getElementById('retoff'), form = document.getElementById('retform');
+  if (off) off.onclick = () => put({ mode: 'dry-run' });
+  if (form) form.onsubmit = (ev) => { ev.preventDefault(); put({ mode: 'aktif', confirm: new FormData(form).get('confirm') }); };
+}
+
 async function viewAdmin() {
   if (!isAdmin()) throw new Error('Hanya headadmin');
   const [stats, users, pl, symbols, settings] = await Promise.all([
@@ -2491,6 +2662,7 @@ async function viewAdmin() {
   setTimeout(renderIntelligence, 0);
   setTimeout(() => renderVisitors(7), 0);
   setTimeout(renderInbox, 0);
+  setTimeout(renderRetention, 0);
   $app.innerHTML = `<h1>Dashboard Headadmin</h1><div id="inbox"></div><div id="iq"><p class="muted small">Menghitung skor kecerdasan JTRADING…</p></div><div id="visitors"></div>
     <div class="grid g4" style="margin-bottom:16px">
       <div class="stat"><span class="muted small">User aktif</span><b>${cnt('active')}</b></div>
@@ -2578,9 +2750,11 @@ async function viewAdmin() {
 
     <div class="card"><h2>Akurasi sinyal (live)</h2>${
       stats.accuracy.length
-        ? stats.accuracy.map((a) => `<p>${esc(a.market)}: ${fmt((a.wins / a.n) * 100, 1)}% kena target dari ${a.n} sinyal selesai</p>`).join('')
+        ? stats.accuracy.map((a) => `<p>${esc(MARKET_TAB[a.market] || a.market)}: ${a.n ? `${fmt((a.wins / a.n) * 100, 2)}% untung setelah biaya dari ${a.n} sinyal selesai, total ${sgn(a.pnl)}` : 'belum ada sinyal beli yang selesai'}.${a.avoid.n ? ` Filter hindari tepat ${fmt(a.avoid.rate, 2)}% dari ${a.avoid.n}.` : ''}</p>`).join('')
         : '<p class="muted">Belum ada sinyal yang selesai.</p>'
     }</div>
+
+    <div class="card" id="retcard"><h2>🧹 Pemeliharaan data lama</h2><p class="muted small">Memuat…</p></div>
 
     <div class="card"><h2>Log aktivitas</h2><div class="table-wrap"><table><tbody>${stats.audit
       .map((a) => `<tr><td class="small muted">${esc(a.created_at)}</td><td>${esc(a.email || '-')}</td><td>${esc(a.action)}</td><td class="small muted">${esc(String(a.detail).slice(0, 80))}</td></tr>`)
