@@ -296,7 +296,7 @@ function viewAuth(mode) {
   const formCard = `<div class="card auth${reg ? ' reg-form' : ''}">
     <div class="tabs"><button class="${reg ? 'ghost' : ''}" data-go="login">Masuk</button><button class="${reg ? '' : 'ghost'}" data-go="register">Daftar</button></div>
     <form id="f" novalidate>
-      <label>Email</label><input name="email" type="email" inputmode="email" autocomplete="email" required autofocus />
+      <label>${reg ? 'Email' : 'Email / username'}</label><input name="email" type="${reg ? 'email' : 'text'}" inputmode="email" autocapitalize="none" spellcheck="false" autocomplete="${reg ? 'email' : 'username'}" required autofocus />
       ${reg ? '<label>Nama (opsional)</label><input name="name" autocomplete="name" />' : ''}
       <label>Password ${reg ? '(min. 6 karakter)' : ''}</label>
       <div style="position:relative"><input name="password" type="password" minlength="6" required autocomplete="${reg ? 'new-password' : 'current-password'}" />
@@ -317,7 +317,7 @@ function viewAuth(mode) {
     const err = document.getElementById('err');
     const btn = document.getElementById('go');
     const fd = Object.fromEntries(new FormData(f));
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fd.email || '')) return (err.textContent = 'Email belum benar.');
+    if (!(!reg && /^\s*headadmin\s*$/i.test(fd.email || '')) && !/^\s*[^\s@]+@[^\s@]+\.[^\s@]+\s*$/.test(fd.email || '')) return (err.textContent = 'Email belum benar.');
     if ((fd.password || '').length < 6) return (err.textContent = 'Password minimal 6 karakter.');
     err.textContent = '';
     btn.disabled = true;

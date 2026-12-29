@@ -164,8 +164,10 @@ export async function register(req: Request, env: Env): Promise<Response> {
 
 export async function login(req: Request, env: Env): Promise<Response> {
   const { email, password } = await body<{ email: string; password: string }>(req);
-  const u = await env.DB.prepare('SELECT id, password_hash, status FROM users WHERE email = ?')
-    .bind(String(email ?? '').trim().toLowerCase())
+  const who = String(email ?? '').trim().toLowerCase();
+  // "headadmin" = nama masuk untuk satu-satunya akun Headadmin; email aslinya tetap berlaku
+  const u = await env.DB.prepare(who === 'headadmin' ? "SELECT id, password_hash, status FROM users WHERE role = ? LIMIT 1" : 'SELECT id, password_hash, status FROM users WHERE email = ?')
+    .bind(who)
     .first<{ id: number; password_hash: string; status: string }>();
   if (!u || !(await verifyPassword(String(password ?? ''), u.password_hash))) throw new HttpError(401, 'Email atau password salah');
   if (u.status === 'suspended') throw new HttpError(403, 'Akun Anda dinonaktifkan');
